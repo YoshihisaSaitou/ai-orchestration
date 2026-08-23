@@ -1,0 +1,14 @@
+.vs/
+.idea/
+.vscode/
+**/bin/
+**/obj/
+**/TestResults/
+**/*.user
+**/*.suo
+*.nupkg
+*.snupkg
+artifacts/
+coverage/
+*.binlog
+*.trx

@@ -1,0 +1,190 @@
+work_item_id: AO-LM-STUDIO-REMOVAL-002
+summary: "Remove LM Studio integration and migration scope from project documentation and derived profiles"
+status: in_review
+current_phase: review
+current_role: review
+
+initiated_by:
+  type: explicit_human_decision
+  decision: "Do not develop LM Studio integration, import, reconciliation, or migration features."
+
+profiles:
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-model-runtime.md
+
+spec_refs:
+  - docs/requirements-specification.md
+  - docs/basic-design.md
+  - docs/detailed-design.md
+  - docs/api-and-external-integration-specification.md
+  - docs/operations-and-maintenance-guide.md
+
+requirements:
+  - AO-LMS-REQ-001
+
+requirement_details:
+  AO-LMS-REQ-001: "The application shall not implement LM Studio-specific integration, API compatibility, model import/reconciliation, or migration features. Generic local model selection, installation, management, and local inference remain in scope."
+
+acceptance_criteria:
+  - AO-LMS-AC-001
+  - AO-LMS-AC-002
+  - AO-LMS-AC-003
+
+acceptance_criteria_details:
+  AO-LMS-AC-001: "LM Studio names, URLs, adapter identifiers, integration requirements, API mappings, compatibility tests, and operational procedures are absent from docs and derived profiles."
+  AO-LMS-AC-002: "No requirement or design describes importing, reconciling, or migrating LM Studio-managed models or state into the application."
+  AO-LMS-AC-003: "Provider-neutral local model catalog, explicit model installation, capability probing, load/unload, and loopback-only local inference requirements remain internally consistent."
+
+test_ids:
+  - AO-LMS-TC-001
+  - AO-LMS-TC-002
+  - AO-LMS-TC-003
+
+documentation:
+  update_required: true
+  affected_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+  reason: "An explicit human scope decision removes LM Studio-specific integration and migration behavior from the product contract."
+  status: complete
+  updated_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+
+decisions_needed: []
+risks:
+  - "Removing provider-specific text could accidentally remove provider-neutral local model management requirements that remain approved."
+  - "Generic database migration and workflow state-transition wording must not be mistaken for LM Studio migration scope."
+
+phase_tasks:
+  specification:
+    - id: SPEC-LMS-001
+      status: complete
+      description: "Remove LM Studio-specific requirements and synchronize all affected normative and operational documents"
+    - id: SPEC-LMS-002
+      status: complete
+      description: "Update derived profiles so they no longer require or test LM Studio integration"
+  implementation:
+    - id: IMP-LMS-001
+      status: complete
+      description: "Confirm that no production implementation changes are needed"
+  review:
+    - id: REV-LMS-001
+      status: pending
+      description: "Independently verify that LM Studio scope is removed without weakening generic local model behavior"
+  test:
+    - id: TEST-LMS-001
+      status: pending
+      description: "Validate textual removal, links, headings, and cross-document consistency"
+  human_verification:
+    - id: HUM-LMS-001
+      status: pending
+      description: "Confirm the resulting scope matches the human decision"
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+specification_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/dotnet-winui.md
+    - .agents/profiles/local-model-runtime.md
+    - .agents/work-items/ao-lm-studio-removal-002/state.yaml
+  checks:
+    - id: AO-LMS-TC-001
+      result: pass
+      evidence: "No LM Studio name, URL, or adapter identifier remains in docs or derived profiles."
+    - id: AO-LMS-TC-002
+      result: pass
+      evidence: "Provider-specific API mapping, compatibility-test row, operational runbook, and installed-model import/provider-exchange requirements were removed."
+    - id: AO-LMS-TC-003
+      result: pass
+      evidence: "Provider-neutral catalog, download/install, capability probe, load/unload, and loopback-only local inference contracts remain present; Markdown link and code-fence validation reported zero errors."
+  known_limitations:
+    - "Independent review, Test-role execution, and Human verification remain pending."
+
+implementation_evidence:
+  changed_files: []
+  commands:
+    - "rg --files for production and test source inventory, excluding bin and obj"
+    - "rg case-insensitive scan for provider-specific names, URLs, and adapter identifiers in source and tests"
+    - "PowerShell validation for retained provider-neutral contracts, relative Markdown links, and balanced code fences"
+  test_results:
+    - id: production-impact
+      result: pass
+      evidence: "The 68 non-generated source/test files contain no provider-specific integration reference; no production code, project, package, migration, manifest, or test change is required."
+    - id: product-build
+      result: not_run
+      evidence: "Only Markdown documentation, derived agent profiles, and work-item state changed; production and test inputs are unchanged."
+    - id: transition-matrix
+      result: not_run
+      evidence: "No persisted state, asynchronous lifecycle, migration, transaction, queue, cache, or recovery implementation changed."
+  known_limitations:
+    - "Independent review, Test-role execution, and Human verification remain pending."
+
+review_evidence:
+  reviewed_revision: null
+  documentation_checked: []
+  findings: []
+  recommendation: null
+
+test_evidence:
+  build_identity: null
+  environment: []
+  results: []
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: implementation
+  to_role: review
+  gate_result: pass
+  evidence_refs:
+    - .agents/work-items/ao-lm-studio-removal-002/state.yaml
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/dotnet-winui.md
+    - .agents/profiles/local-model-runtime.md
+  unresolved: []
+  first_next_action: "Independently compare the five changed documents and two profiles with the human scope decision, checking both complete removal and preservation of provider-neutral local model behavior."
+
+progress_reporting:
+  current: "Documentation and profiles are updated and awaiting independent review"
+  history:
+    - phase: intake
+      result: pass
+      summary: "Recorded the explicit human decision and identified five affected docs plus two derived profiles."
+    - phase: specification
+      result: pass
+      summary: "Removed provider-specific integration, API, import/reconciliation, testing, and operations scope while preserving provider-neutral local model management."
+    - phase: implementation
+      result: pass
+      summary: "Confirmed no production or test implementation contains the removed integration and no code change or build is required."

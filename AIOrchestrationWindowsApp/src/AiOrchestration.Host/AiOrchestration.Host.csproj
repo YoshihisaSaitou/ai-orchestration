@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Infrastructure.Models\AiOrchestration.Infrastructure.Models.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Infrastructure.Persistence\AiOrchestration.Infrastructure.Persistence.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Infrastructure.Rag\AiOrchestration.Infrastructure.Rag.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Infrastructure.Telemetry\AiOrchestration.Infrastructure.Telemetry.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Infrastructure.Tools\AiOrchestration.Infrastructure.Tools.csproj" />
+  </ItemGroup>
+
+</Project>

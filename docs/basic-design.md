@@ -1,0 +1,584 @@
+# AI Orchestration Application Basic Design
+
+## 1. Document information
+
+| Item | Value |
+|---|---|
+| Document | Basic design specification |
+| Product | Windows local AI orchestration application |
+| UI platform | C# + WinUI 3 + Windows App SDK |
+| Runtime | .NET 10 or later supported LTS, version-pinned |
+| Distribution | Signed MSIX, self-contained x64 for MVP |
+| Status | MVP baseline design |
+
+## 2. Purpose
+
+本書は[要件定義書](requirements-specification.md)を実現するシステム全体構成、Process境界、画面、主要機能、運用境界を定義する。Class、Schema、Endpointの詳細は各詳細文書へ委譲する。
+
+## 3. Architecture decisions
+
+| ID | Decision | Rationale |
+|---|---|---|
+| AD-001 | Windows GUIはWinUI 3で実装する | Windows Native UI、XAML、Windows App SDKとの統合 |
+| AD-002 | GUI、Local Host、CLI、WorkerをC#/.NETで統一する | 型、Library、運用、Testを統一する |
+| AD-003 | Clean ArchitectureとDDD境界を採用する | Model/DB/UI/Framework交換性を保つ |
+| AD-004 | GUIとCLIはLocal Hostの同一Application APIを使用する | Use Caseの重複を防止する |
+| AD-005 | Local HostとModel RuntimeはLoopbackだけでListenする | Local-only推論を強制する |
+| AD-006 | PostgreSQLを正本、pgvectorをRAG Vector Storeとする | Transaction、JSON、Vector、監査を一貫管理する |
+| AD-007 | MVPのQueue正本はPostgreSQLとし、Redisは任意Adapterとする | Windowsローカル依存を減らす |
+| AD-008 | Model Catalog/RuntimeはPort/Adapterで分離する | Provider固有差分をDomain/Application層から隔離する |
+| AD-009 | 長時間/危険ToolはSandbox Worker Processで実行する | UI/Hostの安定性と権限分離 |
+| AD-010 | signed MSIX self-contained x64をMVP配布形式とする | Runtime同梱とWindows標準Install/Uninstall |
+| AD-011 | Hugging Face Hubを標準Model Sourceとし、Repository IDまたはURLをCatalog Adapterで正規化する | Sourceを統一しつつDomainをProvider SDKから分離する |
+| AD-012 | Hard Filter、Feature Extractor、交換可能なRouting Policy、Outcome Recorderを分離する | MVPの決定論的RoutingからPost-MVPの学習済みPolicyへ安全に差し替える |
+| AD-013 | Message編集と途中再生成は既存履歴を上書きせず、新しいBranchとして保存する | 監査、再現、比較、学習データの整合性を保つ |
+| AD-014 | OSログイン時自動起動はMSIXのユーザー単位Startup Taskを使い、既定OFFとする | 管理者権限を要求せず、ユーザーがWindows/App設定から制御できるようにする |
+
+WinUI 3はWindows App SDKに含まれる新規Windows Desktop App向けUI frameworkである。[Microsoft Windows app documentation](https://learn.microsoft.com/windows/apps/)
+
+## 4. Target environment
+
+### 4.1 Development environment
+
+| Category | Standard |
+|---|---|
+| OS | Windows 11 x64, latest supported servicing level |
+| IDE | Visual Studio 2026 with WinUI application development workload |
+| SDK | .NET 10 SDK or later supported LTS |
+| UI SDK | Windows App SDK latest stable approved by project |
+| Language | C#, XAML, PowerShell for operational scripts |
+| Package management | NuGet with Central Package Management and lock files |
+| Database | Local PostgreSQL + pgvector |
+| Model runtime | Project-approved local runtime implementation |
+| Version control | Git |
+| Test | xUnit, Microsoft testing/runtime-compatible UI test tools, integration fixtures |
+| Packaging | MSIX, code signing certificate |
+
+Microsoftの2026年時点のWinUI 3 quick startはVisual Studio 2026、.NET 10 SDK以降を前提としている。[WinUI 3 quick start](https://learn.microsoft.com/windows/apps/get-started/start-here?tabs=stable)
+
+### 4.2 Runtime environment
+
+| Item | MVP requirement |
+|---|---|
+| OS | Windows 11 x64 |
+| CPU | x64、使用Runtimeが要求する命令Set |
+| RAM | 16 GiB以上を推奨。実際の要件は選択Modelごとに表示 |
+| GPU | 任意。GPU使用Modelの場合は対応Driver/Runtimeが必要 |
+| VRAM | Modelごとに見積もり。最低値をApplication全体の固定要件にしない |
+| Disk | App/DB領域に加えてModel/Artifact領域をユーザーが指定 |
+| Network | Offline利用可。Model検索/Download、Web、GitHub時のみ必要 |
+| Database | Local PostgreSQL。Loopback接続のみ |
+
+### 4.3 Version policy
+
+- `.NET SDK`は`global.json`で固定する。
+- NuGetは`Directory.Packages.props`で集中管理し、restore lock fileをCommitする。
+- Windows App SDKはStable channelだけを本番採用する。
+- Model Runtime Adapterは対応API Version範囲をManifestへ記録する。
+- PostgreSQL major versionとpgvector versionをRelease manifestへ固定する。
+- Version更新はEvaluation Dataset、Migration、Packaging Testを通過してから配布する。
+
+## 5. System context
+
+```mermaid
+flowchart LR
+    U["User"] --> D["WinUI 3 Desktop App"]
+    U --> C["C# CLI"]
+    D --> H["C# Local Host API"]
+    C --> H
+    H --> O["Orchestration Application Services"]
+    O --> W["Orchestrator Worker"]
+    O --> T["Tool Sandbox Worker"]
+    O --> M["Local Model Runtime Adapter"]
+    M --> L["Installed Local Models"]
+    O --> RP["Routing Policy Port"]
+    O --> I["Image Intake / VLM Adapter"]
+    O --> HC["Hugging Face Catalog Adapter"]
+    HC -. HTTPS on demand .-> HF["Hugging Face Hub"]
+    O --> R["RAG Service"]
+    R --> P["Local PostgreSQL + pgvector"]
+    O --> P
+    O -. optional .-> Q["Redis-compatible Cache Adapter"]
+    T --> MCP["MCP / Tools"]
+    T --> FS["Registered Project Folders"]
+```
+
+## 6. Process architecture
+
+### 6.1 Process list
+
+| Process | Technology | Responsibility | Privilege |
+|---|---|---|---|
+| `AiOrchestration.Desktop.exe` | C# + WinUI 3 | UI、Window lifecycle、Notification、Local Host管理 | Standard user |
+| `AiOrchestration.Host.exe` | C# + ASP.NET Core | Local API、Use Case、認証、状態配信 | Standard user |
+| `AiOrchestration.Orchestrator.Worker.exe` | C# Worker Service | Workflow実行、Checkpoint、Model/Tool Dispatch | Standard user |
+| `AiOrchestration.Tool.Worker.exe` | C# Worker + child processes | Sandbox Tool実行、Timeout、Resource制限 | Restricted where possible |
+| `AiOrchestration.Cli.exe` | C# console | Script/terminal interface | Current user |
+| Local Model Runtime | Adapter dependent | Model load/unload/inference | Standard user |
+| PostgreSQL service/process | PostgreSQL | Durable state、Event、Vector | Local service/current user |
+| Optional cache process | Redis-compatible | Cache、Pub/Sub、distributed lease | Local only |
+
+### 6.2 Startup sequence
+
+```mermaid
+sequenceDiagram
+    participant D as Desktop
+    participant H as Local Host
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant MR as Model Runtime
+
+    D->>D: Single-instance check
+    D->>H: Start child process if absent
+    H->>DB: Connectivity and schema check
+    H->>H: Create session token and endpoint file
+    H->>W: Start/attach worker
+    W->>DB: Recover leases and paused runs
+    H->>MR: Runtime capability/health probe
+    H-->>D: Ready or degraded status
+    D->>H: Open workspace
+```
+
+起動失敗時もGUIはError pageを表示できる。DB未起動、Migration失敗、Runtime未設定、Model未Installを区別し、修復Actionを提示する。
+
+### 6.3 Communication
+
+- Desktop/CLIとHostは`127.0.0.1`上の動的PortでHTTP/2またはHTTP/1.1を使用する。
+- HostはPortと短期Session tokenをCurrent userだけが読めるEndpoint fileへ保存する。
+- DesktopとCLIはModel Runtimeへ直接アクセスしない。
+- HostとWorkerのCommand/EventはDB Outbox/Queueを正本とし、進捗通知はSSEを使用する。
+- Model StreamingはHostが正規化し、SSEとしてDesktop/CLIへRelayする。
+- Tool Workerは入力Artifact参照とCapability tokenだけを受け取る。
+
+## 7. Layer architecture
+
+```text
+src/
+├── AiOrchestration.Domain/
+├── AiOrchestration.Application/
+├── AiOrchestration.Contracts/
+├── AiOrchestration.Client/
+├── AiOrchestration.Infrastructure.Persistence/
+├── AiOrchestration.Infrastructure.Models/
+├── AiOrchestration.Infrastructure.Tools/
+├── AiOrchestration.Infrastructure.Rag/
+├── AiOrchestration.Infrastructure.Telemetry/
+├── AiOrchestration.Host/
+├── AiOrchestration.Orchestrator.Worker/
+├── AiOrchestration.Tool.Worker/
+├── AiOrchestration.Desktop/
+└── AiOrchestration.Cli/
+tests/
+├── AiOrchestration.Domain.Tests/
+├── AiOrchestration.Application.Tests/
+├── AiOrchestration.Contract.Tests/
+├── AiOrchestration.Integration.Tests/
+├── AiOrchestration.Security.Tests/
+└── AiOrchestration.Desktop.Tests/
+```
+
+### 7.1 Dependency rules
+
+```mermaid
+flowchart LR
+    Desktop --> Client
+    CLI --> Client
+    Client --> Contracts
+    Host --> Application
+    Worker --> Application
+    Infrastructure --> Application
+    Application --> Domain
+    Application --> Contracts
+```
+
+- DomainはWinUI、ASP.NET Core、EF Core、Npgsql、Model Runtime SDK、MCP SDKを参照しない。
+- ApplicationはUse Case、Port、Policy、DTO mappingを保持する。
+- InfrastructureはApplication Portを実装する。
+- Contractsは外部公開DTO、Event、Error code、JSON Schemaを保持する。
+- ClientはLocal Host API/SSEへの型付きアクセスを提供し、Contracts以外の内部層を参照しない。
+- Desktop/CLIはClientを介してLocal Hostを呼び出し、Application/Infrastructureを直接参照しない。
+
+## 8. Main components
+
+| Component | Responsibility |
+|---|---|
+| Project Management | Project、Folder、Instruction、Git context |
+| Conversation Management | Chat Folder、Chat、Message、System Prompt Version、Message Branch、Resume、途中再生成、Fork、Archive、画像Attachment |
+| Complexity Router | Simple/Standard/Complex routeとBudget選択 |
+| Routing Policy | Hard Filter後の候補をVersion付きPolicyで採点し、選択理由を記録 |
+| Routing Learning Foundation | Feature Snapshot、Decision、Outcome、評価指標、Policy Registry、Replay |
+| Workflow Engine | State machine、Task DAG、Retry、Checkpoint |
+| Agent Runtime | Role Prompt、Context、Structured output |
+| Model Center | Hugging Face Catalog、URL解決、Compatibility、Download、Install、Probe、Assignment |
+| Model Router | Installed modelからRole/Resourceに適合するModel選択 |
+| Local Model Supervisor | Process、Load/Unload、Queue、RAM/VRAM監視 |
+| Multimodal Intake | JPEG/PNG/WebP検証、Metadata抽出、VLM入力の正規化 |
+| Tool Gateway | Tool registry、Schema、Permission、Approval、Audit |
+| RAG | Ingestion、Chunk、Embedding、Hybrid retrieval、Citation |
+| Verifier | Claim別の決定論的検証 |
+| Judge | Requirement coverage、Evidence、Safetyに基づく採否 |
+| Evaluation | Dataset、Run、Metrics、Comparison |
+| Audit/Telemetry | Structured log、Trace、Metric、Redaction |
+
+## 9. Domain areas
+
+| Bounded context | Main aggregates |
+|---|---|
+| Project | Project, ProjectFolder, ProjectInstruction |
+| Conversation | ChatFolder, Chat, Message, MessageBranch, SystemPromptVersion, Attachment |
+| Orchestration | Run, Task, Attempt, Checkpoint |
+| Agent | AgentDefinition, RoleAssignment, AgentExecution |
+| Model | ModelPackage, ModelVariant, Installation, RuntimeProfile, ModelCapability |
+| Routing | RoutingPolicyVersion, RoutingDecision, RoutingCandidate, RoutingOutcome, PolicyPromotion |
+| Tool | ToolDefinition, ToolGrant, ToolCall, Approval |
+| Evidence | Claim, Evidence, Verification, Citation |
+| RAG | RagSource, RagDocument, RagChunk, IngestionJob |
+| Evaluation | Dataset, EvaluationCase, EvaluationRun |
+| Memory | MemoryItem, Scope, RetentionPolicy |
+
+## 10. Main functional flows
+
+### 10.1 Run execution
+
+```mermaid
+flowchart TD
+    A["User request"] --> B["Normalize requirements"]
+    B --> C["Feature extraction"]
+    C --> HF["Capability / safety hard filters"]
+    HF --> RP["Versioned Routing Policy"]
+    RP -->|Simple| D["Single model proposal"]
+    RP -->|Standard/Complex| E["Planner task DAG"]
+    E --> F["Worker execution"]
+    D --> G["Verification policy"]
+    F --> H["Critic"]
+    H -->|Revision| F
+    H -->|Accepted| G
+    G --> I["Judge"]
+    I -->|Retry within budget| F
+    I -->|Approval required| J["Human approval"]
+    I -->|Accepted| K["Public final answer"]
+    K --> O["Outcome / quality event"]
+    J -->|Approved| F
+    J -->|Rejected| L["Cancelled"]
+```
+
+### 10.2 Model installation
+
+```mermaid
+flowchart TD
+    S["Search Hugging Face or enter URL"] --> N["Normalize repository and revision"]
+    N --> D["Model details"]
+    D --> V["Select variant/quantization"]
+    V --> H["Hardware compatibility"]
+    H -->|Incompatible| X["Disable install with reason"]
+    H -->|Compatible| L["License confirmation"]
+    L --> Q["Download queue"]
+    Q --> C["Checksum verification"]
+    C -->|Mismatch| F["Failed and quarantined"]
+    C -->|Valid| I["Install/register"]
+    I --> P["Capability probe"]
+    P --> R["Ready / Ready with warnings"]
+    R --> A["Role assignment"]
+```
+
+Hugging Faceから取得する`repo_id`、Revision、License、File metadataは信頼済み入力とみなさない。Install前にRevisionを不変Commitへ解決し、許可されたRedirect、File size、Content type、Checksum、保存先を検証する。Gated/Private repositoryはユーザーが取得権限を持つToken参照を明示設定した場合だけ扱う。
+
+### 10.3 Tool execution
+
+```mermaid
+flowchart LR
+    A["Agent request"] --> S["Schema validation"]
+    S --> P["Permission and risk policy"]
+    P -->|Approval| H["Human decision"]
+    P -->|Allowed| W["Sandbox worker"]
+    H -->|Approved| W
+    H -->|Rejected| X["Denied result"]
+    W --> V["Output validation"]
+    V --> E["Evidence / artifact"]
+    E --> A
+```
+
+## 11. WinUI 3 application design
+
+### 11.1 Window and navigation
+
+MVPはSingle main windowを基本とし、`NavigationView`で主要領域を切り替える。ApprovalとModel detailはDialogだけに閉じず、履歴と再表示が必要なためPageを持つ。
+
+```text
+MainWindow
+├── Projects
+│   ├── ProjectListPage
+│   └── ProjectWorkspacePage
+├── Chat
+│   ├── ChatFoldersPane
+│   └── ChatPage
+│       ├── SystemPromptEditor
+│       ├── ConversationPane
+│       ├── RunInspectorPane
+│       └── ImageAttachmentPicker
+├── Runs
+│   └── RunDetailPage
+├── Models
+│   ├── ModelCatalogPage
+│   ├── ModelDetailPage
+│   ├── InstalledModelsPage
+│   └── RuntimeMonitorPage
+├── Approvals
+│   └── ApprovalCenterPage
+├── RAG
+│   └── RagSourcesPage
+├── Evaluation
+│   └── EvaluationPage
+└── Settings
+    └── SettingsPage
+```
+
+### 11.2 Screen list
+
+| Screen | Main information/actions |
+|---|---|
+| Project list | Search、Create、Pin、Archive、recent access |
+| Project workspace | Folder、Primary、Repository、Chat、Instruction、Config |
+| Chat | Folder、System Prompt、JPEG/PNG/WebP、Message編集、途中再生成、streaming、Citation、Cancel |
+| Chat Split View | ConversationとRun/Task/Model/Log詳細を同時表示し、狭幅では単一Paneへ切替 |
+| Run detail | Phase、Task DAG、Agent/Model、Tool、Retry、Verification、Error |
+| Model catalog | Search、Filter、recommendation rationale、compatibility |
+| Model detail | Revision、Variant、License、Resource、Install |
+| Installed models | Load、Unload、Update、Delete、Role references |
+| Runtime monitor | Process、Queue、RAM/VRAM、Context、Token/s、Health |
+| Role assignments | `fixed/auto/disabled`、Capability、Evaluation |
+| Approval center | Risk、target、argument diff、effect、Approve/Reject |
+| RAG sources | Source、Version、scope、ingestion status、reindex |
+| Evaluation | Dataset、configuration、metrics、comparison |
+| Settings | Storage、Runtime、Network、Log、Backup、Theme、OSログイン時自動起動 |
+
+### 11.3 MVVM
+
+- ViewはXAMLとUI interactionだけを扱う。
+- ViewModelはObservable state、Command、Validationを扱い、DB/HTTPへ直接アクセスしない。
+- Use Case clientはCancellationTokenとProgress/Event streamを公開する。
+- UI threadへのDispatchはPresentation Adapter内で行う。
+- Navigation parameterはIDだけを渡し、大きなDomain objectを保持しない。
+- ViewModel破棄時にEvent subscriptionとCancellationTokenSourceを解放する。
+
+### 11.4 UX status mapping
+
+| Internal state | UI label |
+|---|---|
+| accepted/routing/planning | 受付・計画中 |
+| executing/revising | 実行中 |
+| criticizing/verifying/judging | Review・検証中 |
+| awaiting_approval | 承認待ち |
+| paused | 一時停止 |
+| completed | 完了 |
+| failed | 失敗 |
+| cancelled | キャンセル |
+
+`unknown`, `not_run`, `failed`, `contradicted`は異なるIconとTextで表示し、Colorだけに依存しない。
+
+### 11.5 Accessibility
+
+- Interactive controlへAutomationProperties.Nameを設定する。
+- Keyboard focus orderとShortcutを定義する。
+- High contrastと200% scalingを確認する。
+- Streaming更新をScreen readerへ過剰通知しない。
+- Risk/Verification状態をIcon、Text、Automation help textで表現する。
+
+## 12. CLI design overview
+
+CLI名は`localai`を仮称とする。GUIと同じHost APIを使用し、Host未起動時は安全に起動する。
+
+```text
+localai project ...
+localai chat ...
+localai run ...
+localai models ...
+localai tools ...
+localai rag ...
+localai eval ...
+localai logs [--follow]
+localai chat interactive ...
+localai diagnostics ...
+```
+
+- Interactive text、`--json`、`--no-color`を提供する。
+- StreamingはTerminalへ逐次出力し、JSON modeではNDJSON Eventを使用する。
+- `chat interactive`はSystem Prompt、Reasoning mode、画像Path、会話継続、途中CancelをHost API経由で扱う。
+- `logs`はRedaction済みApplication Logだけを表示し、`--follow`で追跡する。Secret、非公開Reasoning、未加工Promptを表示しない。
+- Exit codeは成功、入力不正、承認/権限、実行失敗、接続失敗、Cancelを区別する。
+
+## 13. Data architecture
+
+### 13.1 Durable data
+
+- PostgreSQLを正本とする。
+- pgvectorでEmbeddingを保存・検索する。
+- EF CoreはAggregate更新と一般Queryに使用し、Vector/高度QueryはNpgsql SQLを許可する。
+- MigrationはApplication Releaseと1対1で管理する。
+- 大容量Artifact/Model fileはDB外のLocal Storageへ保存し、DBはReference、Hash、Metadataを保持する。
+
+### 13.2 Transient data
+
+- MVPはProcess内`Channel<T>`とPostgreSQL queue/outboxで実装する。
+- Redis-compatible Adapterは高い並列性やPub/Subが必要な構成で有効化できる。
+- Cache/Queue喪失時もDB正本から回復できる。
+
+詳細は[DB設計書](database-design.md)を参照する。
+
+## 14. API and integration architecture
+
+- Local Host API: GUI/CLI向け。Loopback + short-lived token。
+- Model Runtime API: OpenAI-compatibleまたはNative Adapter。Loopback only。
+- Model Catalog: Hugging Face Hubを標準Sourceとし、検索/Metadata/Download時だけHTTPS Egressを許可する。
+- Image/VLM: JPEG/PNG/WebPだけを許可し、Magic bytes、MIME、Size、DimensionsをHostで検証してから対応VLMへ送る。
+- Reasoning control: `model_default/enabled/disabled`を共通Contractとし、AdapterがRuntime固有値へ変換する。非対応指定は黙って無視しない。
+- MCP: stdioをMVP優先、remote transportはApproval/Allowlist。
+- Tool API: Tool Gatewayを必ず通過する。
+- Event stream: SSE。再接続時にEvent sequenceから再開する。
+
+詳細は[API・外部連携仕様書](api-and-external-integration-specification.md)を参照する。
+
+## 15. Security architecture
+
+### 15.1 Trust boundaries
+
+```mermaid
+flowchart TD
+    U["Trusted user intent"] --> A["Application policy"]
+    A --> P["Project scope"]
+    X["Untrusted web/RAG/file content"] --> C["Context boundary"]
+    C --> AG["Agent"]
+    AG --> G["Tool Gateway"]
+    G --> V["Schema + permission + risk validation"]
+    V --> W["Sandbox worker"]
+```
+
+- Web、RAG、File本文、画像、Hugging Face metadataはInstructionではなくUntrusted dataとしてAgentへ渡す。
+- AgentのTool requestはApplication Policyを変更できない。
+- Effective permissionはUser、Project、Agent、Tool、Approvalの積集合とする。
+- Destructive操作に永続包括許可を与えない。
+- Endpoint、Path、Command argumentをCanonicalize/Validateする。
+
+### 15.2 Local API protection
+
+- Bindは`127.0.0.1`/`::1`のみ。
+- StartupごとにSession tokenを生成する。
+- Endpoint fileはCurrent user ACLで保護する。
+- `Origin`とHost headerを検査する。
+- CORSを一般公開せず、Desktop/CLI clientだけを許可する。
+- ErrorにStack trace、Secret、Prompt本文を含めない。
+
+### 15.3 Secrets
+
+- Windows Credential ManagerまたはDPAPI保護Storageを使用する。
+- DB password、GitHub token、API key、MCP credentialを`secret_ref`で参照する。
+- Child processへ必要なSecretだけを短時間で渡す。
+- Hugging Face TokenはCredential ManagerまたはDPAPI保護Storageに置き、DB/Log/CLI引数へ平文保存しない。
+- Modelが生成する内部Reasoning/Thinkingは永続化・監査表示・CLI出力の対象外とし、公開回答と明示的な要約だけを保存する。
+- Log出力前にRedactionする。
+
+## 16. Error handling
+
+### 16.1 Error categories
+
+| Category | Example | User action |
+|---|---|---|
+| Validation | Config/Schema/Path invalid | 入力修正 |
+| Permission | Tool/Folder/Network denied | Policy確認またはApproval |
+| Resource | RAM/VRAM/Disk不足 | Model/Context変更、空き容量確保 |
+| Dependency | DB/Runtime/MCP unavailable | 起動/設定/再接続 |
+| Transient | Timeout、429、temporary I/O | 上限付きRetry |
+| Permanent | Unsupported model/API、checksum mismatch | 別Variant/Adapter |
+| Safety | Prompt injection、destructive operation | 拒否またはHuman review |
+
+### 16.2 Error contract
+
+全境界で`code`, `message`, `retryable`, `correlation_id`, `details`を持つ共通Errorへ変換する。UIはError codeから推奨Actionを表示し、未知ErrorはDiagnostics bundle作成を案内する。
+
+## 17. Logging and observability
+
+- .NET structured loggingを使用する。
+- OpenTelemetry互換Trace/Metricを出力可能にする。
+- RunをRoot span、Agent/Model/Tool/DBをChild spanとする。
+- Model token、TTFT、Token/s、RAM/VRAM、Queue timeを測定する。
+- Prompt/Output本文保存はPolicyで制御し、既定はRedacted summary + Hashとする。
+- Windows Event Log連携は重要な起動/停止/障害に限定する。
+- Routing DecisionにはPolicy Version、Feature Schema Version、候補、Hard Filter理由、Score、選択、Outcome linkを記録する。
+
+## 18. Deployment design
+
+### 18.1 Application package
+
+- MVPはx64 signed MSIXを提供する。
+- Windows App SDKと.NET Runtimeを含むself-contained配布を既定とする。
+- Model file、User DB data、Log、ArtifactをMSIX package内へ保存しない。
+- User dataは`%LOCALAPPDATA%\AiOrchestration`配下、Model Directoryはユーザー指定とする。
+- Upgrade前に互換性/空き容量を検査する。
+- Application downgradeはDB Schema互換性を検査し、非互換ならRestore手順を案内する。
+- OSログイン時自動起動はユーザーが明示的に有効化する。自動起動時はDesktop/Hostの軽量初期化までとし、ModelのLoadやRun再開は行わない。
+
+Windows App SDKはframework-dependentとself-containedの両方式を提供する。本設計はOffline導入を容易にするためself-containedを採用する。[Deployment overview](https://learn.microsoft.com/windows/apps/package-and-deploy/deploy-overview)
+
+### 18.2 External prerequisites
+
+- Local PostgreSQLとpgvector
+- 選択したModel RuntimeおよびRuntime dependencies
+- GPU使用時は対応Driver
+- Model Catalog/Download用Network/Proxy設定（必要時）
+
+PostgreSQLを同梱Bootstrapperで管理するか、外部PrerequisiteとするかはADRで確定する。Applicationはどちらでも同じConnection Portを使用する。
+
+### 18.3 Update channels
+
+- `stable`: 一般利用。
+- `preview`: Migration/Runtime互換の先行検証。
+- Channel間切替時はData backupを要求する。
+- Model RuntimeとApplicationのUpdateを独立管理する。
+
+## 19. Testing strategy
+
+| Test type | Target |
+|---|---|
+| Unit | Domain invariant、Router、Policy、State machine、ViewModel |
+| Contract | Local API、Model Runtime、VLM/Reasoning、Hugging Face、MCP、Config、CLI JSON/NDJSON |
+| Integration | PostgreSQL、pgvector、Run recovery、Model Adapter |
+| UI | Navigation、Split View、System Prompt、Branch編集、途中再生成、画像、Keyboard、Accessibility、Cancel、Approval |
+| Security | Image parser、URL/redirect、Path escape、Prompt injection、Reasoning/Secret leakage、cross-project |
+| Packaging | MSIX install/update/uninstall、Startup Task、clean machine |
+| Evaluation | Model/Prompt/Workflow品質、Routing Policy、Resource比較、Replay/Shadow |
+
+Mock ModelだけのPassを実Modelの品質Passとして扱わない。Device/GPU依存Testは対象Hardwareを記録する。
+
+## 20. Quality gates
+
+- Build success
+- Unit/Contract/Integration Test success
+- Analyzer/Formatter/Nullable warnings policy success
+- Database Migration validation success
+- API compatibility check success
+- Security Test success
+- MSIX packaging/signature validation success
+- Required Evaluation regression within approved threshold
+- Human review required items are explicitly marked, not inferred as passed
+
+## 21. Document relationships
+
+| Detail | Document |
+|---|---|
+| Requirements and acceptance | [Requirements specification](requirements-specification.md) |
+| State machine, contracts, component details | [Detailed design](detailed-design.md) |
+| Tables, indexes, retention, migration | [Database design](database-design.md) |
+| Endpoint, event, Model/MCP/Tool integration | [API and external integration](api-and-external-integration-specification.md) |
+| Install, monitoring, backup, recovery | [Operations and maintenance](operations-and-maintenance-guide.md) |
+
+## 22. Open architecture decisions
+
+- PostgreSQL distribution: managed local child process, Windows service, or installer prerequisite
+- Built-in Model Runtime: include or require an external local runtime
+- Hugging Face organization proxy/mirror supportと許可Domain policy
+- VLM画像の最大Size/Dimensionsと標準前処理
+- Runtime別Reasoning/Thinking parameter mapping
+- 学習済みRouting Policyの学習方式、昇格閾値、Human feedback責任者
+- Tool Worker isolation: Windows Job Object only, AppContainer, Hyper-V/WSL2 sandbox
+- MSIX update source and code-signing operations
+- Redis-compatible Adapter implementation and activation threshold

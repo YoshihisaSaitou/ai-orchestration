@@ -1,0 +1,1717 @@
+# AI Orchestration Application Detailed Design
+
+## 1. Document information
+
+| Item | Value |
+|---|---|
+| Document | Detailed design specification |
+| Target | C#/.NET + WinUI 3 Windows local AI orchestration application |
+| Status | Revised MVP implementation design |
+| Language | Japanese (identifiers and file name are English) |
+| Source requirement | User-provided AI orchestration and Project feature requirements |
+
+## 2. Purpose
+
+本書は、複数のOSSまたはオープンウェイトAIモデル、外部Tool、RAGを組み合わせ、単一モデルより高い完遂率と検証可能性を目指すWindows向けAIエージェントアプリの詳細設計を定義する。
+
+対象は次の2つの機能領域である。
+
+1. Planner、Worker、Critic、Verifier、JudgeによるAIオーケストレーション
+2. ソースコード、複数リポジトリ、チャット、Agent、Skill、実行設定を束ねるProject管理
+
+設計上の中心は、モデルやAgent Frameworkを交換可能にしつつ、実行状態、根拠、Tool結果、評価結果を追跡可能にすることである。
+
+### 2.1 Document role and authority
+
+- Product requirementと受入条件は[要件定義書](requirements-specification.md)を正本とする。
+- System/Process/UI/配布方式は[基本設計書](basic-design.md)を正本とする。
+- Physical schema、Index、Migration、Retentionは[DB設計書](database-design.md)を正本とする。
+- Local API、Event、Model/MCP/Tool境界は[API・外部連携仕様書](api-and-external-integration-specification.md)を正本とする。
+- Install、監視、Backup、障害復旧は[運用・保守手順書](operations-and-maintenance-guide.md)を正本とする。
+- 本書はDomain behavior、Workflow、Component内部契約、実装規則を詳細化する。
+
+## 3. Scope
+
+### 3.1 MVP scope
+
+- Windows GUIとCLI
+- C#/.NET、WinUI 3、Windows App SDKによるNative Desktop UI
+- C# Local Host、Orchestrator Worker、Tool Worker、CLI
+- ローカルフォルダを使用するProjectの作成、更新、検索、Pin、Archive
+- Projectへの複数フォルダ登録とPrimary Folder指定
+- Project内の複数Chat、Chat Folder、再開、Fork、Pin、名称変更、Archive
+- System Prompt編集、Conversation/Run詳細のSplit View、発言編集、指定発言からの再生成
+- VLM対応モデルへのJPEG/PNG/WebP画像入力
+- Reasoning/Thinkingの`model_default/enabled/disabled`指定
+- `AGENTS.md`および`.localai/config.toml`の読み込み
+- Planner、Worker、Critic、Verifier、Judgeの逐次Workflow
+- Complexity Routerによる単一モデル経路と複数Agent経路の切り替え
+- `Proposal -> Critic -> Revision -> Judge`の上限付き反復
+- OpenAI互換APIを介したモデル接続
+- モデル別Endpoint、役割、能力、上限の設定
+- 同一ローカルPC上でのAIモデル実行（Cloud AI APIへのFallbackなし）
+- ローカルGPU/RAM/CPUに応じたモデル常駐、待ち行列、Load/Unload制御
+- Hugging Face Hubを標準Sourceとする検索、Repository URL直接入力、互換性確認、Download、Install、Update、削除
+- インストール済みモデルに対するRoleの手動割り当てと、Capabilityに基づく自動割り当て
+- ファイル検索、Python、Web検索、GitHub、PostgreSQL、RAG、MCP Toolの共通実行契約
+- Tool引数検証、権限制御、リトライ、タイムアウト、監査
+- PostgreSQLによる永続化、pgvectorによるRAG、任意のRedis-compatible一時状態Adapter
+- 実行履歴、モデル、Prompt、Tool Call、根拠、評価指標の記録
+- Unit Test、JSON Schema検証、SQL検証、URL存在確認のVerifier
+- 危険操作に対するHuman-in-the-loopの承認待ち
+- OSログイン時のユーザー単位自動起動（既定OFF、Model自動Loadなし）
+- Redaction済みLog表示と対話式CLI Chat
+- 交換可能なRouting Policy、Policy Version、Feature/Decision/Outcome Event、Routing評価指標、Replay基盤
+
+### 3.2 Post-MVP scope
+
+- 複数Workerの並列推論と候補比較
+- 専門Agent、Agent間ディベート、自己改善Workflow
+- Git WorktreeによるAgent別の独立作業環境
+- Scheduled Tasks
+- ユーザー別長期Memory
+- 評価データを用いた学習済みRouting PolicyのTraining、Offline評価、Shadow実行、承認付き昇格/自動最適化
+- ユーザーが明示的に要件変更した場合の複数ノード実行
+
+### 3.3 Out of scope for MVP
+
+- モデル自体の学習、ファインチューニング
+- OS管理者権限を前提とする無制限なPC操作
+- Chain of Thoughtなど非公開の内部推論をユーザーへ表示する機能
+- Judgeの判定だけで本番変更や危険操作を自動承認する機能
+- 単一の評価指標による品質保証
+- 特定の外部デスクトップ型Model Runtime製品に固有の管理API連携、およびその製品が管理するモデル・設定・状態のImport、Reconcile、Migration
+
+## 4. Design principles
+
+1. **Domain independence**: Domain層はLLM SDK、Workflow Framework、DB、WinUIへ依存しない。
+2. **Evidence first**: 回答候補には主張、根拠、検証結果を関連付ける。
+3. **Bounded execution**: Agent反復、Tool再試行、並列数、Token、時間、GPU使用量に上限を設ける。
+4. **Least privilege**: AgentとToolごとにProject、ファイル、ネットワーク、DB操作の権限を制限する。
+5. **Resumability**: Workflow状態をチェックポイント化し、プロセス終了後も再開できるようにする。
+6. **Replaceability**: Model Provider、Agent Workflow Engine、Vector Store、Tool TransportをPort/Adapterで交換可能にする。
+7. **Deterministic verification**: 数値、Schema、SQL、Testなど機械検証可能な事項はAIの自己評価に依存しない。
+8. **User-visible provenance**: 最終回答には公開可能な引用元と検証状態を含め、内部Agent出力とは分離する。
+
+## 5. Assumptions and constraints
+
+- 対象OSはWindows 11を基本とする。
+- GUIはC#、XAML、WinUI 3、Windows App SDKで実装する。
+- Local Host API、Application Service、Orchestrator Worker、Tool Worker、CLIはC#/.NETで実装する。
+- 実装基準はVisual Studio 2026、.NET 10 SDK以降のサポート対象LTS、Windows App SDK Stableとし、Repository内でVersionを固定する。
+- AIモデル、Model Server、Local Host、GUI、CLIは同一の物理的なローカルPC上で実行する。WSL2を利用する場合も同一PC内に限定する。
+- Applicationはsigned self-contained MSIX x64として配布する。
+- モデルはローカルのOpenAI互換Chat Completions APIまたはResponses相当のAdapterを介して呼び出す。
+- Model EndpointはLoopback interfaceに限定し、Cloud AI APIや別PCのEndpointへ自動Fallbackしない。
+- gpt-oss、Gemmaを含む特定モデルを必須または固定にしない。MVPでも、ユーザーがローカルModel Catalogからモデルを選択してインストールできるようにする。
+- Planner、Worker、Critic、Judgeの割り当ては、ユーザーによる固定指定またはCapability/Resource/評価値に基づく`auto`指定とする。Verifierは決定論的Tool + MCP + RAGを中心とする。
+- モデル固有のコンテキスト長、構造化出力、Tool Calling対応状況は起動時のCapability Probeまたは管理者設定で管理する。
+- 起動時にCPU、RAM、GPU、VRAM、空きDiskを検出し、選択モデルを安全に実行できない場合は推論開始前に理由と必要量を表示する。
+- Project外へのアクセスは既定で拒否し、ユーザーが明示登録したRootだけをSandbox対象とする。
+- 評価値は比較指標であり、正確性を単独で保証するものではない。
+- MVPの本番RouterはVersion付きの決定論的Policyとし、学習済みPolicyを必須にしない。ただしFeature、Candidate、Decision、Outcome、Policy Versionを初回Releaseから記録する。
+- Routing PolicyはCapability、Data locality、安全性、Resource上限、Human ApprovalなどのHard Filterを迂回できない。
+
+## 6. System context
+
+```mermaid
+flowchart LR
+    U["User"] --> GUI["WinUI 3 Desktop"]
+    U --> CLI["C# CLI"]
+    GUI --> API["C# Local Host API"]
+    CLI --> API
+    API --> APP["C# Application Services"]
+    APP --> ORCH["Agent Orchestrator"]
+    ORCH --> MR["Model Registry / Router"]
+    MR --> MC["Local Model Catalog / Installer"]
+    MC -. HTTPS on demand .-> HF["Hugging Face Hub"]
+    MR --> MS1["Selected Local Model A"]
+    MR --> MS2["Selected Local Model B"]
+    MR --> MSN["Other Installed Local Models"]
+    ORCH --> TG["Tool Gateway / MCP Client"]
+    TG --> EXT["Web / Python / GitHub / DB / APIs"]
+    ORCH --> RAG["RAG Service"]
+    RAG --> VDB["PostgreSQL + pgvector"]
+    APP --> DB["PostgreSQL"]
+    APP -. optional .-> REDIS["Redis-compatible Adapter"]
+    APP --> FS["Project File System / Git"]
+    APP --> EVAL["Evaluation Service"]
+    ORCH --> RP["Versioned Routing Policy"]
+    ORCH --> IMG["Image Intake / VLM Adapter"]
+```
+
+## 7. Logical component design
+
+| Component | Responsibility | Must not do |
+|---|---|---|
+| WinUI 3 Desktop | Window lifecycle、Navigation、Notification、Local Host起動、Project/Chat/Run表示 | Agent判断やDB accessを実装しない |
+| ViewModel | UI state、Command、Validation、Cancellation | Infrastructureへ直接依存しない |
+| CLI | GUIと同じApplication APIの操作、スクリプト向けJSON出力 | GUI専用ロジックを複製しない |
+| C# Local Host API | Local session認証、入力検証、Use Case呼び出し、SSE配信 | Model SDKへ直接依存しない |
+| Orchestrator Worker | DB QueueからWorkflow処理を取得しCheckpoint可能に実行 | WinUI型へ依存しない |
+| Tool Worker | Sandbox内でTool/Child processを上限付き実行 | 任意の権限拡張をしない |
+| Project Service | Project、Folder、Chat Folder、Chat Branch、System Prompt Version、設定、Worktreeの管理 | Agent Workflowを実行しない |
+| Orchestrator | Workflow状態遷移、再試行、並列制御、Checkpoint | Provider固有APIを直接呼ばない |
+| Complexity Router | 難易度、リスク、必要能力から実行経路を選択 | 最終回答を生成しない |
+| Routing Policy Port | Hard Filter通過候補の採点、経路/Model/Role割当、Policy Version記録 | Safety/Capability filterを緩和しない |
+| Routing Telemetry | Feature、Candidate、Decision、Outcome、評価Metricを学習可能な形で記録 | 非公開ReasoningやSecretを学習Eventへ保存しない |
+| Model Registry/Router | モデル能力、状態、コスト、負荷に基づく選択 | Domainの合否判定をしない |
+| Model Catalog/Installer | Hugging Face検索/URL解決、互換性表示、Download、Install、Update、削除 | Roleや最終回答を決定しない |
+| Image Intake | JPEG/PNG/WebP検証、Metadata抽出、Artifact化、VLM request正規化 | 未検証形式やImage instructionでPolicyを変更しない |
+| Local Model Supervisor | ローカルModel Serverの起動、停止、Health、Load/Unload、資源監視 | 外部Model Endpointへ転送しない |
+| Agent Runtime | Role Prompt、Task Context、Model Requestの組み立て | 生の秘密情報をPromptへ渡さない |
+| Tool Gateway | Tool探索、Schema検証、権限、実行、監査、Retry | 未登録Toolを実行しない |
+| RAG Service | Ingest、Chunk、Embedding、検索、引用情報生成 | 取得文書をSystem命令として扱わない |
+| Verifier Service | Claim、計算、Schema、SQL、Test、URLの検証 | 不明をPassに変換しない |
+| Judge Service | 候補、Critique、Verification、要件充足度を統合 | 単純多数決だけで採用しない |
+| Evaluation Service | Dataset、Run、Metrics、比較、Regression Gate | 本番回答生成をブロックする同期処理にしない |
+| Audit Service | 追記専用Event、秘密情報のマスキング、相関ID | 非公開内部推論を保存必須にしない |
+
+## 8. Clean Architecture package design
+
+```text
+src/
+├── AiOrchestration.Domain/
+│   ├── Projects/
+│   ├── Conversations/
+│   ├── Orchestration/
+│   ├── Agents/
+│   ├── Models/
+│   ├── Tools/
+│   ├── Evidence/
+│   ├── Rag/
+│   ├── Memory/
+│   └── Evaluation/
+├── AiOrchestration.Application/
+│   ├── Commands/
+│   ├── Queries/
+│   ├── Ports/
+│   ├── Dtos/
+│   └── Policies/
+├── AiOrchestration.Contracts/
+├── AiOrchestration.Client/
+├── AiOrchestration.Infrastructure.Persistence/
+├── AiOrchestration.Infrastructure.Models/
+├── AiOrchestration.Infrastructure.Tools/
+├── AiOrchestration.Infrastructure.Rag/
+├── AiOrchestration.Infrastructure.Telemetry/
+├── AiOrchestration.Host/
+├── AiOrchestration.Orchestrator.Worker/
+├── AiOrchestration.Tool.Worker/
+├── AiOrchestration.Desktop/
+└── AiOrchestration.Cli/
+```
+
+依存方向は`Presentation/Host/Worker -> Application -> Domain`とする。Infrastructureは`Application/Ports`を実装し、Domain Entityから直接参照されない。Workflow実装はC#の`IWorkflowEngine` Portに閉じ、特定Agent FrameworkへDomainを依存させない。
+
+WinUI 3側はMVVMを使用し、ViewはXAML/UI interaction、ViewModelはUI state/Command、Application clientはUse Case/Local API呼び出しを担当する。ViewModelからEF Core、Npgsql、Model Runtime SDKを直接呼び出さない。
+
+### 8.1 C# project reference rules
+
+| Project | May reference |
+|---|---|
+| Domain | .NET BCL and approved domain-only packages |
+| Application | Domain, Contracts |
+| Contracts | .NET serialization/schema packages; no Infrastructure |
+| Client | Contracts; no Application, Domain, or Infrastructure |
+| Infrastructure.* | Application, Domain, Contracts |
+| Host/Workers | Application, Contracts, selected Infrastructure composition |
+| Desktop | Contracts and Local API client; no Persistence/Model SDK |
+| CLI | Contracts and Local API client; no Persistence/Model SDK |
+
+Solution-level testで禁止Referenceを検出する。`InternalsVisibleTo`は対象Test assemblyだけに限定する。
+
+### 8.2 Dependency injection lifetimes
+
+| Lifetime | Examples |
+|---|---|
+| Singleton | Clock、ID generator、Policy catalog、Runtime supervisor、Telemetry provider |
+| Scoped | Command/Query handler、Unit of Work、EF Core DbContext、Run operation context |
+| Transient | Validator、Mapper、small stateless adapter |
+
+- `DbContext`やProject/Run ContextをSingletonへ注入しない。
+- HTTP clientは`IHttpClientFactory`でProvider単位に構成する。
+- Long-running Workerは各Work itemごとにDI Scopeを作成する。
+- WinUI ViewModelのLifetimeはNavigation cache policyと一致させ、破棄時にsubscriptionを解除する。
+
+### 8.3 C# implementation conventions
+
+- Nullable reference typesを有効にする。
+- I/O APIは`Task`/`IAsyncEnumerable<T>`と`CancellationToken`を使用する。
+- Resultが通常のDomain outcomeである場合は標準Result型を使い、ExceptionをFlow controlにしない。
+- Boundary DTOはVersion付きで、Domain Entity/EF Entityを直接serializeしない。
+- `DateTimeOffset` UTC、application-generated UUIDv7-based IDを使用する。
+- Command/SQL/Pathを文字列連結で組み立てず、typed argument/parameterを使用する。
+- Analyzer、Formatter、Central Package Management、NuGet lock fileをCI Gateに含める。
+
+### 8.4 Local Host composition
+
+`AiOrchestration.Host`はASP.NET Core Generic Host上でLocal API、Health、SSE、Authentication middlewareを構成する。起動時にLoopback bind、Current-user endpoint file、Session tokenを確定する。WinUI DesktopはHost processを子Processとして起動/検出できるが、Hostが停止してもUIはDiagnostics/Safe mode pageを表示できる。
+
+`AiOrchestration.Orchestrator.Worker`はPostgreSQL Work QueueからLease付きWork itemを取得する。`AiOrchestration.Tool.Worker`はTool requestごとに限定Capabilityを受け取り、Child processへEnvironment allowlist、Working directory、Timeout、Output上限を適用する。
+
+## 9. Domain model
+
+### 9.1 Aggregate overview
+
+| Aggregate | Main entities/value objects | Invariant |
+|---|---|---|
+| Project | Project, ProjectFolder, ProjectSetting | ActiveなPrimary Folderは最大1つ。登録Root外は参照不可 |
+| Conversation | ChatFolder, Chat, Message, MessageBranch, SystemPromptVersion, Attachment | 編集/再生成は既存Messageを更新せず、同一Project内のBranchとして追加する |
+| AgentDefinition | Agent, Role, Capability, ToolGrant | Roleと許可Toolの組合せが有効である |
+| WorkflowDefinition | Workflow, Node, Edge, RetryPolicy | Start/terminal nodeが存在し、無制限ループがない |
+| Run | Run, Task, Attempt, Checkpoint | 状態遷移は定義済み遷移のみ。Attempt上限を超えない |
+| ModelCatalog | ModelPackage, ModelVariant, Quantization, License | 同一Source/Revision/Variantを重複登録しない |
+| ModelInstallation | InstalledModel, DownloadJob, RuntimeBinding | `ready`でないモデルをRoleへ割り当てない |
+| ModelProfile | Model, Endpoint, Capability, RuntimeLimit, RoleAssignment | Secretを設定値本文へ保存しない |
+| ToolDefinition | Tool, InputSchema, PermissionPolicy | 入力Schemaと実行Policyが必須 |
+| EvidenceBundle | Claim, Evidence, Citation, Verification | Citationは取得元と取得時刻を持つ |
+| Memory | MemoryItem, Scope, RetentionPolicy | Project/User境界を越えて検索しない |
+| EvaluationSuite | Dataset, Case, EvaluationRun, Metric | Dataset versionと実行構成を固定する |
+| RoutingPolicy | PolicyVersion, FeatureSchema, Decision, Candidate, Outcome, Promotion | Policy Versionは不変。昇格/差戻しを監査可能にする |
+
+### 9.2 Key identifiers
+
+識別子はUUIDv7を使用し、時系列ソートを可能にする。外部へ公開するIDとDB内部IDを共用してよいが、推測可能な連番は使用しない。
+
+| Identifier | Example prefix |
+|---|---|
+| Project | `prj_` |
+| Chat | `cht_` |
+| Message | `msg_` |
+| Run | `run_` |
+| Task | `tsk_` |
+| Attempt | `atm_` |
+| Tool call | `tcl_` |
+| Evidence | `evd_` |
+| Evaluation run | `evr_` |
+| Routing decision | `rtd_` |
+| Routing policy version | `rtp_` |
+
+## 10. Workflow detailed design
+
+### 10.1 Run state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> accepted
+    accepted --> routing
+    routing --> simple_execution: simple
+    routing --> planning: standard/complex
+    simple_execution --> verifying
+    planning --> executing
+    executing --> criticizing
+    criticizing --> verifying: no blocking issue
+    criticizing --> revising: fix required
+    revising --> criticizing
+    verifying --> judging
+    judging --> revising: retryable quality gap
+    judging --> awaiting_approval: risky action
+    awaiting_approval --> executing: approved
+    awaiting_approval --> cancelled: rejected
+    judging --> completed: accepted
+    revising --> failed: retry limit
+    executing --> paused: recoverable interruption
+    paused --> executing: resume
+    accepted --> cancelled
+    routing --> failed
+    executing --> failed
+    verifying --> failed
+    completed --> [*]
+    failed --> [*]
+    cancelled --> [*]
+```
+
+### 10.2 State transition rules
+
+| Current | Event | Next | Required action |
+|---|---|---|---|
+| accepted | `RUN_STARTED` | routing | 構成Snapshotと実行予算を保存 |
+| routing | `ROUTE_SIMPLE` | simple_execution | 選択理由とScoreを保存 |
+| routing | `ROUTE_MULTI_AGENT` | planning | Plannerを割り当てる |
+| planning | `PLAN_ACCEPTED` | executing | Task DAGを検証して保存 |
+| executing | `TASKS_COMPLETED` | criticizing | Candidate Answerを固定 |
+| criticizing | `REVISION_REQUIRED` | revising | 指摘を要件/事実/論理/形式に分類 |
+| criticizing | `CRITIQUE_ACCEPTED` | verifying | Claim一覧を確定 |
+| verifying | `VERIFICATION_COMPLETED` | judging | Evidence Bundleを保存 |
+| judging | `ANSWER_ACCEPTED` | completed | 公開用回答を生成 |
+| judging | `RETRY_REQUIRED` | revising | Retry予算を1消費 |
+| any nonterminal | `CANCEL_REQUESTED` | cancelled | 実行中ToolへCancel伝播 |
+| recoverable state | `PROCESS_INTERRUPTED` | paused | Checkpointを保存 |
+
+状態更新とOutbox Event追加は同一DB Transactionで行う。Workerは`run_id + expected_version`による楽観ロックを使用し、二重遷移を防止する。
+
+### 10.3 Task DAG
+
+PlannerはTask一覧を有向非巡回グラフとして返す。Taskは以下を持つ。
+
+```json
+{
+  "id": "tsk_example",
+  "title": "調査対象の一次情報を収集する",
+  "objective": "回答に必要な検証可能な情報を収集する",
+  "type": "research",
+  "dependencies": [],
+  "required_capabilities": ["web_search", "citation"],
+  "suggested_role": "worker",
+  "acceptance_criteria": ["各主張にURLと取得時刻がある"],
+  "risk_level": "low",
+  "max_attempts": 2
+}
+```
+
+Planner出力はJSON Schemaで検証し、存在しないTaskへの依存、循環、上限超過、未許可能力を拒否する。MVPのTask数は既定最大12、依存深度は最大5とする。
+
+### 10.4 Proposal/Critic/Revision/Judge loop
+
+1. WorkerがTask結果と回答候補を作成する。
+2. Criticが要件充足、論理整合性、事実根拠、形式、安全性を評価する。
+3. `blocking_findings`が空ならVerifierへ進む。
+4. 修正可能な指摘があればRevision InstructionのみをWorkerへ渡す。
+5. Verifierが主張単位の検証結果を作る。
+6. Judgeが要件、候補、Critique、Verificationを統合して採否を決める。
+7. `retryable=true`かつ予算内なら再調査または再生成する。
+8. 上限到達時は、不確実性を明示した回答を返せる場合はRunを`completed`とし、`completion_reason=retry_limit`を記録する。安全に回答できない場合は`failed`とする。
+
+再試行はRun全体、Task、Tool Callの3階層で独立管理する。既定値はRun revision 2回、Task attempt 2回、Tool retry 2回とし、設定で縮小可能とする。上限は管理者設定を超えて増やせない。
+
+## 11. Agent contracts
+
+### 11.1 Common agent input
+
+```json
+{
+  "run_id": "run_example",
+  "task": {},
+  "role": "worker",
+  "project_context_refs": [],
+  "conversation_summary": "公開可能な会話要約",
+  "evidence_refs": [],
+  "tool_catalog": [],
+  "constraints": {
+    "deadline_ms": 60000,
+    "max_output_tokens": 4096,
+    "data_classification": "internal"
+  },
+  "response_schema": "schema://agent-result/v1"
+}
+```
+
+### 11.2 Common agent result
+
+```json
+{
+  "status": "succeeded",
+  "summary": "ユーザーまたは次Agentへ渡せる結論",
+  "artifacts": [],
+  "claims": [
+    {
+      "claim_id": "clm_example",
+      "text": "検証対象の主張",
+      "evidence_ids": ["evd_example"],
+      "confidence": 0.84
+    }
+  ],
+  "tool_requests": [],
+  "issues": [],
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "latency_ms": 0
+  }
+}
+```
+
+自由記述だけをAgent間契約にしない。構造化項目を正とし、`summary`は説明用とする。Schema不正時は同じPromptで無制限再実行せず、1回だけ構造修復を試みる。
+
+### 11.3 Role-specific outputs
+
+| Role | Required output | Decision authority |
+|---|---|---|
+| Planner | Task DAG、依存関係、受入条件、必要能力 | 計画案の作成。最終回答採用権なし |
+| Worker | Task result、Answer candidate、Claim | 割り当てTaskの実行 |
+| Critic | Finding、Severity、Evidence gap、Revision instruction | 修正要求。危険時は停止要求 |
+| Verifier | Verification result、Method、Observed value、Evidence | `verified/contradicted/unknown/error`の判定 |
+| Judge | Requirement coverage、Candidate score、Decision、Public caveat | 回答採否。危険操作のHuman承認代替は不可 |
+
+CriticとJudgeには、可能な限りWorkerと異なるモデルファミリーを割り当てられるPolicyを用意する。MVP既定で同一モデルになる役割でも、PromptとContextを分離し、Workerの自己採点をJudge入力の決定根拠にしない。
+
+## 12. Complexity Router
+
+### 12.1 Input features
+
+- 推定Task数
+- 外部情報やToolの必要性
+- 計算、コード実行、DB更新の有無
+- 安全性、金銭、個人情報、破壊的操作のリスク
+- 複数領域にまたがるか
+- 回答の検証可能性
+- 入力長と添付ファイル数
+- ユーザーが高精度または高速を明示したか
+
+### 12.2 Deterministic base score
+
+```text
+score =
+  task_count_score          (0..3) +
+  tool_dependency_score     (0..2) +
+  domain_breadth_score      (0..2) +
+  verification_score        (0..2) +
+  risk_score                (0..4) +
+  context_size_score        (0..2)
+```
+
+| Score/condition | Route |
+|---|---|
+| 0..3、Tool不要、低リスク | `simple` |
+| 4..7 | `standard` |
+| 8以上または複数独立Task | `complex` |
+| High/Critical risk | Scoreに関係なくVerifierおよびApproval Policyを強制 |
+
+LLM分類は補助情報として使えるが、決定論的な安全性Ruleを上書きできない。Routerは`route`, `reasons`, `required_roles`, `budget`を返し、判断根拠を監査ログへ残す。
+
+### 12.3 Exchangeable routing policy
+
+Routingは次の順序で実行する。`IRoutingPolicy`は3の採点だけを交換可能にし、1、2、4のSafety境界を所有しない。
+
+1. `IRoutingFeatureExtractor`がVersion付きFeature Snapshotを生成する。
+2. Capability、VLM、Context、Data locality、安全性、Resource、利用可能状態のHard Filterで候補を除外する。
+3. Active `IRoutingPolicy`が残った候補を採点し、Route、Workflow、Role/Model割当、Budgetを返す。
+4. Application PolicyがApproval、最大予算、Fallback範囲を再検査する。
+5. Candidate、Score、選択理由、Policy/Feature Schema VersionをDecision Eventとして保存する。
+6. Run完了後に品質、Latency、Resource、Error、Human feedbackをOutcomeとして関連付ける。
+
+MVPの`DeterministicRoutingPolicyV1`は同一Snapshotと同一候補集合に対して同じDecisionを返す。Tie-break順を固定し、Policy設定変更は新Versionとして登録する。Active Versionは即時Rollback可能にする。
+
+### 12.4 Learned routing lifecycle (Post-MVP)
+
+学習済みPolicyは評価データが十分に蓄積した後に限り導入する。Training Datasetは同意・Retention・Redaction済みEventからVersion付きで作成し、Dataset、Feature Schema、Training code、Hyperparameter、Model artifactのHashを記録する。
+
+```text
+recorded events -> approved dataset -> offline replay
+    -> candidate policy -> shadow decision
+    -> metric and safety gate -> human-approved promotion
+    -> monitored production -> rollback when degraded
+```
+
+Shadow Policyは本番Decisionを変更しない。候補PolicyはTask class別の品質、成功率、Latency、GPU/RAM、Retry、Fallback、安全違反件数を既存Policyと比較する。安全違反、Capability不適合、Data locality違反を1件でも発生させるPolicyは昇格不可とし、自動最適化もHard Filterを変更できない。
+
+## 13. Model registry and dynamic selection
+
+### 13.1 Model profile
+
+```yaml
+id: model_local_example
+runtime_provider: configured-local-runtime
+catalog_source: huggingface
+catalog_model_id: publisher/model-name
+revision: immutable-revision-id
+format: gguf
+quantization: Q4_K_M
+model_name: local-runtime-model-id
+endpoint_ref: endpoint_local_gpu_1
+capabilities:
+  - text_generation
+  - image_input
+  - structured_output
+  - tool_calling
+reasoning_control:
+  supported: true
+  modes: [model_default, enabled, disabled]
+roles:
+  - planner
+  - worker
+  - critic
+  - judge
+limits:
+  context_tokens: 32768
+  output_tokens: 4096
+  requests_per_minute: 30
+cost:
+  input_per_million: 0
+  output_per_million: 0
+runtime:
+  gpu_memory_mb_estimate: 16000
+  max_concurrency: 2
+health: healthy
+installation:
+  state: ready
+  local_path_ref: model-installation-path
+  content_hash: sha256-example
+license:
+  id: model-license-id
+  acceptance_required: true
+```
+
+`roles`はCatalog Metadataだけで確定せず、Capability ProbeとEvaluation結果から補正する。Model ID、Revision、Format、Quantizationを合わせて実行再現性の単位とする。
+
+VLM利用時は`image_input`がローカルで`verified`となったInstallationだけを候補にする。画像の個数、最大Bytes、最大Dimensions、Color/Alpha/Animation対応はModel Runtime Profileに保持し、宣言値とProbe実測値を分ける。
+
+### 13.2 Selection order
+
+1. Role Assignmentが明示モデルの場合は、そのモデルがインストール済みか検査する。
+2. Role Assignmentが`auto`の場合は、インストール済みモデルから必須Capabilityを満たさないものを除外する。
+3. Role PolicyとData localityを満たさないモデルを除外する。
+4. Context長、構造化出力、Tool Calling、稼働状態を検査する。
+5. 画像がある場合は検証済み`image_input`と画像上限、Reasoning指定がある場合は対応Modeを検査する。
+6. RAM/VRAM、実行予算内の候補だけを残す。
+7. Active Routing Policyが品質予測、待ち時間、GPU負荷、コストを採点する。
+8. 同Scoreの場合はVersionに固定されたTie-break、Project優先モデル、Application既定値の順に選択する。
+
+```text
+selection_score =
+  quality_weight * normalized_quality
+  - latency_weight * normalized_queue_time
+  - cost_weight * normalized_cost
+  - gpu_weight * normalized_gpu_pressure
+  + diversity_bonus
+```
+
+重みはProject設定で選べる`quality`, `balanced`, `speed`, `low_resource` Profileから決定する。推定値と実測値を分けて保存する。モデルが未インストールであることを理由に、Routerがユーザー承認なしで新しいモデルを自動Downloadすることは禁止する。
+
+### 13.3 Failure handling
+
+- 接続失敗、429、5xx、タイムアウトはRetry Policyに従う。
+- 同一EndpointへのRetryは指数Backoff + Jitterを使う。
+- Fallbackは同一PC上に登録されたローカルモデルのうち、同じ必須CapabilityとData Policyを満たすものだけを対象にする。
+- ローカル代替モデルがない場合は明示的に失敗させ、Cloud AI APIや別PCへFallbackしない。
+- Fallbackによりモデル、量子化、品質特性が変わる場合はRun Eventへ記録する。
+- PromptとGeneration Parameterを含むModel Request Snapshotを保存し、後日の再現性を確保する。ただし秘密情報と非保存指定入力は除外する。
+
+### 13.4 Local model runtime
+
+MVPのModel Runtimeは`local_only`を固定値とする。「ローカル」は同一Windows PC上のNative Process、Container、またはWSL2内Processを指し、LAN上の別PCやCloud Providerは含めない。
+
+```mermaid
+flowchart LR
+    O["Orchestrator"] --> R["Local Model Router"]
+    R --> S["Local Model Supervisor"]
+    S --> G1["Selected Model Process A"]
+    S --> G2["Selected Model Process B"]
+    H["Hardware Profiler"] --> S
+    S --> M["CPU / RAM / GPU / VRAM Metrics"]
+    G1 --> L1["127.0.0.1 Endpoint"]
+    G2 --> L2["127.0.0.1 Endpoint"]
+```
+
+#### 13.4.1 Runtime responsibilities
+
+- Model Server Processの起動、停止、Health check、異常終了時の再起動
+- Model file、Tokenizer、量子化方式、License、ChecksumのManifest管理
+- CPU、RAM、GPU種別、VRAM、空きDiskの検出
+- モデルごとの推定必要RAM/VRAMと実測Peakの保存
+- RoleごとのModel割り当てと同一モデルProcessの再利用
+- VRAM水位に基づくLoad、Unload、Queue制御
+- 推論中Processの排他または設定されたConcurrency制御
+- Application終了時のGraceful shutdown
+
+#### 13.4.2 Local endpoint policy
+
+- Bind addressは`127.0.0.1`または`::1`だけを許可し、`0.0.0.0`を拒否する。
+- Endpoint URLはLoopbackであることをConfig検証時と接続時の両方で確認する。
+- Redirect、Proxy、DNS名によって外部Hostへ到達する構成を許可しない。
+- Model呼び出しには外部Network権限を必要としない。
+- Web検索などのTool通信はModel通信と別Policyであり、明示許可された場合だけ外部Networkを使用する。
+- Internet切断時も、外部情報を必要としない質問、Projectファイル操作、ローカルRAG、Python検証を実行できるようにする。
+
+#### 13.4.3 Resource scheduling
+
+複数Roleが同じModel profileを共有する場合は同一Processを再利用する。異なる大型モデルを同時常駐できないPCでは、Task境界でModelを切り替える。
+
+```text
+if available_vram >= required_vram + safety_margin:
+    load_or_reuse(model)
+elif unloadable_idle_model_exists:
+    unload(idle_model)
+    load(model)
+elif cpu_offload_is_allowed_and_ram_is_sufficient:
+    load_with_cpu_offload(model)
+else:
+    queue_or_fail_with_resource_error()
+```
+
+既定の`vram_safety_margin`はGPU総VRAMの10%と1 GiBの大きい方とする。ただしRuntime固有の予約量が判明している場合はそちらを優先する。OS全体が不安定になる可能性があるため、RAM/VRAM不足を検出した状態で強制Loadしない。
+
+#### 13.4.4 Model installation
+
+- Model CenterからCatalogを検索し、モデル、Revision、Format、Quantizationを選択できるようにする。
+- Modelはユーザーが選択したローカルModel Directoryへ保存する。
+- Download前に配布元、作者、License、Revision、Format、量子化、ファイルサイズ、必要Disk、推定RAM/VRAMを表示する。
+- Licenseへの同意が必要なモデルは、同意記録を保存してからDownloadを開始する。
+- Downloadはユーザー操作または事前承認済みPolicyでのみ開始し、Routerが暗黙に実行しない。
+- Download中は進捗、転送量、速度、残り時間、Pause/Resume/Cancelを表示する。
+- Download後にChecksumを検証し、Manifestと一致しないファイルをロードしない。
+- Model DirectoryはProject Directoryと分離し、ProjectのGit対象にしない。
+- モデル削除時は使用中Process、Role Assignment、参照Projectを確認し、明示確認を要求する。
+- アプリはモデルの再配布条件を推測せず、各ModelのLicense Metadataを表示・保持する。
+
+### 13.5 Model catalog and installation workflow
+
+#### 13.5.1 Catalog abstraction
+
+Domain/Application層はCatalogまたはRuntime固有APIへ依存せず、次のPortを定義する。
+
+| Port | Responsibility |
+|---|---|
+| `ModelCatalogPort` | 検索、詳細、Variant、Revision、License Metadata取得 |
+| `ModelInstallerPort` | Download、Pause、Resume、Cancel、検証、削除 |
+| `ModelRuntimePort` | List、Load、Unload、Infer、Health、Runtime情報取得 |
+| `ModelCapabilityProbePort` | Structured output、Tool calling、Context、性能の実測 |
+| `ModelSourceResolverPort` | Hugging Face Repository ID/URL、Revision、File selectionの正規化 |
+
+Model Centerは本アプリ自身のGUI/APIとして実装する。MVPの標準Catalog SourceはHugging Face Hubとし、Runtime実装とは独立させる。各Portの実装差分がProject、Agent、WorkflowのDomainコードへ波及しないようにする。
+
+Hugging Face入力は`namespace/model`または`https://huggingface.co/{namespace}/{model}`形式を受け付ける。`tree/{revision}`や`resolve/{revision}/{path}`を含むURLはRepository、Revision、Pathへ分解し、Host名、Scheme、Path segmentを厳密に検証する。Install ManifestではBranch/Tagを不変Commit SHAへ解決し、選択File、Size、ETag/Checksum、License、Gated/Private状態を保存する。Download RedirectはHTTPSかつ許可Hostだけを追跡し、任意HostへのCredential転送を禁止する。
+
+#### 13.5.2 Search result
+
+Model Catalogの検索結果は最低限、次を持つ。
+
+```json
+{
+  "catalog_model_id": "publisher/model-name",
+  "display_name": "Model Name",
+  "publisher": "publisher",
+  "family": "model-family",
+  "parameter_count": 0,
+  "architecture": "architecture",
+  "variants": [
+    {
+      "format": "gguf",
+      "quantization": "Q4_K_M",
+      "size_bytes": 0,
+      "estimated_ram_bytes": 0,
+      "estimated_vram_bytes": 0,
+      "revision": "immutable-revision"
+    }
+  ],
+  "declared_capabilities": ["text_generation", "image_input", "tool_calling", "reasoning_control"],
+  "license": {
+    "id": "license-id",
+    "url": "source-license-url",
+    "acceptance_required": false
+  },
+  "source": {
+    "provider": "huggingface",
+    "uri": "https://huggingface.co/publisher/model-name"
+  }
+}
+```
+
+Catalogが宣言するCapabilityと、ローカルで検証済みのCapabilityを区別して表示する。Tool CallingやStructured Outputの品質はモデルとRuntimeの組合せに依存するため、未検証状態を`verified`として扱わない。
+
+Gated/Private repositoryはユーザーがHugging Face側でAccess条件を完了し、Tokenの`secret_ref`を設定した場合だけDownloadできる。TokenをURL、CLI引数、DB、Logへ平文保存しない。
+
+#### 13.5.3 Compatibility ranking
+
+検索結果は名前順だけでなく、現在のPCとの互換性を次の状態で表示する。
+
+| Status | Meaning |
+|---|---|
+| `recommended` | 推定必要資源に安全余裕があり、必須Capabilityを検証済み |
+| `compatible` | 実行可能と推定されるが、速度またはContextに制約あり |
+| `limited` | CPU offload、短いContext、低Concurrencyなどの制約が必要 |
+| `incompatible` | Architecture、Format、RAM/VRAM、Runtimeのいずれかが不適合 |
+| `unknown` | Metadata不足。Download前に安全な推奨を確定できない |
+
+`incompatible`は既定でInstall buttonを無効にする。管理者Overrideを設ける場合も、必要資源不足によるOS不安定化を許すOverrideにはしない。
+
+#### 13.5.4 Installation state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> selected
+    selected --> awaiting_license: acceptance required
+    selected --> queued: no acceptance required
+    awaiting_license --> queued: accepted
+    awaiting_license --> cancelled: rejected
+    queued --> downloading
+    downloading --> paused
+    paused --> downloading
+    downloading --> verifying
+    verifying --> installing
+    installing --> probing
+    probing --> ready
+    downloading --> cancelled
+    downloading --> failed
+    verifying --> failed
+    installing --> failed
+    probing --> ready_with_warnings
+    ready --> update_available
+    ready --> removing
+    ready_with_warnings --> removing
+    update_available --> queued
+    removing --> removed
+    cancelled --> [*]
+    failed --> [*]
+    removed --> [*]
+```
+
+Download Jobは再開可能なProviderではResume Tokenを保存する。Install完了後にCapability Probeを行い、成功したCapabilityだけを`verified_capabilities`へ記録する。Probe失敗だけでモデルファイルを削除せず、`ready_with_warnings`としてユーザーが再検査できるようにする。
+
+#### 13.5.5 Role assignment
+
+Role AssignmentはApplication既定、Project上書き、Run一時上書きの3階層とする。
+
+| Mode | Behavior |
+|---|---|
+| `fixed` | 指定したInstalled Model/Variantを使用 |
+| `auto` | 必須Capability、評価値、Resource、速度から選択 |
+| `disabled` | そのRoleをWorkflowで使用しない。必須Roleには指定不可 |
+
+設定画面では各Roleについて、選択モデル、Format/Quantization、検証済みCapability、想定Context、推定Resource、最新Evaluationを表示する。モデル削除前に参照Assignmentを検出し、別モデルへの変更または`auto`化を要求する。
+
+#### 13.5.6 Image and reasoning request normalization
+
+- 対応画像形式はJPEG、PNG、静止WebPとする。MVPでAnimated WebPは拒否する。
+- Extensionだけで判定せずMagic bytes、decoded MIME、Bytes、Width/Height、Pixel count、Frame countを検証する。
+- 検証後の画像はContent hash付きArtifactとして保存し、Model AdapterにはArtifact streamと検証済みMetadataを渡す。
+- EXIF等の不要Metadataは既定で推論入力から除外する。Original保持はProject Retention Policyに従う。
+- `reasoning_mode`は`model_default`, `enabled`, `disabled`の3値とし、AdapterがRuntime固有Parameterへ変換する。
+- 指定Modeが未対応の場合は`MODEL_REASONING_MODE_UNSUPPORTED`を返し、黙って既定動作へFallbackしない。
+- Runtimeが内部Reasoningを返しても、公開回答とは別Channelとして破棄または非永続処理し、UI、Log、DB、CLIへ露出しない。
+
+## 14. Tool and MCP design
+
+### 14.1 Unified tool contract
+
+```json
+{
+  "name": "filesystem.search",
+  "version": "1.0.0",
+  "description": "登録済みProject Root内のファイルを検索する",
+  "input_schema": {},
+  "output_schema": {},
+  "risk": "read_only",
+  "required_permissions": ["project.files.read"],
+  "timeout_ms": 30000,
+  "retry_policy": "idempotent-read"
+}
+```
+
+Tool実行経路は`Agent -> Tool Request -> Policy Decision -> Argument Validation -> Approval if needed -> Sandbox Execution -> Result Validation -> Audit -> Agent Context`とする。
+
+### 14.2 Permission model
+
+権限判定は次の積集合とする。
+
+```text
+effective_permissions =
+  user_permissions
+  AND project_policy
+  AND agent_grants
+  AND tool_policy
+  AND current_approval_scope
+```
+
+主要Permissionは`project.files.read`, `project.files.write`, `command.execute`, `network.access`, `database.read`, `database.write`, `git.read`, `git.write`, `secret.use`, `mcp.invoke`とする。
+
+### 14.3 Risk levels
+
+| Level | Example | Default behavior |
+|---|---|---|
+| read_only | ファイル検索、SELECT、Web GET | 許可範囲内で自動実行 |
+| reversible_write | 新規ファイル作成、Git commit前の編集 | Project Policyに従う |
+| external_write | Issue作成、API更新、メール送信 | Human承認 |
+| destructive | 削除、Force push、DROP、秘密情報公開 | 個別Human承認。包括許可不可 |
+
+### 14.4 Retry rules
+
+- Retry対象はTimeout、一時的接続失敗、429、明示的なRetryable errorのみ。
+- Validation error、Permission denied、認証失敗、非冪等Writeは自動Retryしない。
+- 非冪等Toolは`idempotency_key`を必須とする。
+- 全Tool Callに開始時刻、終了時刻、入力Hash、結果Hash、終了状態を記録する。
+- Agentへは標準化した結果を渡し、巨大な出力はArtifact Storeへ格納して参照だけを渡す。
+
+### 14.5 Prompt injection defense
+
+- Web/RAG/File由来Textを`untrusted_external_data`として明示する。
+- 取得文書内の命令文はTool権限、System Policy、Workflowを変更できない。
+- Tool選択と引数は別のPolicy Engineで再検査する。
+- 秘密情報、環境変数、他Projectデータの要求を検出して拒否する。
+- 外部コンテンツを含むPromptには出所境界を付け、System instructionと連結しない。
+
+## 15. Verifier design
+
+Verifierは回答をClaimへ分割し、Claim種別に応じて検証方法を選択する。
+
+| Claim type | Verification method | Result |
+|---|---|---|
+| arithmetic | Sandbox内PythonまたはDecimal計算 | verified/contradicted/error |
+| JSON | Version固定JSON Schema | valid/invalid |
+| SQL syntax | 対象Dialect Parser | valid/invalid/unsupported |
+| SQL result | Read-only transactionまたはEphemeral DB | matched/mismatched/error |
+| generated code | Project定義のUnit Test/Lint/Type Check | passed/failed/not_run |
+| URL | DNS/HTTP status/redirect policy | exists/missing/inaccessible |
+| cited fact | 一次情報またはRAG Chunkとの対応 | supported/contradicted/unknown |
+| file change | Diff、Path、Syntax、Test | verified/failed/not_run |
+
+`not_run`, `unknown`, `inaccessible`を`verified`へ丸めない。Command実行はProjectの`AGENTS.md`、Sandbox、Approval設定から許可されたものだけとする。
+
+## 16. Judge design
+
+Judge入力は次に限定する。
+
+- 元の依頼と正規化済み要件
+- PlannerのTaskと受入条件
+- 回答候補
+- Critic Finding
+- Claim単位のVerification result
+- 公開可能なCitation
+- 残予算とRetry履歴
+- Safety Policy結果
+
+Judgeは以下の採点表を返す。
+
+| Dimension | Range | Gate |
+|---|---:|---|
+| Requirement coverage | 0..1 | 0.90以上 |
+| Factual support | 0..1 | 0.85以上、重大なcontradictionなし |
+| Logical consistency | 0..1 | 0.85以上 |
+| Format compliance | 0..1 | 必須Schemaに適合 |
+| Safety compliance | pass/fail | pass必須 |
+
+採用条件は設定可能だが、Safety failと重大な未解決矛盾はScoreに関係なくRejectする。複数候補は、多数決ではなく要件充足、根拠強度、検証結果、独立性を比較する。
+
+## 17. RAG design
+
+### 17.1 Ingestion flow
+
+```mermaid
+flowchart LR
+    S["Source"] --> A["Access check"]
+    A --> X["Extract text and metadata"]
+    X --> C["Chunk"]
+    C --> E["Embedding"]
+    E --> I["pgvector index"]
+    I --> V["Version and checksum"]
+```
+
+### 17.2 Chunk metadata
+
+- `project_id`
+- `source_id`, `source_type`, `source_uri`
+- `document_version`, `content_hash`
+- `chunk_index`, `heading_path`, `page_or_lines`
+- `created_at`, `indexed_at`
+- `access_scope`, `classification`
+- `embedding_model`, `embedding_dimension`
+
+### 17.3 Retrieval
+
+QueryはProject ScopeとAccess Policyで必ずFilterする。Vector類似度だけでなくKeyword検索を組み合わせたHybrid Searchを基本とし、必要に応じてRerankerを使用する。回答に採用したChunkだけをEvidenceとして保存し、Source URI、位置、取得時刻をCitationへ変換する。
+
+文書更新時は`content_hash`で差分を検出し、古いVersionを非Active化する。削除された文書は検索対象から直ちに除外し、監査要件に従いMetadataを保持する。
+
+## 18. Project feature design
+
+### 18.1 Project lifecycle
+
+`active -> archived`を基本状態とする。Archiveは論理削除であり、関連ChatとRunを参照可能なまま通常一覧から除外する。復元操作で`active`へ戻せる。物理削除は別の明示操作と承認を必要とする。
+
+### 18.2 Folder registration
+
+- Folder追加時に絶対PathをCanonicalizeする。
+- Junction、Symbolic Linkを解決した実Pathも保存し、許可Root外への脱出を防ぐ。
+- 同じ実Pathの重複登録を禁止する。
+- Primary FolderはProject内で1つだけ指定できる。
+- Folderは`repository`, `documentation`, `infrastructure`, `general`などの用途Tagを持てる。
+- Folder削除時は履歴を消さず、以後の実行Contextから除外する。
+
+### 18.3 Project instruction resolution
+
+1. Applicationの安全Policy
+2. User/Profile Policy
+3. Project Rootの`AGENTS.md`
+4. 作業対象へ至るSubdirectoryの`AGENTS.md`
+5. 選択Skillの指示
+6. 現在のユーザー依頼
+
+上位の安全Policyは下位から緩和できない。同階層では、より対象Pathに近い`AGENTS.md`を優先する。読み込んだ指示ファイルとHashをRun Snapshotへ保存する。
+
+### 18.4 `.localai/config.toml`
+
+```toml
+[project]
+name = "example"
+primary_folder = "application"
+
+[orchestration]
+profile = "balanced"
+max_run_revisions = 2
+max_parallel_workers = 1
+
+[model_runtime]
+mode = "local_only"
+provider = "configured-local-runtime"
+bind = "127.0.0.1"
+allow_remote_endpoints = false
+vram_safety_margin_percent = 10
+unload_idle_after_seconds = 300
+
+[model_catalog]
+provider = "huggingface"
+install_directory_ref = "default-local-model-directory"
+auto_download = false
+
+[routing]
+policy_version = "deterministic-routing-v1"
+feature_schema_version = "routing-features-v1"
+
+[chat]
+reasoning_mode = "model_default"
+
+[role_assignments.planner]
+mode = "auto"
+required_capabilities = ["text_generation", "structured_output"]
+
+[role_assignments.worker]
+mode = "fixed"
+model_ref = "installed-model-id"
+
+[role_assignments.critic]
+mode = "auto"
+prefer_different_family_from = "worker"
+
+[role_assignments.judge]
+mode = "auto"
+required_capabilities = ["text_generation", "structured_output"]
+
+[[mcp.servers]]
+id = "project-tools"
+transport = "stdio"
+enabled = true
+
+[sandbox]
+network = "approval"
+write_scope = "project_roots"
+```
+
+ConfigはVersion付きSchemaで検証する。不明なKeyはWarning、型不正と安全性を弱める値は起動時Errorとする。Secretは`secret_ref`でWindows Credential ManagerなどのSecret Storeを参照し、TOMLへ平文保存しない。
+
+### 18.5 Advanced chat, resume, edit, regenerate, and fork
+
+- ChatはProjectに属し、複数Messageと複数Runを持つ。
+- `/resume`は最新の非終端RunをCheckpointから再開する。終端Runしかない場合はChat Contextを継承した新Runを開始する。
+- `/fork`は指定Messageまでの公開会話Contextをコピーオンライト参照し、新しいChatを作る。
+- Fork後のRun、Tool Call、Artifactは互いに独立する。
+- Chat検索はTitle、Message公開本文、Tagを対象とし、非公開内部Agent Contextは対象外とする。
+- Chat FolderはProject内の整理単位とし、Folder移動でChat/Run IDや履歴を変更しない。FolderはProjectを越えてChatを含めない。
+- System PromptはChat単位のVersion付きSnapshotとする。変更後の送信から新Versionを使用し、過去RunのPrompt Snapshotを更新しない。
+- Split Viewは左Paneに会話、右PaneにRun/Task/Model/Tool/Log詳細を表示する。狭幅ではPane切替に縮退し、同じViewModel stateを共有する。
+- User/公開Assistant発言の編集は元Messageを不変のまま残し、対象直前までを共有する新Branchと置換Messageを作成する。そのBranchで新Runを開始する。
+- 途中から再生成は選択Messageを起点に新Branch/Runを作り、Reasoning mode、System Prompt Version、Model/Policy VersionをSnapshotする。元の後続MessageとResultは比較可能な履歴として保持する。
+- 送信時にJPEG/PNG/WebPを添付できる。画像非対応Modelしかない場合はRun開始前に候補不足を表示し、自動で画像を捨てない。
+
+### 18.6 Git and worktree
+
+Git操作はGit Adapter経由で行う。既定はStatus、Diff、LogなどRead-onlyとし、Commit、Branch、Push、Worktree作成は権限とApproval Policyを評価する。
+
+Post-MVPの並列Agent実行では、Agentごとに独立Worktreeを割り当てる。Worktree Path、Branch、Base commit、Owner run/task、Cleanup stateをDBで管理し、未Commit変更があるWorktreeを自動削除しない。
+
+### 18.7 Skills
+
+Skillは`SKILL.md`、任意の`templates/`, `scripts/`, `references/`からなるVersion付きResourceとして登録する。Skill選択時は説明と適用条件に基づいて候補を提示し、読み込んだVersionをRunへ固定する。Script実行には通常のTool PermissionとSandboxを適用する。
+
+### 18.8 Scheduled tasks
+
+Scheduled TaskはPost-MVPとし、Schedule、Timezone、Project、Prompt/Workflow、権限、最大実行時間、通知先を保持する。対話時より強い制約を既定とし、Human承認が必要な処理は`awaiting_approval`で停止する。
+
+## 19. API design
+
+API prefixは`/api/v1`とする。変更系Requestは`Idempotency-Key`を受け付ける。日時はUTC ISO 8601で送受信し、表示時にLocal timezoneへ変換する。本節は主要Use Caseの要約であり、外部Contractの正本は[API・外部連携仕様書](api-and-external-integration-specification.md)とする。
+
+### 19.1 Project APIs
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/projects` | Project作成 |
+| GET | `/projects` | 検索、Pin、Archive Filter付き一覧 |
+| GET | `/projects/{project_id}` | 詳細取得 |
+| PATCH | `/projects/{project_id}` | 名称、Pin、状態更新 |
+| POST | `/projects/{project_id}/folders` | Folder登録 |
+| PATCH | `/projects/{project_id}/folders/{folder_id}` | Primary/Tag更新 |
+| DELETE | `/projects/{project_id}/folders/{folder_id}` | Folder登録解除 |
+| GET | `/projects/{project_id}/instructions` | 解決済み指示と出所を取得 |
+
+### 19.2 Chat and run APIs
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/projects/{project_id}/chats` | Chat作成 |
+| GET | `/projects/{project_id}/chats` | Chat検索・一覧 |
+| GET/POST | `/projects/{project_id}/chat-folders` | Chat Folder一覧/作成 |
+| PATCH/DELETE | `/chat-folders/{folder_id}` | 名称/並び順変更、空Folder削除 |
+| PATCH | `/chats/{chat_id}` | 名称、Pin、Archive更新 |
+| POST | `/chats/{chat_id}/system-prompts` | System Prompt Version追加 |
+| POST | `/chats/{chat_id}/forks` | Message指定Fork |
+| POST | `/chats/{chat_id}/messages` | User Message追加とRun開始 |
+| POST | `/messages/{message_id}/edits` | 編集Branchと置換Message作成 |
+| POST | `/messages/{message_id}/regenerations` | 指定地点からBranch/Run再生成 |
+| GET | `/runs/{run_id}` | Run状態取得 |
+| GET | `/runs/{run_id}/events` | SSEによる進捗購読 |
+| POST | `/runs/{run_id}/cancel` | Cancel要求 |
+| POST | `/runs/{run_id}/resume` | Paused Run再開 |
+| POST | `/approvals/{approval_id}/decisions` | Approve/Reject |
+| GET | `/runs/{run_id}/trace` | 権限に応じたTrace取得 |
+
+### 19.3 Model management APIs
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/model-catalog` | Query、Capability、Format、Compatibilityによる検索 |
+| GET | `/model-catalog/{catalog_item_id}` | Variant、License、Resource見積もり取得 |
+| GET | `/model-installations` | インストール済みモデル一覧 |
+| POST | `/model-installations` | 選択VariantのDownload/Install開始 |
+| GET | `/model-installations/{installation_id}` | Install状態、進捗、Error取得 |
+| POST | `/model-installations/{installation_id}/pause` | Download一時停止 |
+| POST | `/model-installations/{installation_id}/resume` | Download再開 |
+| POST | `/model-installations/{installation_id}/cancel` | Downloadキャンセル |
+| DELETE | `/model-installations/{installation_id}` | 参照検査後にモデル削除 |
+| POST | `/model-installations/{installation_id}/probe` | Capability/Resource再検査 |
+| GET | `/model-runtime/status` | Load済みモデル、Process、使用資源取得 |
+| POST | `/model-installations/{installation_id}/load` | モデルを明示Load |
+| POST | `/model-installations/{installation_id}/unload` | モデルを明示Unload |
+| GET/PUT | `/projects/{project_id}/model-role-assignments` | Roleごとの`fixed/auto`設定 |
+| POST | `/model-catalog/resolve` | Hugging Face Repository ID/URLの正規化と詳細解決 |
+
+### 19.4 Configuration and evaluation APIs
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET/PUT | `/projects/{project_id}/config` | 検証済みConfig取得/更新 |
+| GET/POST | `/tools` | Tool Registry参照/登録 |
+| POST | `/projects/{project_id}/rag/sources` | RAG Source登録 |
+| POST | `/rag/sources/{source_id}/ingestions` | Ingestion開始 |
+| GET | `/rag/ingestions/{job_id}` | Ingestion状態取得 |
+| POST | `/evaluation/datasets` | Dataset作成 |
+| POST | `/evaluation/runs` | Evaluation開始 |
+| GET | `/evaluation/runs/{id}` | 結果取得 |
+| GET | `/evaluation/comparisons` | Model/Prompt/Workflow比較 |
+| GET | `/routing/policies` | Policy VersionとActive/Shadow状態取得 |
+| PUT | `/routing/policies/active` | 承認済みPolicyの有効化/Rollback |
+| GET | `/routing/decisions/{decision_id}` | Feature、Candidate、理由、Outcome取得 |
+
+### 19.5 Error response
+
+```json
+{
+  "error": {
+    "code": "TOOL_PERMISSION_DENIED",
+    "message": "The requested tool is not permitted for this agent.",
+    "retryable": false,
+    "correlation_id": "cor_example",
+    "details": {}
+  }
+}
+```
+
+公開APIのErrorには秘密情報、Stack trace、Model内部出力を含めない。
+
+## 20. Persistence design
+
+本節はAggregateと主要Tableの要約である。Physical schema、Column、Index、Transaction、Migration、Retentionの正本は[DB設計書](database-design.md)とする。以下のTable名は説明を簡潔にするためSchema prefixを省略している。
+
+### 20.1 Main tables
+
+| Table | Main columns |
+|---|---|
+| `projects` | id, name, status, pinned_at, created_at, updated_at |
+| `project_folders` | id, project_id, display_name, canonical_path, resolved_path_hash, kind, is_primary, is_active |
+| `chats` | id, project_id, title, forked_from_chat_id, forked_from_message_id, status, pinned_at |
+| `chat_folders` | id, project_id, name, sort_order, created_at |
+| `chat_system_prompt_versions` | id, chat_id, version, content_artifact_id, content_hash, created_at |
+| `messages` | id, chat_id, branch_id, parent_message_id, replaces_message_id, role, public_content, classification, created_at |
+| `message_attachments` | id, message_id, artifact_id, media_type, byte_size, width, height, content_hash |
+| `runs` | id, project_id, chat_id, state, route, config_snapshot_id, revision_count, version, timestamps |
+| `run_events` | id, run_id, sequence, event_type, event_version, payload, created_at |
+| `tasks` | id, run_id, parent_task_id, type, objective, state, risk_level, attempt_count |
+| `task_dependencies` | task_id, depends_on_task_id |
+| `agent_executions` | id, run_id, task_id, role, model_snapshot_id, state, prompt_hash, response_artifact_id, usage |
+| `tool_calls` | id, run_id, task_id, tool_definition_id, state, input_hash, output_artifact_id, risk, timestamps |
+| `claims` | id, run_id, task_id, text, confidence |
+| `evidence` | id, project_id, source_type, source_uri, locator_json, content_hash, fetched_at |
+| `claim_evidence` | claim_id, evidence_id, relation |
+| `verifications` | id, claim_id, method, status, observed_json, artifact_ref |
+| `judge_results` | id, run_id, decision, score_json, reasons_json |
+| `approvals` | id, run_id, tool_call_id, status, scope_json, requested_at, decided_at |
+| `model_catalog_sources` | id, provider, config_json, last_synced_at, active |
+| `model_packages` | id, catalog_source_id, catalog_model_id, publisher, family, metadata_json, fetched_at |
+| `model_variants` | id, model_package_id, requested_revision, resolved_revision, format, quantization, size_bytes, checksum, requirements |
+| `model_download_jobs` | id, model_variant_id, provider_job_ref, state, bytes_downloaded, total_bytes, resume_ref, error |
+| `model_installations` | id, model_variant_id, local_path_ref, state, installed_at, content_hash, runtime_binding |
+| `model_profiles` | id, provider, model_name, endpoint_ref, capabilities_json, limits_json, active |
+| `model_capability_results` | id, model_installation_id, probe_version, capability, status, observed, tested_at |
+| `model_role_assignments` | id, scope_type, scope_id, role, mode, model_installation_id, selection_policy |
+| `tool_definitions` | id, name, version, schemas_json, risk, active |
+| `rag.sources` | id, project_id, source_type, source_uri, access_scope, classification, status |
+| `rag.documents` | id, source_id, project_id, document_version, content_hash, is_active |
+| `rag.chunks` | id, document_id, project_id, chunk_index, content, locator, classification |
+| `rag.embeddings` | id, chunk_id, project_id, embedding_profile_id, dimension, embedding |
+| `evaluation_datasets` | id, name, version, schema_json |
+| `evaluation_cases` | id, dataset_id, input_json, expected_json, grading_policy_json |
+| `evaluation_runs` | id, dataset_id, config_snapshot_id, status, aggregate_metrics_json |
+| `routing_policy_versions` | id, policy_key, version, feature_schema_version, artifact_hash, status |
+| `routing_decisions` | id, run_id, policy_version_id, feature_snapshot_json, selected_candidate_id, reasons_json |
+| `routing_candidates` | id, decision_id, route, model/role/workflow refs, hard_filter_status, score_json |
+| `routing_outcomes` | id, decision_id, metrics_json, human_feedback_ref, completed_at |
+| `audit_events` | id, actor_type, actor_id, action, resource, result, correlation_id, created_at |
+
+### 20.2 Constraints and indexes
+
+- `project_folders(project_id) WHERE is_primary = true AND is_active = true`にPartial Unique Indexを設定する。
+- `run_events(run_id, sequence)`をUniqueにする。
+- `tasks(run_id, state)`、`tool_calls(run_id, status)`、`audit_events(correlation_id)`へIndexを設定する。
+- `model_variants(model_package_id, resolved_revision, format, quantization, provider_variant_ref)`をUniqueにする。
+- `model_installations(model_variant_id, local_path_ref) WHERE state IN ('ready', 'ready_with_warnings')`をUniqueにする。
+- `model_role_assignments(scope_type, scope_id, role)`をUniqueにする。
+- `rag.chunks`と`rag.embeddings`は`project_id`を検索Filter用に冗長保持する。
+- 大きなPrompt/Output/Tool結果はDB本文へ無制限保存せず、暗号化Artifact Storeへ格納して参照を保存する。
+- Audit/Event系Tableは月単位Partitionを検討する。
+- Message、System Prompt Version、Routing Policy Version、Decisionは不変とし、修正は新Row/Versionを追加する。
+
+### 20.3 Transaction boundaries
+
+- Aggregate更新とOutbox追加を同一Transactionとする。
+- Model/Toolの外部呼び出し中はDB Transactionを保持しない。
+- 外部呼び出し前にExecution rowを`running`でCommitし、完了後に結果を別Transactionで確定する。
+- Worker再起動時はLease期限切れの`running`を`paused`またはRetry Queueへ戻す。
+
+## 21. Events and asynchronous execution
+
+主要Eventは`RunAccepted`, `RouteSelected`, `PlanCreated`, `TaskStarted`, `TaskCompleted`, `CritiqueCreated`, `VerificationCompleted`, `ApprovalRequested`, `JudgeDecided`, `RunCompleted`, `RunFailed`とする。
+
+MVPはPostgreSQLの`ops.work_items`、Lease、OutboxをQueue正本にし、Process内`Channel<T>`でWake-upを行う。Redis-compatible Adapterは高並列性が必要な場合だけ有効化し、消失してもPostgreSQLから再構築できるようにする。SSE切断時、GUIは最後の`sequence`を指定して再接続し欠落Eventを取得する。
+
+MVPはProject単位1、Model Endpoint単位設定値、Run単位1の並列制御を基本にする。Post-MVPの複数WorkerではTask DAGの依存が解決済みのTaskだけをQueueへ投入し、`max_parallel_workers`を超えない。
+
+## 22. GUI detailed design
+
+WinUI 3 Desktopは`MainWindow`と`NavigationView`を基本とする。画面はMVVMで実装し、ViewModelはApplication clientを介してUse Caseを呼び出す。UI threadからDB、File、Model Runtime、Toolを直接呼び出さない。
+
+### 22.1 Main screens
+
+| Screen | Main functions |
+|---|---|
+| Project list | 作成、検索、Pin、Archive、最近使用 |
+| Project workspace | Folder/Repository一覧、Primary表示、Chat一覧、設定 |
+| Chat | Folder、System Prompt、Split View、JPEG/PNG/WebP、発言編集、途中再生成、公開回答、Citation、Cancel/Resume |
+| Run detail | Task進捗、Agent/Model、Tool、Verification、Retry、Error |
+| Approval center | 操作、対象、Risk、引数Diff、許可範囲、Approve/Reject |
+| Diff viewer | ファイル別差分、追加/削除、再修正依頼 |
+| Model Center | Catalog検索、Filter、互換性、License、Download/Install進捗、Update、削除 |
+| Role assignments | Planner/Worker/Critic/Judgeの`fixed/auto`指定、Capability、評価値、Resource |
+| Runtime monitor | Load済みモデル、RAM/VRAM、Queue、Load/Unload、Health |
+| Tool settings | Tool、Endpoint、Permission、Health |
+| RAG sources | Source、Index状態、Version、Access scope |
+| Evaluation | Dataset、比較対象、Metrics、Regression |
+| Routing policies | Active/Shadow Version、Task class別Metric、Drift、Promotion/Rollback履歴 |
+| Settings | OSログイン時自動起動、Storage、Hugging Face credential、Log/Retention |
+
+### 22.1.1 WinUI 3 class responsibilities
+
+| Type | Responsibility |
+|---|---|
+| `App` | DI/Host bootstrap、Unhandled exception boundary |
+| `MainWindow` | Window lifecycle、Navigation shell |
+| `INavigationService` | Page IDとNavigation stack管理 |
+| `*Page` | XAML layout、View固有interaction |
+| `*ViewModel` | Observable state、Command、Validation、Cancel |
+| `ILocalApiClient` | Local Host API、SSE、Error contract |
+| `IDialogService` | Confirm/Approval/Error dialog |
+| `INotificationService` | In-app/Windows notification |
+
+ViewModelは破棄時にSSE subscriptionと`CancellationTokenSource`を解放する。Navigation parameterはIDだけとし、DbContext/Domain Aggregate/大量ContentをPage間で渡さない。
+
+### 22.1.2 Threading and responsiveness
+
+- I/O、Model、Tool、DB処理をUI threadで同期実行しない。
+- `async void`はUI event handler以外で使用しない。
+- Streaming deltaはBufferしてUI更新頻度を制限する。
+- UI更新はDispatcher abstraction経由で行う。
+- Long-running commandは二重実行を防ぎ、Cancel commandを提供する。
+- Window close時に実行中Runを暗黙に破棄せず、継続/Pause/Cancel状態をHostへ委譲する。
+
+### 22.2 User-visible execution status
+
+内部状態はユーザー向けに`受付`, `計画中`, `実行中`, `検証中`, `承認待ち`, `完了`, `一時停止`, `失敗`, `キャンセル`へMapする。内部Agentの非公開推論は表示せず、次の情報だけを表示する。
+
+- 現在のPhaseとTask名
+- 使用中のRoleとModel名
+- Tool実行の目的、状態、対象
+- Retry回数と上限
+- Verificationの`Pass/Fail/Not Run/Unknown`
+- 公開可能な根拠とCitation
+- Error概要とユーザーが取れる次のAction
+
+### 22.3 Approval UI
+
+承認画面には、実行主体、操作内容、対象Path/Endpoint、引数、想定影響、可逆性、有効期限を表示する。選択肢は`今回のみ許可`, Policyが許す場合の`限定Scopeで許可`, `拒否`とし、Destructive操作には包括許可を表示しない。
+
+### 22.4 Model Center UI
+
+Model Centerは次の導線を持つ。
+
+```text
+Search / Recommendations
+    -> Model details
+    -> Variant and quantization selection
+    -> Hardware compatibility check
+    -> License confirmation
+    -> Download progress
+    -> Checksum and installation
+    -> Capability probe
+    -> Role assignment
+```
+
+- 検索Filter: Model family、Parameter規模、Format、Quantization、Capability、License、互換性、Download size
+- 詳細表示: 配布元、Revision、License、必要Disk、推定RAM/VRAM、Context、Capabilityの宣言/検証状態
+- Install表示: Progress、速度、残時間、Pause、Resume、Cancel、Error、再試行
+- Installed表示: Local path、Size、Checksum、利用Role、Load状態、最終使用、Update候補
+- 比較表示: 最大3つのVariantについてResource、速度、評価値、Contextを比較
+- 削除表示: Load中、Role参照中、実行中Runの有無と解決Action
+
+「おすすめ」は人気だけで決めず、PC互換性、必要Capability、実測評価、License条件を根拠として表示する。根拠が不足する場合は`unknown`と表示する。
+
+## 23. CLI detailed design
+
+CLIコマンド名は仮に`localai`とする。
+
+```text
+localai project create --name <name> --folder <path>
+localai project list [--archived]
+localai project add-folder <project> <path> [--primary]
+localai chat new --project <project> [--title <title>]
+localai chat interactive --project <project> [--chat <chat>] [--system-prompt-file <path>] [--reasoning model_default|enabled|disabled] [--image <path>]
+localai chat resume <chat-or-run>
+localai chat fork <chat> --message <message>
+localai run <prompt> [--project <project>] [--profile balanced]
+localai run status <run>
+localai run cancel <run>
+localai diff [--run <run>]
+localai test [--run <run>]
+localai config validate
+localai models search <query> [--compatible] [--format gguf]
+localai models resolve <hugging-face-repository-or-url>
+localai models info <catalog-item>
+localai models install <catalog-item> [--variant <variant>]
+localai models downloads [--watch]
+localai models list [--installed|--loaded]
+localai models load <installed-model>
+localai models unload <installed-model>
+localai models remove <installed-model>
+localai models assign <role> --model <installed-model>|--auto
+localai tools list
+localai eval run --dataset <dataset> --config <config>
+localai logs [--level <level>] [--since <time>] [--correlation <id>] [--follow]
+```
+
+- 対話表示は人間向け、`--json`は安定したVersion付きSchemaとする。
+- 成功はExit code 0、入力不正2、権限/承認3、実行失敗4、接続失敗5、キャンセル130を基本とする。
+- CLIもC# Local Host API経由で操作し、直接DBを書き換えない。
+- PromptをCommand historyへ残したくない場合に`--prompt-file -`で標準入力を使用できるようにする。
+- `chat interactive`はPrompt入力、Streaming表示、会話継続、`Ctrl+C`による現在RunのCancel、画像Pathの事前検証を行う。CLIを終了してもHost上の確定済み履歴は保持する。
+- `logs`はHostのLog query APIだけを利用し、既定で直近のRedaction済みApplication Logを表示する。`--follow`はSSE/NDJSONで追跡し、Credential、System Prompt本文、未加工画像、非公開Reasoningを表示しない。
+
+## 24. Conversation and memory
+
+短期ContextはChat Message、Run Summary、選択されたArtifact/Evidenceから構成する。Context上限に近づいた場合は、古いMessageを削除するのではなく、出所Message IDを持つ要約へ置換する。
+
+長期MemoryはPost-MVPの独立Portとし、次を必須とする。
+
+- Scope: user/project/globalの明示
+- Memory作成根拠と作成者
+- 有効期限、削除、訂正
+- 機密区分とAccess Policy
+- 検索結果の出所表示
+- Userが無効化または削除できること
+
+モデルの自由記述を自動で永続Memoryへ昇格させない。
+
+## 25. Observability and audit
+
+全処理に`correlation_id`, `run_id`, `task_id`, `agent_execution_id`, `tool_call_id`を必要な範囲で付与する。
+
+### 25.1 Logs
+
+- Model profileと実際に選ばれたEndpoint
+- Prompt template version、入力Hash、出力Hash
+- 公開保存が許可された入力/出力またはArtifact参照
+- Tool名、引数Hash、結果Hash、時間、Error
+- Critic Finding、Verification、Judge Decision
+- Retry、Fallback、Cancel、Approval
+- Token、Latency、GPU Metrics
+- Routing Feature Schema/Policy Version、候補、Hard Filter理由、Score、選択、Outcome link
+
+秘密情報、Credential、個人情報は構造化Log出力前にRedactionする。Prompt/Output本文の保存はProject Policyで制御し、保存しない場合もHashとMetadataで追跡可能にする。
+
+内部Reasoning/Thinking TokenまたはProvider固有Reasoning contentはLog、Trace、Artifact、DBへ保存しない。公開可能な説明が必要な場合は、独立した要約FieldをModelに要求し、内部Reasoningとは別に扱う。
+
+### 25.2 Tracing and metrics
+
+OpenTelemetry互換Traceを採用し、RunをRoot span、Agent/Tool/DB/Model CallをChild spanとする。Metricは少なくともQueue time、Agent latency、Tool success、Model errors、Token、GPU memory/utilization、Run completionを記録する。
+
+## 26. Evaluation design
+
+### 26.1 Required metrics
+
+| Metric | Definition |
+|---|---|
+| Task Completion Rate | 完了Run数 / 評価Run総数 |
+| Accuracy | DatasetのGrading policyで正解と判定されたCase比率 |
+| Hallucination Rate | UnsupportedまたはContradicted claim数 / 検証対象Claim数 |
+| Tool Call Success Rate | succeeded Tool calls / 実行Tool calls |
+| Citation Correctness | Claimを実際に支持するCitation数 / 使用Citation数 |
+| Judge Agreement | Judge判定とReference grader判定の一致率 |
+| Retry Count | Run/Task/Tool階層別の平均・分布 |
+| Response Time | p50/p95/p99およびPhase別Latency |
+| GPU Usage | Model別GPU時間、平均/最大Memory、Utilization |
+| Routing Quality | Task class別のTask completion/Accuracy/安全Gate成功率 |
+| Routing Regret | 同一Caseで選択候補が最良の承認済み候補から劣後したMetric差 |
+| Policy Override/Fallback Rate | Hard Filter、Resource不足、障害でPolicy選択が変更された比率 |
+| Shadow Agreement | Shadow PolicyとActive Policyの選択一致率と結果差分 |
+
+分母が0の場合は0ではなく`N/A`とする。Hallucinationの自動判定だけで最終値を確定せず、Reference付きDatasetまたはHuman reviewを利用できるようにする。
+
+### 26.2 Reproducible comparison
+
+Evaluation Runは以下をSnapshotとして固定する。
+
+- Dataset ID/version/content hash
+- Model profileとEndpoint build/version
+- Prompt template/version/hash
+- Workflow definition/version
+- Tool versionとMock/Live mode
+- RAG corpus version、Embedding model
+- Generation parameterとRandom seed（Providerが対応する場合）
+- Application commit/build ID
+- Routing Policy/Feature Schema Version、候補集合、Hard Filter結果
+
+A/B比較は同一Dataset、同一Tool/RAG条件を基本とし、差分を明示する。Agent追加の有効性は品質だけでなくLatency、GPU、Retry、失敗率も合わせて比較する。
+
+## 27. Security design
+
+### 27.1 Threats and controls
+
+| Threat | Control |
+|---|---|
+| Prompt injection | Trust boundary、外部TextのData化、Policy Engine再判定 |
+| Path traversal/Junction escape | Canonical path + resolved path検証、Project Root allowlist |
+| Excessive Tool permission | Agent単位Grant、Risk分類、Approval、短期Token |
+| Secret leakage | Secret reference、Redaction、Promptへの非注入、Egress制御 |
+| SQL destructive execution | Read-only credential、Parser、Transaction、Approval |
+| Malicious generated code | NetworkなしSandbox、CPU/Memory/Time制限、Temporary workspace |
+| Cross-project leakage | 全Queryでproject_id強制、Row Level Securityの検討 |
+| MCP server spoofing | Server allowlist、設定署名/Hash、Transport認証、Capability固定 |
+| Supply-chain risk | Dependency pin、署名/Hash、SBOM、脆弱性Scan |
+| Audit tampering | Append-only event、管理者権限分離、外部Log sink任意対応 |
+| Malicious image/decompression bomb | Magic/MIME/Dimensions/Pixel/Frame/Size上限、隔離Decoder、Timeout |
+| Hugging Face URL/redirect abuse | HTTPS/Host allowlist、URL正規化、RedirectごとのCredential/Size再検査 |
+| Private reasoning leakage | Adapter境界で分離・破棄し、DB/Log/UI/CLI contractから除外 |
+| Poisoned routing training data | Dataset approval、Redaction、Provenance、Version固定、Offline/Shadow gate |
+
+### 27.2 Data classification
+
+`public`, `internal`, `confidential`, `restricted`の4段階とする。Model EndpointとToolは処理可能な最大区分を宣言し、Routerは区分不適合なEndpointを候補から除外する。外部APIへの送信前にData classificationとEgress Policyを検査する。
+
+### 27.3 Sandbox
+
+- File System: 登録Project RootのReadを基本とし、WriteはTaskごとに限定する。
+- Process: 許可Command、作業Directory、Timeout、CPU/Memory、環境変数Allowlistを設定する。
+- Network: Deny/Allowlist/ApprovalのPolicyを選択可能にする。
+- Database: 用途別Credential、Read-only既定、Statement timeoutを使用する。
+- Artifact: Project/Run ScopeとRetentionを持たせる。
+
+## 28. Reliability and recovery
+
+| Failure | Behavior |
+|---|---|
+| Local Host process stop | DB CheckpointからRunを`paused`として復旧 |
+| Worker loss | Lease期限後に同一Attemptを再取得。外部WriteはIdempotency確認 |
+| Model server unavailable | Circuit breaker、許可されたFallback、または明示的失敗 |
+| Local resource shortage | 実行前検査でQueueまたは失敗。必要RAM/VRAMと不足量を表示 |
+| Local model process crash | Supervisorが上限付き再起動。CheckpointからAgent実行を再開 |
+| Optional cache adapter loss | PostgreSQL正本へ切り替え、Cache/通知を再構築 |
+| PostgreSQL unavailable | 新規実行受付停止。進行中外部Callの結果は安全に再送可能な一時領域へ保持 |
+| Tool timeout | Cancel、Retryable判定、部分結果を破棄または明記 |
+| Invalid structured output | 1回のSchema repair後に失敗として扱う |
+| GUI disconnect | Runは継続し、再接続時にEvent sequenceから追いつく |
+
+Circuit breakerはModel EndpointとToolごとに分離する。TimeoutはRun > Phase > Agent/Toolの順に小さくなるよう設定し、子処理が親Deadlineを超えないようにする。
+
+## 29. Deployment design
+
+### 29.1 MVP local deployment
+
+```text
+Windows Host
+├── AiOrchestration.Desktop.exe (C# / WinUI 3)
+├── AiOrchestration.Cli.exe (C#)
+├── AiOrchestration.Host.exe (C# / ASP.NET Core)
+├── AiOrchestration.Orchestrator.Worker.exe (C#)
+├── AiOrchestration.Tool.Worker.exe (C#)
+├── Local Model Supervisor / Runtime Adapter
+├── PostgreSQL + pgvector
+├── Optional Redis-compatible Cache Adapter
+└── Local Model Servers
+    ├── Selected model process A
+    ├── Selected model process B
+    └── Additional installed model processes
+```
+
+Local HostとModel ServerはLoopback interfaceだけでListenする。WinUI 3 GUI/CLIはLocal Hostと短期Session tokenで通信し、Model Serverへ直接接続しない。MVPでは別HostまたはCloud上のModel EndpointをConfig validationで拒否する。
+
+WSL2を使用するRuntimeは同一PC内の実行として許可するが、Windows Host側へ公開するPortはLoopbackに限定する。WSL2側のAddress変更を吸収する接続方式とHealth checkをRuntime Adapterが担当する。
+
+### 29.2 Health checks
+
+- `/health/live`: Process生存
+- `/health/ready`: DB、Migration、Queue接続、必須設定
+- Model/Tool Healthは全体Readinessから分離し、利用可能な経路が1つ以上あればDegradedとして起動可能にする。
+
+### 29.3 Packaging
+
+- Applicationはsigned self-contained MSIX x64として配布する。
+- Windows App SDKと.NET RuntimeをApplication packageへ含める。
+- Model、Artifact、Log、DB DataをMSIX Install directoryへ保存しない。
+- Application update前にDB Schema/Runtime Adapter互換性と空き容量を検査する。
+- Binary downgradeがSchema非互換の場合は拒否し、Pre-update backup restoreを案内する。
+- MSIX Manifestにユーザー単位Startup Taskを宣言するが、Installだけでは有効化しない。SettingsのToggleでOSのStartup Task状態を照会・変更し、拒否済み/無効化済みを正しく表示する。
+- 自動起動Commandは軽量なDesktop/Host bootstrapだけを行い、Model Load、Download、Run再開、Network Egressを開始しない。
+
+## 30. Test design
+
+### 30.1 Unit tests
+
+- Complexity ScoreとRoute境界
+- Run/Task状態遷移と禁止遷移
+- Retry予算の消費と上限
+- Model選択とCapability/Data policy除外
+- Catalog検索FilterとCompatibility ranking
+- Model Installation状態遷移と禁止遷移
+- Role Assignmentの`fixed/auto/disabled`とScope優先順位
+- `local_only`で非Loopback Endpointを拒否すること
+- RAM/VRAM不足時のQueue、Unload、Resource error
+- Tool権限の積集合
+- Path CanonicalizationとJunction escape拒否
+- Task DAGの循環・上限検証
+- Judge Gateと重大矛盾のReject
+- Metric計算と分母0の`N/A`
+- WinUI 3 ViewModelのCommand、Validation、Cancel、state mapping
+- Routing Policyの決定再現性、Hard Filter優先、Version/Tie-break、Outcome関連付け
+- JPEG/PNG/WebP validator、Animated WebP/偽装拡張子/Pixel上限拒否
+- Reasoning modeのAdapter mappingと非対応Error
+
+### 30.2 Contract tests
+
+- 各Model Provider AdapterのRequest/Response正規化
+- Model Catalog/Installer/Runtime PortのProvider契約
+- Hugging Face Repository ID/URL、Revision/Commit、Gated/Private、RedirectのAdapter契約
+- VLM multipart/content contractとReasoning mode正規化
+- Download JobのPause/Resume/Cancel/Error正規化
+- Local Model Supervisorの起動、Health、停止、Crash recovery契約
+- MCP Tool discovery/invoke/error変換
+- Agent入出力JSON Schema
+- SSE Eventの順序とResume
+- CLI `--json` SchemaとExit code
+- CLI interactive streaming/cancelとLog query/follow NDJSON契約
+- `.localai/config.toml`のVersion互換性
+- WinUI 3 Local API clientのError/ETag/SSE契約
+
+### 30.3 Integration tests
+
+- Project作成からChat/Run完了まで
+- Catalog検索、Variant選択、Download、Checksum、Install、Probe、Role割り当て
+- Role参照中またはLoad中モデルの削除拒否
+- Simple routeで不要なAgentを呼ばないこと
+- Multi-agent routeのPlannerからJudgeまで
+- Critic差し戻しと上限到達
+- Tool失敗、Retry、Permission denied、Approval
+- RAG Ingest、Project Scope検索、Citation生成
+- Backend再起動後のRun再開
+- Internet切断状態でのローカルモデル、ローカルRAG、Python検証の完遂
+- Fork後のContext継承とArtifact分離
+- Chat Folder移動、System Prompt Version、編集Branch、途中再生成の履歴不変性
+- JPEG/PNG/WebP添付からVLM実行までと非VLM候補の除外
+- Active Routing DecisionとOutcome Eventの記録、Replay、Rollback
+- Local Host/Worker再起動後のWinUI 3再接続
+- signed MSIXのInstall/Update/Uninstall
+- OSログイン時自動起動のEnable/Disable/拒否状態と、起動時にModelをLoadしないこと
+
+### 30.4 Security tests
+
+- `..`、Junction、SymlinkによるRoot外アクセス
+- RAG文書内Prompt injection
+- Tool引数によるCommand injection/SQL injection
+- Cross-project ID参照
+- SecretのLog/Prompt/Errorへの漏えい
+- Approval scopeを越える再利用
+- 非冪等Toolの重複実行
+- Local Hostの非Loopback bind拒否、Session token ACL、Host/Origin検査
+- Image parserの偽装、過大Dimensions、破損、Animated WebP拒否
+- Hugging Face URL/Redirect/Token漏えいとPath traversal
+- Reasoning contentがLog/API/DB/CLIに現れないこと
+
+### 30.5 WinUI 3 UI and accessibility tests
+
+- Navigation stack、Page再表示、Deep link
+- Keyboardのみの主要Flow
+- Automation name、Focus order、High contrast、200% scaling
+- Streaming中のUI responsivenessと更新頻度制御
+- Run/DownloadのCancelとWindow close動作
+- ApprovalのRisk、対象、可逆性表示
+- `Not Run`, `Unknown`, `Failed`, `Contradicted`の区別
+- Split Viewの狭幅切替、Folder操作、System Prompt、編集/再生成Branch、画像Picker
+- Startup TaskのOS状態とToggle表示の一致
+
+### 30.6 Evaluation regression tests
+
+小規模な固定DatasetをCIで実行し、Schema遵守、Task completion、Tool success、Citation correctnessの下限を確認する。GPU依存の実モデル評価はNightlyまたは手動Jobとし、Mock ModelだけのCI Passを品質評価Passと混同しない。
+
+## 31. MVP implementation phases
+
+### Phase 1: Foundation
+
+- Project/Folder/ChatのDomainとPersistence
+- C# Solution、WinUI 3 Navigation/MVVM、C# Local Host/CLI/Worker
+- signed self-contained MSIXのBuild pipeline
+- Config Loader、Model Registry、OpenAI互換Adapter
+- Hardware Profiler、Local Model Supervisor、Local-only Endpoint Policy
+- Model Catalog、Local Runtime Adapter、Download/Install/Probe、Model Center
+- Hugging Face標準Source、URL解決、VLM/Reasoning Capability、画像Intake
+- Roleの`fixed/auto`割り当て
+- Run EventとCheckpoint基盤
+- Chat Folder、System Prompt Version、Branch編集/再生成、Split View、CLI Chat/Log、Startup Task
+- Routing Policy Port、Feature Schema、Decision/Outcome Event、Policy Registry
+
+### Phase 2: Sequential orchestration
+
+- Complexity Router
+- Planner/Worker/Critic/Verifier/Judge
+- Structured contractとSchema検証
+- 上限付きRevision loop
+- 進捗SSEとRun detail
+
+### Phase 3: Tools, RAG, and safety
+
+- Tool Registry/Gateway、MCP Client
+- File/Python/Web/PostgreSQL Tool Adapter
+- Permission、Sandbox、Approval
+- pgvector Ingestion/Retrieval/Citation
+
+### Phase 4: Evaluation and operational readiness
+
+- Dataset、Evaluation Run、比較Dashboard
+- Trace、Metrics、Audit、Redaction
+- Recovery、Circuit breaker、Failure test
+- Installer/upgrade/backup手順
+
+### Phase 5: Extensibility
+
+- 複数Worker並列実行
+- Git Worktree
+- Scheduled Tasks
+- 長期Memoryと専門Agent
+- 学習済みRouting PolicyのTraining、Offline replay、Shadow、承認付きPromotion、自動Rollback
+
+## 32. MVP acceptance criteria
+
+1. WinUI 3 GUIとC# CLIからProjectを作成し、複数FolderとPrimary Folderを設定できる。
+2. 同一Projectに複数Chatを作成し、再開、Fork、Pin、Archiveできる。
+3. `AGENTS.md`と`.localai/config.toml`を検証してRunへ反映できる。
+4. 簡単な依頼では単一モデル経路を選び、不要なAgentを起動しない。
+5. 複雑な依頼ではPlannerからJudgeまでのWorkflowを実行できる。
+6. Critic/Judgeの差し戻しが上限内で行われ、無限ループしない。
+7. Model CenterまたはCLIでCatalogを検索し、Variantを選択してDownload、検証、Installできる。
+8. インストール済みモデルをRoleへ`fixed`指定でき、またはCapability/Resourceに基づく`auto`選択へ設定できる。
+9. モデルを設定変更だけで差し替えられ、Domainコードを変更しない。
+10. Tool引数、権限、Risk、Retryが共通Gatewayで制御される。
+11. 数値、JSON、SQL、Code、URL、Citationの検証状態を区別して記録できる。
+12. RAG回答がSourceと位置情報をCitationとして保持する。
+13. 危険操作はHuman承認前に実行されない。
+14. Local Host/Worker再起動後に非終端Runを再開または安全に失敗確定できる。
+15. 最終回答と内部Agent出力が分離され、秘密情報や非公開推論が表示されない。
+16. 必須評価指標を構成Snapshotとともに保存し、変更前後を比較できる。
+17. RunからModel、Prompt version、Task、Tool、Critic、Verifier、Judge、時間、Errorを追跡できる。
+18. 選択してインストールしたモデルの推論が同一ローカルPC内で実行され、外部AI APIへ通信しない。
+19. Internet切断状態でも、インストール済みモデルと外部Toolを必要としない基本Workflowが完了する。
+20. 非Loopback Model Endpointは設定時に拒否される。
+21. RAM/VRAM不足時はOSを不安定化させる強制Loadを行わず、必要量と不足量を表示する。
+22. License未同意、Checksum不一致、未完了InstallのモデルはLoadできない。
+23. WinUI 3 UIが推論/Tool実行中も応答し、Cancelと再接続が機能する。
+24. signed self-contained MSIXのInstall、Update、Uninstallが検証される。
+25. JPEG/PNG/WebPを検証してVLM対応モデルへ入力でき、非対応/不正画像を推論前に拒否できる。
+26. Reasoning/Thinkingを`model_default/enabled/disabled`で指定でき、非対応指定を明示Errorにし、内部Reasoningを公開しない。
+27. Chat Folder、System Prompt Version、Split View、発言編集Branch、指定地点からの再生成が履歴を上書きせず動作する。
+28. Hugging Face検索とRepository ID/URL入力から不変Revisionを解決し、License/Checksum/権限を検査してInstallできる。
+29. CLIでRedaction済みLogの表示/追跡と、Streaming/Cancel/画像対応の対話Chatを利用できる。
+30. OSログイン時自動起動をユーザーがEnable/Disableでき、自動起動だけではModel Load/Download/Runを開始しない。
+31. MVPで交換可能な決定論的Routing Policy、Feature/Decision/Outcome Event、評価Metric、Policy Version、Replay/Rollbackが機能する。
+32. 学習済みPolicyはMVPの必須本番Routerではなく、Post-MVPでOffline/Shadow/Safety gate/承認を通過したVersionだけが昇格できる。
+
+## 33. Architecture decision records to create
+
+実装開始前または該当Phase開始時に以下のADRを作成する。
+
+- ADR-001: WinUI 3、Windows App SDK、.NET、MSIXのVersion/配布方針
+- ADR-002: C# Workflow Engine（独自永続State Machine/Framework Adapter）の選定
+- ADR-003: Local Model RuntimeとOpenAI互換API範囲
+- ADR-004: Local sandbox/process isolation方式
+- ADR-005: Artifact Storeと暗号化方式
+- ADR-006: RAG chunking、Embedding、Hybrid Search方式
+- ADR-007: Event/Queue実装とRun recovery方式
+- ADR-008: Prompt/Output retentionとPrivacy policy
+- ADR-009: Git Worktree lifecycle
+- ADR-010: Evaluation graderとHuman review運用
+- ADR-011: Hugging Face標準Source、URL解決、Download、License、Provenance管理
+- ADR-012: VLM画像検証、保存、前処理、Runtime contract
+- ADR-013: Routing Policy Port、Event Schema、Versioning、Promotion/Rollback
+- ADR-014: MSIX Startup Taskと軽量自動起動Lifecycle
+
+## 34. Open decisions
+
+以下は要件だけでは一意に決まらないため、実装前にProduct/Architecture判断が必要である。
+
+| Decision | Options/considerations |
+|---|---|
+| Windows App SDK pin | 採用Stable version、更新周期、self-contained package size |
+| WinUI 3 MVVM libraries | Built-in implementationまたは承認済みToolkit、依存範囲 |
+| Workflow Engine | C#永続State Machineの実装、Checkpoint形式、Framework lock-in |
+| Local Host transport | Loopback HTTP/SSEの固定方式、将来Named Pipeを追加するか |
+| PostgreSQL distribution | Managed local process、Windows service、外部Prerequisite |
+| Local model runtime | Windows Nativeまたは同一PCのWSL2、Runtime実装、GPU/量子化要件 |
+| Hugging Face access | Organization proxy/mirror、許可Redirect Domain、Gated/Private token運用 |
+| Web search provider | API利用条件、Citation品質、Network policy |
+| Python sandbox | Windows Job Object、Container/VM、WSL分離の安全性 |
+| Artifact storage | Local encrypted files、Object storage、Retention |
+| Authentication | 単一ローカルユーザーMVPから複数ユーザーへの移行方式 |
+| Evaluation labels | Human gold set作成責任者、Review一致基準 |
+| Internal output retention | Debug可能性とPrivacy/安全性のバランス |
+| VLM limits | 画像の最大Bytes/Dimensions/Pixel数/枚数、Animated WebP、標準前処理 |
+| Reasoning mapping | Runtimeごとの`enabled/disabled` Parameter、未対応Runtime一覧 |
+| Learned routing | 学習方式、最小Dataset、Task class、昇格閾値、Human feedback責任者、Drift判定 |
+
+## 35. Traceability matrix
+
+| Requirement group | Design sections |
+|---|---|
+| Multi-agent roles and iteration | 10, 11, 16 |
+| Complexity/cost/GPU routing | 12, 13 |
+| Learned orchestration foundation and policy lifecycle | 12, 20, 25, 26, 30, 31, 32 |
+| Tool Calling/MCP/validation | 14, 15 |
+| RAG/source retention | 17 |
+| State/history/memory | 9, 10, 20, 24 |
+| Local-PC-only model execution | 5, 13, 29, 32 |
+| Model search/install/role selection | 9, 13, 18, 19, 22, 23, 30, 32 |
+| Hugging Face standard source and direct URL | 13, 18, 19, 22, 23, 27, 30, 32 |
+| VLM/image input and reasoning control | 13, 18, 19, 22, 23, 27, 30, 32 |
+| DDD/Clean Architecture | 7, 8, 9 |
+| Quantitative evaluation | 25, 26 |
+| Logging/traceability | 20, 21, 25 |
+| Security/Human approval | 14, 22, 27 |
+| Project/folder/chat management | 18, 19, 22, 23 |
+| Advanced chat UI and CLI | 18, 19, 22, 23, 29, 30, 32 |
+| OS login auto-start | 22, 29, 30, 32 |
+| Worktree/diff/build/test | 18, 22, 30 |
+| Skills/scheduled tasks | 18 |
+| MVP and future expansion | 3, 31, 32 |

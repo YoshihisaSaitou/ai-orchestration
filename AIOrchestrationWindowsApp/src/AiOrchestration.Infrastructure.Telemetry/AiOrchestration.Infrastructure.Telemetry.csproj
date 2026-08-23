@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Domain\AiOrchestration.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,207 @@
+work_item_id: AO-CAPABILITY-EXPANSION-003
+summary: "Specify VLM, reasoning controls, auto-start, advanced chat, Hugging Face, CLI enhancements, and learned orchestration foundations"
+status: in_implementation
+current_phase: implementation
+current_role: implementation
+
+initiated_by:
+  type: explicit_human_decision
+  decision: "Add the requested capability groups to the project documentation, with learned routing foundations in MVP and learned optimization in Post-MVP."
+
+profiles:
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-api.md
+  - .agents/profiles/local-model-runtime.md
+  - .agents/profiles/agent-orchestration.md
+  - .agents/profiles/postgresql-pgvector.md
+  - .agents/profiles/rag-evidence-evaluation.md
+  - .agents/profiles/windows-msix-operations.md
+
+spec_refs:
+  - docs/requirements-specification.md
+  - docs/basic-design.md
+  - docs/detailed-design.md
+  - docs/database-design.md
+  - docs/api-and-external-integration-specification.md
+  - docs/operations-and-maintenance-guide.md
+
+requirements:
+  - AO-CAP-REQ-VLM
+  - AO-CAP-REQ-REASONING
+  - AO-CAP-REQ-AUTOSTART
+  - AO-CAP-REQ-CHAT
+  - AO-CAP-REQ-HF
+  - AO-CAP-REQ-CLI
+  - AO-CAP-REQ-LEARNED-ROUTING
+
+acceptance_criteria:
+  - AO-CAP-AC-001
+  - AO-CAP-AC-002
+  - AO-CAP-AC-003
+  - AO-CAP-AC-004
+  - AO-CAP-AC-005
+  - AO-CAP-AC-006
+  - AO-CAP-AC-007
+  - AO-CAP-AC-008
+
+acceptance_criteria_details:
+  AO-CAP-AC-001: "JPEG, PNG, and WebP image inputs are validated, stored locally, accepted only by verified VLM-capable models, and never sent to a cloud inference endpoint."
+  AO-CAP-AC-002: "Reasoning mode can be set to model_default, enabled, or disabled at supported scopes; unsupported overrides fail visibly and private reasoning is never exposed as public output."
+  AO-CAP-AC-003: "Per-user OS login auto-start is opt-in, requires no administrator privilege, starts local services without loading a model, and can be disabled cleanly."
+  AO-CAP-AC-004: "Chat supports versioned System Prompt input, two-pane Split View, immutable edit-as-branch semantics, regeneration from a selected message, and Project-scoped Chat Folders."
+  AO-CAP-AC-005: "Hugging Face Hub is the standard Model Catalog source and accepts canonical model identifiers or supported Hugging Face model URLs while enforcing license, revision, checksum, authentication, and egress policy."
+  AO-CAP-AC-006: "CLI supports redacted log viewing/following and an interactive chat session with the same Local Host use cases, authorization, streaming, cancellation, and exit behavior as Desktop."
+  AO-CAP-AC-007: "MVP defines exchangeable routing policies, versioned routing features and decisions, outcome events, evaluation metrics, hard safety filters, replay evidence, and policy rollback while using a deterministic production policy."
+  AO-CAP-AC-008: "Post-MVP learned routing is trained only from approved versioned data, evaluated offline and in shadow mode, promoted through explicit gates, and automatically or manually rolled back without bypassing hard safety policy."
+
+test_ids:
+  - AO-CAP-TC-001
+  - AO-CAP-TC-002
+  - AO-CAP-TC-003
+  - AO-CAP-TC-004
+  - AO-CAP-TC-005
+  - AO-CAP-TC-006
+  - AO-CAP-TC-007
+  - AO-CAP-TC-008
+
+documentation:
+  update_required: true
+  affected_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+  reason: "The explicit feature request changes functional scope, UI behavior, external integration, data contracts, operational behavior, evaluation, and future optimization architecture."
+  status: complete
+  updated_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+
+decisions_needed: []
+risks:
+  - "Image inputs and model catalog metadata may contain untrusted or sensitive content."
+  - "Editable chat history could destroy provenance unless edits create immutable branches."
+  - "Learned routing can amplify biased outcomes or unsafe exploration unless hard policy gates remain authoritative."
+  - "Auto-start can degrade login performance or surprise users unless it is opt-in and does not load models."
+  - "Hugging Face revisions, licenses, gated repositories, and incomplete checksums require explicit failure behavior."
+
+phase_tasks:
+  specification:
+    - id: SPEC-CAP-001
+      status: complete
+      description: "Define observable behavior, scope, contracts, persistence, security, operations, acceptance criteria, and MVP/Post-MVP boundaries for all requested capabilities"
+    - id: SPEC-CAP-002
+      status: complete
+      description: "Synchronize all six docs and seven derived profiles"
+  implementation:
+    - id: IMP-CAP-001
+      status: pending
+      description: "Assess implementation impact and hand off the approved implementation sequence"
+  review:
+    - id: REV-CAP-001
+      status: pending
+      description: "Independently verify completeness, consistency, safety boundaries, and source fidelity"
+  test:
+    - id: TEST-CAP-001
+      status: pending
+      description: "Validate Markdown, links, identifiers, traceability, contracts, and cross-document coverage"
+  human_verification:
+    - id: HUM-CAP-001
+      status: pending
+      description: "Approve UX behavior, default settings, catalog policy, and learned-routing rollout boundaries"
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+specification_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/dotnet-winui.md
+    - .agents/profiles/local-api.md
+    - .agents/profiles/local-model-runtime.md
+    - .agents/profiles/agent-orchestration.md
+    - .agents/profiles/postgresql-pgvector.md
+    - .agents/profiles/rag-evidence-evaluation.md
+    - .agents/profiles/windows-msix-operations.md
+  checks:
+    - "PASS: all requested capability groups were found across their applicable normative documents and profiles by rg coverage scan"
+    - "PASS: Markdown code fences are balanced and contiguous table rows have consistent pipe counts in all six docs"
+    - "PASS: numbered top-level headings have no duplicates in all six docs"
+    - "PASS: all relative Markdown document links resolve to existing files"
+    - "PASS: requirement/acceptance/architecture identifiers have no duplicate definitions within docs"
+    - "PASS: no LM Studio/LMStudio or configured-catalog placeholder remains in docs or affected profiles"
+    - "NOT RUN: independent Review-role and Test-role verification; current work only completed the Specification gate"
+    - "NOT AVAILABLE: git diff/build identity because the workspace is not a Git repository"
+  known_limitations:
+    - "Production implementation, independent review, Test-role execution, runtime/hardware tests, packaging tests, and Human verification remain pending."
+    - "VLM limits, Runtime-specific Reasoning mapping, Hugging Face proxy/mirror policy, and learned-policy promotion thresholds remain explicit open decisions."
+
+implementation_evidence:
+  changed_files: []
+  commands: []
+  test_results: []
+  known_limitations: []
+
+review_evidence:
+  reviewed_revision: null
+  documentation_checked: []
+  findings: []
+  recommendation: null
+
+test_evidence:
+  build_identity: null
+  environment: []
+  results: []
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: specification
+  to_role: implementation
+  gate_result: pass
+  evidence_refs:
+    - .agents/work-items/ao-capability-expansion-003/state.yaml
+    - docs/requirements-specification.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/database-design.md
+  unresolved:
+    - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
+    - "Production code is not changed by this documentation work item yet."
+  first_next_action: "Implement the MVP foundation as bounded vertical slices, starting with immutable Chat/Prompt/Image persistence and the deterministic Routing Policy/Event contracts before learned routing."
+
+progress_reporting:
+  current: "Specification and documentation synchronization are complete; implementation is pending for the documented MVP vertical slices"
+  history:
+    - phase: intake
+      result: pass
+      summary: "Recorded the explicit feature request, affected artifacts, acceptance boundaries, and major risks."
+    - phase: specification
+      result: pass
+      summary: "Updated six normative/human-facing documents and seven technical profiles for VLM, Reasoning controls, Startup Task, advanced Chat, Hugging Face, CLI Chat/Log, and learned-routing foundations; static documentation checks passed."

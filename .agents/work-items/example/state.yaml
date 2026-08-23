@@ -1,0 +1,110 @@
+work_item_id: EXAMPLE-001
+summary: "Example Laravel Web API feature change"
+status: in_specification
+current_phase: specification
+current_role: specification
+
+# Profiles are loaded after the active role, in listed order.
+profiles:
+  - .agents/profiles/web-api-laravel.md
+  - .agents/profiles/database.md
+
+# Normative documents for this work item.
+spec_refs:
+  - docs/product-requirements.md
+  - docs/functional-requirements.md
+
+requirements:
+  - REQ-001
+
+acceptance_criteria:
+  - AC-001
+
+test_ids:
+  - TC-001
+
+# Documentation impact must be explicit for every work item.
+documentation:
+  update_required: true
+  affected_docs:
+    - docs/product-requirements.md
+    - docs/functional-requirements.md
+    - docs/api-specification.md
+    - docs/test-plan-and-cases.md
+  reason: "Feature behavior and API contract change; requirements and tests must stay synchronized."
+  status: pending  # pending | in_progress | complete | not_required
+  updated_docs: []
+
+decisions_needed: []
+risks: []
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: pending
+      description: "Define behavior and acceptance criteria"
+  implementation:
+    - id: IMP-001
+      status: pending
+      description: "Implement approved behavior"
+  review:
+    - id: REV-001
+      status: pending
+      description: "Independently review requirements, invariants, architecture, and risk areas"
+  test:
+    - id: TEST-001
+      status: pending
+      description: "Execute required normal, boundary, failure, recovery, and compatibility scenarios"
+  human_verification:
+    - id: HUM-001
+      status: pending
+      description: "Perform required human verification and final decision"
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: []
+  commands: []
+  test_results: []
+  transition_matrix_refs: []
+  known_limitations: []
+
+review_evidence:
+  reviewed_revision: null
+  documentation_checked: []
+  findings: []
+  recommendation: null
+
+test_evidence:
+  build_identity: null
+  environment: []
+  results: []
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: null
+  to_role: specification
+  gate_result: null
+  evidence_refs: []
+  unresolved: []
+  first_next_action: "Complete SPEC-001"
+
+progress_reporting:
+  current: "Specification not started"

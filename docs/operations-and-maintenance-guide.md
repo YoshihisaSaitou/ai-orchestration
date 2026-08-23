@@ -1,0 +1,756 @@
+# AI Orchestration Application Operations and Maintenance Guide
+
+## 1. Document information
+
+| Item | Value |
+|---|---|
+| Document | Operations and maintenance guide |
+| Target | Windows 11 local installation |
+| Application | C#/.NET + WinUI 3 |
+| Distribution | Signed self-contained MSIX x64 |
+| Status | MVP operational baseline |
+
+## 2. Purpose
+
+本書は、開発環境構築、Application導入、初期設定、起動/停止、Model管理、監視、Backup/Restore、Update、障害対応、Log採取、削除を安全に実施する手順を定義する。
+
+## 3. Roles and responsibility
+
+| Role | Responsibility |
+|---|---|
+| End user | Project/Model選択、Approval、日常利用、問題報告 |
+| Local administrator | Install、DB、Runtime、Driver、Backup、Recovery |
+| Developer | Build、Migration、Test、Adapter compatibility |
+| Release manager | Version、署名、MSIX、Release note、Rollback package |
+| Security reviewer | Permission、Tool、Secret、Prompt injection、Audit review |
+
+単一ユーザー環境では同一人物が複数Roleを持てるが、Release署名Keyと日常利用Credentialは分離する。
+
+## 4. Environment baseline
+
+### 4.1 Development machine
+
+| Item | Requirement |
+|---|---|
+| OS | Windows 11 x64, supported update level |
+| IDE | Visual Studio 2026 |
+| Workload | WinUI application development |
+| SDK | .NET 10 SDK or project-pinned later LTS |
+| Windows SDK | Project-pinned supported version |
+| Version control | Git |
+| Database | PostgreSQL + pgvector |
+| Model runtime | Project-approved local runtime implementation |
+| Shell | PowerShell 7 recommended |
+
+MicrosoftのWinUI 3 quick startは必要Workload、Developer Mode、.NET SDK要件を案内している。[WinUI 3 setup](https://learn.microsoft.com/windows/apps/get-started/start-here?tabs=stable)
+
+### 4.2 End-user machine
+
+- Windows 11 x64
+- Application/DB/Model用の十分なDisk
+- 選択Modelに必要なRAM/VRAM
+- GPU使用時は対応Driver
+- Local PostgreSQL + pgvector
+- 選択したLocal Model Runtime
+- Model検索/DownloadやExternal Tool利用時だけNetwork
+
+ApplicationはHardware Profilerで具体的な不足量を表示する。固定のVRAM最低値だけで全モデル互換を保証しない。
+
+## 5. Directory layout
+
+標準Logical layout:
+
+```text
+%LOCALAPPDATA%\AiOrchestration\
+├── config\
+│   ├── appsettings.local.json
+│   └── endpoint.json
+├── logs\
+├── artifacts\
+├── downloads\
+│   ├── partial\
+│   └── quarantine\
+├── diagnostics\
+├── backups\
+└── runtime\
+```
+
+Model Directoryは容量の大きい別Driveを選択できる。Model fileをApplication package、Project Repository、OneDrive等の意図しない同期Folderへ既定保存しない。
+
+Path要件:
+
+- Current userだけにWrite権限を付与する。
+- Artifact/Model DirectoryをProject Rootと混同しない。
+- Junction/Symlinkを使用する場合はApplicationのPath検査を通す。
+- Backup先はSourceと異なるPhysical diskまたは管理された外部媒体を推奨する。
+
+## 6. Development environment setup
+
+### 6.1 Prerequisite verification
+
+PowerShellでVersionを確認する。
+
+```powershell
+dotnet --info
+git --version
+```
+
+Visual Studio InstallerでWinUI application development workloadが導入されていることを確認する。Repositoryの`global.json`と異なるSDKだけが存在する場合は、指定SDKを追加する。
+
+### 6.2 Repository restore and build
+
+Repository Rootで実行する想定Command:
+
+```powershell
+dotnet restore --locked-mode
+dotnet build -c Debug --no-restore
+dotnet test -c Debug --no-build
+```
+
+実際のSolution名と追加GateはRepositoryの`AGENTS.md`/READMEを正とする。Lock file不一致を自動更新で隠さず、依存更新としてReviewする。
+
+### 6.3 Local database
+
+1. 対応PostgreSQL major versionをInstallする。
+2. Listen addressをLoopbackに限定する。
+3. `aiorch_migrator`, `aiorch_app`, `aiorch_readonly`, `aiorch_backup` Roleを作成する。
+4. Application DBを作成する。
+5. pgvector extensionを導入・有効化する。
+6. CredentialをWindows Secret Storeへ登録する。
+7. Migration commandでSchemaを作成する。
+8. Migration validationとHealth checkを実行する。
+
+PasswordやConnection stringをShell history、Repository、Logへ記録しない。DB操作Commandの具体名は実装されたCLIに合わせ、Release manifestに記載する。
+
+### 6.4 Developer Mode and debugging
+
+- WinUI 3 AppのDeploy/Debugに必要なDeveloper Modeを有効にする。
+- Desktop、Host、Workerの複数Process起動Profileを用意する。
+- DebugでもProduction Model/External write Credentialを使用しない。
+- Model Tool/External APIはTest account、Mock、Read-only credentialを優先する。
+
+## 7. Application installation
+
+### 7.1 Pre-install checks
+
+- OS/architectureが対象内である。
+- MSIX署名Chainを検証できる。
+- Application/DB/Model用Diskが十分である。
+- 既存VersionとDB Schemaの互換性がある。
+- Backup先が利用可能である。
+- PostgreSQL/pgvectorが対応Versionである。
+
+### 7.2 MSIX installation
+
+1. Release note、Version、Publisher、Hashを確認する。
+2. 署名済みMSIXをWindows標準UIまたは管理された配布ToolでInstallする。
+3. Start Menu entryからApplicationを起動する。
+4. First-run checkの結果を確認する。
+5. Database connection/Migrationを完了する。
+6. Model Runtimeを選択または検出する。
+7. Model Directory、Artifact Directory、Log retentionを設定する。
+8. Diagnostics smoke testを実行する。
+
+MSIXはWindowsのPackage identity、Install/Uninstall、Update管理を提供する。[MSIX overview](https://learn.microsoft.com/windows/msix/overview)
+
+### 7.3 First-run wizard
+
+| Step | Check/action |
+|---|---|
+| Environment | OS、CPU、RAM、GPU、VRAM、Disk |
+| Database | PostgreSQL/pgvector connection、Schema |
+| Storage | Model、Artifact、Backup directory |
+| Runtime | Local Runtime detection、Loopback、API capability |
+| Network | Offline/default-deny、Proxy、Catalog permission |
+| Security | Project Root policy、Approval mode、Secret Store |
+| Model | Hugging Face検索/Repository URL、Download、Install、VLM/Reasoning Capability |
+| Startup | OSログイン時自動起動を既定OFFで選択。Model自動Loadなし |
+| Verification | Local inference smoke test、DB write/read、Event stream |
+
+Wizard中にCloud AI API keyを必須にしない。
+
+## 8. Startup and shutdown
+
+### 8.1 Normal startup
+
+1. DesktopのSingle-instance lockを取得する。
+2. Local Hostを検出し、なければChild processとして起動する。
+3. DB connectionとSchema versionを検査する。
+4. Workerを起動し、Expired lease/Paused Runを検出する。
+5. Local Model RuntimeのHealth/CapabilitiesをProbeする。
+6. UIに`Ready`または`Degraded`を表示する。
+
+Runtime未起動でも、Project/Chat/設定/履歴閲覧はDegraded modeで利用可能にする。
+
+### 8.2 OS login auto-start
+
+- 自動起動はMSIXのユーザー単位Startup Taskを使用し、Install直後は`disabled`とする。
+- UserがSettingsで有効化したときだけOS状態を照会してEnableする。管理者権限、Registry Run Key、Startup Folderへの独自Shortcutを要求しない。
+- Windows側で無効化/拒否された場合は`disabled_by_user`, `disabled_by_policy`, `unavailable`を表示し、Applicationが繰り返し再Enableしない。
+- 自動起動ではSingle-instance確認、Hostの軽量起動、DB/Schema Health、Tray/Background表示までとする。Model Load、Hugging Face通信、Download、Run開始/再開、Tool実行を行わない。
+- Enable/Disable後はSettings再読込と次回ログインで動作を検証する。Task Manager/Windows Settingsからの変更もApplication表示へ反映する。
+
+Startup Taskの状態とユーザー制御はMicrosoftの[`StartupTask` API](https://learn.microsoft.com/uwp/api/windows.applicationmodel.startuptask)を基準とし、Manifest宣言だけで自動的にEnableされたとみなさない。
+
+### 8.3 Normal shutdown
+
+1. 新規Run受付を停止する。
+2. 実行中Runに完了待機、Pause、Cancelの選択を提示する。
+3. Tool/Model StreamingをCancelまたは安全なCheckpointへ移行する。
+4. Outbox/EventをFlushする。
+5. Idle ModelをPolicyに従ってUnloadする。
+6. Worker、Host、Desktopの順で停止する。
+
+Processを強制終了する前に、外部Writeの結果不明状態がないか確認する。
+
+### 8.4 Safe mode
+
+次の場合にSafe modeで起動する。
+
+- DB Migration未完了/失敗
+- Application/Schema Version非互換
+- 連続Crash検出
+- Config破損
+- Artifact/Model Directory Access異常
+
+Safe modeではDB write、Run開始、Model Install、Tool実行を禁止し、Backup、Diagnostics、Config修復、Migration再試行だけを許可する。
+
+## 9. Routine operations
+
+### 9.1 Daily checks
+
+- Application/Host/WorkerのHealth
+- Nonterminal Runと長時間`running` Task
+- Pending/expired Approval
+- Model Runtime Processと異常終了回数
+- DB/Model/Artifact/Log Disk空き容量
+- Outbox/Work queue backlog
+- Backupの最終成功時刻
+- Security/Permission deniedの急増
+
+### 9.2 Weekly checks
+
+- Database size、Table/Index growth、Autovacuum
+- Audit/Run/Artifact retention job
+- Model Directoryの未参照/partial/quarantine file
+- Catalog/Runtime AdapterのCompatibility notice
+- Evaluation regressionの変化
+- Routing Policy別のTask class Metric、Fallback/Override、Outcome未記録、Drift
+- VLM画像Validation failure、Reasoning mode unsupportedの急増
+- Windows/GPU Driver/Runtime更新予定
+- Restore testの最新結果
+
+### 9.3 Monthly checks
+
+- Backupから隔離環境へのRestore test
+- MSIX署名証明書の有効期限
+- Secret/tokenの棚卸し・Rotation
+- Project Folder accessと不要Project Archive
+- Model License/Source/Revisionの棚卸し
+- Hugging Face Token/Access、Gated model権限、許可Redirect/Proxy設定の棚卸し
+- Active/Shadow Routing Policy、Feature Schema、Promotion/Rollback履歴の棚卸し
+- DB/pgvector major/minor update計画
+- Security dependency scanとSBOM更新
+
+## 10. Monitoring
+
+### 10.1 Health states
+
+| State | Meaning |
+|---|---|
+| Healthy | 必須Component利用可能 |
+| Degraded | 一部Runtime/Tool unavailable、閲覧等は利用可能 |
+| Unhealthy | DB/Schema/Host等の必須Component unavailable |
+| Maintenance | Migration/Backup/Restore/Update中 |
+
+### 10.2 Metrics
+
+| Category | Metrics |
+|---|---|
+| Run | completion、failure、cancel、duration、retry |
+| Queue | depth、oldest age、lease expiry |
+| Model | load time、TTFT、tokens/s、context、OOM、fallback |
+| Hardware | RAM、VRAM、GPU utilization、Disk |
+| Tool | success、timeout、denied、approval latency |
+| DB | connection、query latency、size、locks、bloat |
+| RAG | ingestion failures、search latency、index size |
+| Evaluation | completion、accuracy、hallucination、citation correctness |
+| Routing | policy version、task class quality、fallback/override、regret、shadow agreement、outcome lag |
+| VLM | image validation failure、format/dimensions、VLM unavailable、decode time |
+| Startup/CLI | auto-start result/duration、CLI reconnect/cancel、log stream disconnect |
+
+### 10.3 Initial alert guidance
+
+Hardware/Model差が大きいため、固定閾値は運用開始後のBaselineで調整する。初期Guardrail:
+
+- Disk freeが10%未満またはModel Download必要量未満: Warning/Install block
+- DB connection failure: Critical
+- Outbox oldest ageが5分超: Warning
+- Work lease expiryが連続3回: Warning
+- Model Process crashが10分で3回: Circuit open/Warning
+- Checksum mismatch: Critical、対象File quarantine
+- Non-Loopback Model endpoint検出: Critical、connection block
+- Backupが設定周期の2倍以上未成功: Warning
+- Routing Safety Gate violation: Critical、対象PolicyのPromotion block/rollback
+- Routing Outcome未記録が完了Runの1%超または15分超: Warning
+- 画像Validation failureの急増: Warning。攻撃/壊れた入力/Decoder regressionを切り分ける
+
+## 11. Logs and diagnostics
+
+### 11.1 Log files
+
+ComponentごとにStructured JSON logを分ける。
+
+```text
+logs\desktop-YYYYMMDD.jsonl
+logs\host-YYYYMMDD.jsonl
+logs\orchestrator-YYYYMMDD.jsonl
+logs\tool-worker-YYYYMMDD.jsonl
+logs\model-runtime-YYYYMMDD.jsonl
+logs\routing-YYYYMMDD.jsonl
+```
+
+### 11.2 Required fields
+
+`timestamp`, `level`, `component`, `event_id`, `correlation_id`, `run_id`, `task_id`, `tool_call_id`, `routing_decision_id`, `policy_version`, `message`, `error_code`, `duration_ms`。
+
+### 11.3 Prohibited fields
+
+- Secret/API key/password/session token
+- Unredacted environment variables
+- Credential-bearing URL
+- Non-policy-approved Prompt/Output全文
+- Restricted File content
+- Raw approval capability token
+- Provider内部Reasoning/Thinking content
+- System Prompt本文、画像Bytes/EXIF、Hugging Face Token/署名URL
+
+### 11.4 Diagnostics bundle
+
+GUIまたはCLIからSupport bundleを作成できるようにする。内容:
+
+- Application/OS/.NET/Windows App SDK Version
+- DB/Schema/pgvector Version
+- Runtime/Adapter VersionとCapability
+- Redacted Config
+- Recent structured logs
+- Health/metric snapshot
+- Relevant correlation IDs
+- Model manifest（Model file本体を除く）
+- Migration history
+
+作成前に含有項目を表示し、UserがReview/除外できるようにする。Bundleを自動送信しない。
+
+### 11.5 CLI log and interactive chat operation
+
+```powershell
+localai logs --since 1h
+localai logs --correlation <correlation-id> --follow
+localai chat interactive --project <project-id> --reasoning model_default
+```
+
+- `logs`/`--follow`はLocal HostのRedaction済みLog APIを使用し、Fileを直接Tailしない。
+- Support時はTime windowとCorrelation IDを優先し、無制限期間のLogを共有しない。
+- Interactive Chatでは`Ctrl+C`で現在RunをCancelする。CLI終了後も確定済みChat履歴はHost/DBに残る。
+- 画像は`--image <path>`で指定できるが、CLIが直接Runtimeへ送らずHostのImage validationを必ず通す。
+
+## 12. Model operations
+
+### 12.1 Install
+
+1. Model CenterでHugging Faceを検索するか、Repository ID/URLを直接入力する。
+2. Canonical Repository ID、Source、Publisher、Requested Revision、Resolved Commit、License、Gated/Private状態を確認する。
+3. Variant/Quantizationを選択する。
+4. RAM/VRAM/Disk互換性を確認する。
+5. 必要なLicenseへ同意する。
+6. Downloadを開始する。
+7. Size/Checksum検証を待つ。
+8. Capability Probe結果を確認する。
+9. Roleへ`fixed`または`auto`で割り当てる。
+10. Smoke evaluationを実行する。
+
+Gated/Private repositoryはHugging Face側の利用条件/Access承認が完了していることを確認し、TokenをWindows Credential Manager等のSecret Storeへ登録する。TokenをCLI引数、URL、設定File、Support bundleへ貼り付けない。HTTP、Hugging Face以外の直接URL、未許可RedirectはInstallしない。
+
+### 12.2 Load/unload
+
+- Runtime Monitorで現在のRAM/VRAMを確認する。
+- Run実行中Modelは原則Unloadしない。
+- Idle TTLまたは明示操作でUnloadする。
+- OOM発生時はContext/Concurrency/Quantizationを下げる。
+- 同じModel/Variantの重複Processを避ける。
+
+### 12.3 Update
+
+- Updateは新Revision/Variantを別Installationとして導入する。
+- 既存Modelを上書きしない。
+- Capability ProbeとEvaluationを実行する。
+- Role Assignmentを新Installationへ切り替える。
+- 問題があれば旧Assignmentへ戻す。
+- 旧Model削除は参照Run/Evaluation/Roleを確認してから行う。
+
+### 12.4 Remove
+
+- Load中、Run使用中、Role参照中を検査する。
+- Model fileの対象PathとSizeを表示する。
+- 明示確認後にRuntime登録解除とFile削除を行う。
+- Provenance、License、Evaluation MetadataはRetention期間保持する。
+- 削除失敗時にDBだけを`removed`へしない。
+
+### 12.5 VLM and image input
+
+1. Installationの`image_input` Capabilityが`verified`であることを確認する。
+2. Model Profileの許可形式、最大枚数/Bytes/Dimensions/Pixel/Frameを確認する。
+3. JPEG、PNG、静止WebPの代表画像でSmoke testし、画像なしのText入力もRegression確認する。
+4. 拡張子偽装、破損、過大画像、Animated WebPが推論前に拒否されることを確認する。
+5. Original/Normalized ArtifactのRetentionとDisk使用量を確認する。
+
+Decode crash/timeoutが増加した場合は新規画像受付を停止または上限を縮小し、該当ArtifactをQuarantineする。未検証画像を別Decoder/外部Serviceへ自動送信しない。
+
+### 12.6 Reasoning/Thinking control
+
+- Runtime Adapterごとの`model_default/enabled/disabled`対応MatrixとProbe結果を確認する。
+- Unsupported modeは明示Errorであり、Model既定へ黙ってFallbackさせない。
+- Debug/Trace levelを上げても内部Reasoning/Thinking contentがUI、API、DB、Log、CLI、Support bundleへ出ないことをReleaseごとに検証する。
+- 品質比較ではReasoning mode、Model/Runtime build、Prompt/Policy VersionをSnapshotする。
+
+### 12.7 Routing policy lifecycle
+
+MVPは`DeterministicRoutingPolicyV1`等の承認済みVersionを本番Activeにする。次を日常運用する。
+
+1. Active Policy/Feature Schema VersionとArtifact/Config hashを確認する。
+2. Decision/Outcomeの結合率、Task class別品質、Latency、GPU/RAM、Retry/Fallback/Override、安全Gateを監視する。
+3. 設定変更も既存Policyを上書きせず新Versionとして登録し、固定DatasetでReplayする。
+4. Promotion前にBaseline比較、Safety violation 0件、Approval、Rollback先を確認する。
+5. 劣化時は旧承認済みVersionへRollbackし、影響Run/期間/原因を記録する。
+
+Post-MVPの学習済みPolicyは、承認済み/Redaction済みDataset、Offline replay、Shadow実行、Task class別Gate、Human approvalをすべて通過してからPromotionする。Shadow Decisionは本番処理を変更しない。学習/自動最適化はHard Filter、Tool Permission、Data locality、Approval Policyを変更できない。
+
+## 13. Database operations
+
+### 13.1 Normal maintenance
+
+- PostgreSQL Service/Process statusを確認する。
+- Connection count、long-running transaction、lockを確認する。
+- Autovacuumが停止していないことを確認する。
+- Table/Index/pgvector sizeを監視する。
+- Migration historyとApplication buildを整合させる。
+- Application DBへの外部Tool直接接続を禁止する。
+
+### 13.2 Migration
+
+1. ApplicationをMaintenance modeへする。
+2. Nonterminal RunをPause/Checkpointする。
+3. Backupを作成・検証する。
+4. 対象Versionと空き容量を確認する。
+5. Migration用RoleでMigrationを適用する。
+6. Schema validationとRead/write smoke testを行う。
+7. Worker/Hostを再起動する。
+8. Health、Queue、代表Runを確認する。
+9. Maintenance modeを解除する。
+
+失敗時に同じMigrationを無条件反復しない。Error code、DB状態、Migrationの冪等性を確認する。
+
+### 13.3 pgvector/reindex
+
+- Embedding ProfileごとにDimensionとIndexを確認する。
+- 新Embedding Modelは新Profileとして作成する。
+- Backfill完了前は新ProfileをActiveにしない。
+- Recall/Latency Evaluation後にRole/RAG設定を切り替える。
+- 旧Profile削除はActive Run/Evaluation参照を確認する。
+
+## 14. Backup
+
+### 14.1 Backup policy
+
+| Type | Frequency | Retention |
+|---|---|---|
+| Database full/logical | Daily | 7 daily + configurable weekly |
+| Config/manifest | On change + daily | Same as DB |
+| Artifact incremental | Daily | Data policy |
+| Pre-update/pre-migration | Every change | Until update accepted |
+| Model files | Optional | Re-download cost/licenseによる |
+
+### 14.2 Backup procedure
+
+1. Backup destinationの空き容量とAccessを確認する。
+2. ApplicationからBackup jobを開始する。
+3. DB snapshot/logical backupを取得する。
+4. 同時点のArtifact manifestを固定する。
+5. Manifest参照ArtifactをCopyする。
+6. Config、Schema/Application Version manifestを保存する。
+7. Checksumを生成する。
+8. Backup setを別媒体へ複製する。
+9. Verify jobを実行する。
+10. 成功/失敗とCorrelation IDを記録する。
+
+Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順で管理する。
+
+### 14.3 Backup failure
+
+- Source Dataを削除しない。
+- Partial Backupを`valid`としてMarkしない。
+- Disk、Permission、DB、Artifact hashを確認する。
+- 同じDestinationで再試行する前に空き容量を確認する。
+- 規定期間を超えた失敗はWarning/CriticalへEscalateする。
+
+## 15. Restore
+
+### 15.1 Preconditions
+
+- Restore対象BackupのChecksumが有効。
+- Application、PostgreSQL、pgvector Versionが対応。
+- Restore先は空または退避済み。
+- 現在DataのBackupがある。
+- Model/Artifact Directoryの対象Pathを確認済み。
+
+### 15.2 Restore procedure
+
+1. Applicationを停止しMaintenance modeを設定する。
+2. 現在DB/Artifactを新しいBackupとして退避する。
+3. Backup manifestとChecksumを検証する。
+4. 対応VersionのPostgreSQLへDBをRestoreする。
+5. Schema/extension/Migration historyを検証する。
+6. ArtifactをTemporary locationへRestoreしHashを検証する。
+7. AtomicにArtifact locationを切り替える。
+8. Model manifestとLocal filesをReconcileする。
+9. Project Folderの存在と権限を検証する。
+10. HostをSafe modeで起動する。
+11. Read/write、RAG、Event、Representative RunをSmoke testする。
+12. 問題がなければ通常Modeへ切り替える。
+
+### 15.3 Restore acceptance
+
+- Project/Chat/Run countがManifestと整合する。
+- Latest Run/Event sequenceが整合する。
+- Artifact hash mismatchがない。
+- RAG Index/Profileが利用可能。
+- Role Assignmentが存在するInstallationだけを参照する。
+- Nonterminal Runが二重実行されない。
+- Audit historyが必要期間存在する。
+
+## 16. Application update and rollback
+
+### 16.1 Update
+
+1. Release signature/hash/noteを確認する。
+2. Adapter/DB/Runtime互換性を確認する。
+3. Nonterminal Runを完了またはPauseする。
+4. Pre-update Backupを作成する。
+5. MSIX Updateを適用する。
+6. Migrationを適用する。
+7. Health、Runtime、Representative Projectを確認する。
+8. Evaluation smoke suiteを実行する。
+9. Update acceptedを記録する。
+
+### 16.2 Rollback
+
+- Application binaryだけのRollbackはDB Schema互換性がある場合に限定する。
+- 非互換Migration後はPre-update Backup Restoreを正式手段とする。
+- Model/Runtime Updateは旧Installation/AdapterへAssignmentを戻す。
+- Rollback後にQueue/Lease/External write reconciliationを行う。
+- Rollback理由、Version、Data loss有無を記録する。
+
+## 17. Incident response runbooks
+
+### 17.1 Application does not start
+
+1. Windows Event/Application logsを確認する。
+2. MSIX package/signature状態を確認する。
+3. Endpoint fileが古いProcessを指していないか確認する。
+4. Safe mode起動を試す。
+5. DB/Config/Storage Accessを個別確認する。
+6. Diagnostics bundleを作成する。
+
+古いEndpoint fileを削除する前に、記載Process IDとCurrent Hostが存在しないことを確認する。
+
+### 17.2 Database unavailable
+
+1. 新規Run受付を停止する。
+2. PostgreSQL Process/Serviceを確認する。
+3. Loopback/Port、Credential reference、Diskを確認する。
+4. DB LogでCrash/Recovery/Corruptionを確認する。
+5. 正常停止なら再起動する。
+6. Corruption疑いなら書き込みを再開せずRestore判断を行う。
+7. 復旧後にLease/OutboxをReconcileする。
+
+### 17.3 Model cannot load / OOM
+
+1. Runtime MonitorでRAM/VRAMとLoad済みModelを確認する。
+2. Idle ModelをUnloadする。
+3. Context長とConcurrencyを下げる。
+4. GPU offload設定を調整する。
+5. 小さいQuantization/Modelを選択する。
+6. Capability Probeを再実行する。
+7. 連続Crash時はCircuit breakerを開いたままにする。
+
+強制Loadを繰り返してOSを不安定化させない。
+
+### 17.4 Model runtime unavailable
+
+1. Runtime ProcessとLoopback Endpointを確認する。
+2. 非Loopback設定なら接続を修正する。
+3. API Version/Adapter compatibilityを確認する。
+4. Runtimeを一度だけ正常再起動する。
+5. 連続失敗時はDegraded modeとし、別Installed Runtime/Adapterを選択する。
+
+### 17.5 Run stuck
+
+1. Run/Task state、Lease、last event、deadlineを確認する。
+2. Model/Tool Callが実行中か確認する。
+3. External writeの結果不明状態を確認する。
+4. Lease expiredならRecovery policyを適用する。
+5. Safeな場合のみRetryする。
+6. 非冪等Toolの二重実行可能性があればHuman reviewへ送る。
+
+### 17.6 Tool permission denied
+
+1. User、Project、Agent、Tool、Approvalの各Policyを確認する。
+2. Path/EndpointがScope内か確認する。
+3. Approval期限/Scopeを確認する。
+4. 必要以上にPolicyを緩和せず、Task固有Grantを検討する。
+5. DenialがPrompt injection由来か確認する。
+
+### 17.7 Checksum mismatch
+
+1. ModelをLoad対象から除外する。
+2. FileをQuarantineする。
+3. Expected/actual checksum、Source、Redirect、Revisionを記録する。
+4. Catalog/Provider情報を再取得する。
+5. TrustできるSourceから再Downloadする。
+6. 同一Sourceで再発する場合はProviderを無効化して調査する。
+
+### 17.8 Disk full
+
+1. 新規Model Download、Ingestion、Artifact生成を停止する。
+2. Model/Artifact/Log/DBの使用量を分類する。
+3. Retention対象をPreviewする。
+4. User確認後にTerminal download partial、期限切れLog/Artifactを削除する。
+5. DB/Model fileを手動で直接削除しない。
+6. 空き容量確保後にDB integrityとRun状態を確認する。
+
+### 17.9 Hugging Face access/download failure
+
+1. Canonical Repository ID、Requested Revision、Resolved Commitを確認する。
+2. Gated/Privateの場合はWeb上のAccess承認とToken参照の有効性を確認する。
+3. Proxy、HTTPS、許可Redirect Host、Rate limitを確認する。
+4. 401/403、License未同意、Checksum mismatchを自動Retryしない。
+5. Token/署名URLをLogへ出さず、Correlation IDとRedacted Error codeで調査する。
+
+### 17.10 Image or VLM failure
+
+1. Media type、Magic、Bytes、Dimensions、Frame、Validation error codeを確認する。
+2. Model Installationの`image_input` Probeと上限を確認する。
+3. 同じ安全なTest imageでAdapter/Runtimeを切り分ける。
+4. Decoder crash/timeoutは該当入力をQuarantineし、連続失敗時は画像受付Circuitを開く。
+5. 画像を外部Serviceへ送信して回避しない。
+
+### 17.11 Routing policy degradation
+
+1. Active/Shadow Policy、Feature Schema、Deployment時刻、影響Task classを確認する。
+2. Hard Filter/Safety violation、Fallback、Outcome欠損、Data driftを確認する。
+3. Active Policyを直近の承認済みVersionへRollbackする。
+4. 影響期間のDecision/Outcomeを保持し、Offline replayで再現する。
+5. 学習DatasetやMetric定義に問題がある場合はPromotionを停止し、仕様/評価責任者へEscalateする。
+
+### 17.12 Auto-start failure or unwanted startup
+
+1. Application SettingsとWindowsのStartup Apps状態を比較する。
+2. `disabled_by_user/policy/unavailable`を無理に上書きしない。
+3. 自動起動時にModel Load/Download/Runが発生していないかAudit/Logで確認する。
+4. 問題時はApplication SettingsからDisableし、次回ログインで停止を確認する。
+
+## 18. Security maintenance
+
+- Secret/tokenを定期Rotationする。
+- Local API/DB/Model RuntimeのBind addressを検査する。
+- MCP command/endpoint allowlistをReviewする。
+- Tool Grantと永続Approvalを棚卸しする。
+- Model Source/License/Checksumを保持する。
+- Hugging Face TokenをSecret StoreでRotationし、許可Redirect/Proxy/DomainをReviewする。
+- 画像Decoder/Codec、Magic/MIME/Dimensions上限をSecurity Regressionで検証する。
+- Provider内部ReasoningがLog/API/DB/CLIに出ないことを検査する。
+- Routing Training DatasetのConsent、Redaction、Provenance、Feature Schema、Promotion approvalを監査する。
+- Dependency/Runtime/Driver vulnerability情報を確認する。
+- Prompt injection test corpusをRegression実行する。
+- Support bundleを外部送信する前にUserが内容を確認する。
+
+## 19. Capacity planning
+
+容量は次で見積もる。
+
+```text
+required_disk =
+  application_and_runtime
+  + installed_model_files
+  + model_download_temporary_space
+  + database_and_indexes
+  + rag_source_and_embeddings
+  + artifacts
+  + logs
+  + local_backup_working_space
+  + safety_margin
+```
+
+Model Download中はFinal sizeに加えてTemporary/verification spaceが必要になる。Install開始前に推定値を再計算する。
+
+RAM/VRAM計画:
+
+- Model weight/quantization
+- Context/KV cache
+- Concurrency
+- GPU offload ratio
+- Desktop/Host/DB/OS reserve
+- Safety margin
+
+Applicationは推定値と実測Peakを分けて保存する。
+
+## 20. Decommission and uninstall
+
+### 20.1 Before uninstall
+
+1. 必要Project/Chat/EvaluationをExport/Backupする。
+2. Nonterminal RunとExternal writeを完了/Cancelする。
+3. Model/Artifact/Backup Directoryの扱いを選択する。
+4. Secret/tokenをRevokeする。
+5. MCP/External integrationを停止する。
+
+### 20.2 Application uninstall
+
+- MSIXをWindows標準手順でUninstallする。
+- User DataとModel fileを自動削除しない。
+- Uninstall後に残存Data一覧と削除手順を提示する。
+- PostgreSQLを他Applicationが使用していないことを確認せず削除しない。
+
+### 20.3 Data destruction
+
+Physical deletionは対象Project、DB、Artifact、Model、Backupを個別に列挙し、明示承認後に実施する。広いRootや未解決Pathを再帰削除対象にしない。削除結果とRecovery可否を記録する。
+
+## 21. Operational acceptance checklist
+
+- Clean Windows environmentへMSIXをInstallできる
+- First-run checkが不足Componentを明確に表示する
+- Local Host/Model/DBがLoopbackだけでListenする
+- Offlineで基本Runが完了する
+- Model Download/Install/Probe/Removeが安全に行える
+- Hugging Face検索/Repository URLから不変Commitを解決し、Gated/License/Checksum/Redirectを安全に扱える
+- JPEG/PNG/WebPを検証してVLMへ入力し、不正/過大/非対応画像を推論前に拒否できる
+- Reasoning modeのON/OFF/Model defaultが機能し、内部Reasoningが外部へ露出しない
+- Chat Folder、System Prompt、Split View、編集Branch、途中再生成の履歴が保持される
+- CLI ChatのStreaming/Cancel/画像と、Redaction済みLog表示/追跡が機能する
+- OSログイン時自動起動をEnable/Disableでき、自動起動だけでModel/Network/Runを開始しない
+- Routing Policy Version、Decision/Outcome、Replay、Promotion/Rollbackが追跡できる
+- 学習済みPolicyはPost-MVPのOffline/Shadow/Safety/Human Gateなしに本番化されない
+- OOMでOSを不安定化させず代替Actionを表示する
+- Daily Backupが成功し、Restore testを完了する
+- Application Update/DB Migration/Rollback手順が検証済み
+- Support bundleにSecretが含まれない
+- Safe modeで破損/非互換状態を診断できる
+- MSIX Uninstall後のUser Data扱いが明示される
+
+## 22. Related documents
+
+- [Requirements specification](requirements-specification.md)
+- [Basic design](basic-design.md)
+- [Detailed design](detailed-design.md)
+- [Database design](database-design.md)
+- [API and external integration](api-and-external-integration-specification.md)
