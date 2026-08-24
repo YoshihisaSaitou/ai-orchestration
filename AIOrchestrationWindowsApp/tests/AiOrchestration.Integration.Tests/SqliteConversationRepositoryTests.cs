@@ -1,0 +1,283 @@
+using AiOrchestration.Application.Common;
+using AiOrchestration.Domain.Conversations;
+using AiOrchestration.Domain.Orchestration;
+using AiOrchestration.Domain.Projects;
+using AiOrchestration.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+
+namespace AiOrchestration.Integration.Tests;
+
+public sealed class SqliteConversationRepositoryTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 8, 24, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task FreshDatabaseInitializesAndConversationSurvivesRepositoryRecreation()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        var secondHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
+
+        Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
+        Assert.True(secondHealth.ForeignKeysEnabled);
+        Assert.Equal(2, secondHealth.SynchronousMode);
+        Assert.Equal(3, secondHealth.UserVersion);
+        Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
+
+        using (var writer = new SqliteConversationRepository(database.ConnectionString))
+        {
+            await writer.AddProjectAsync(Project.Create("prj_sqlite", "SQLite Project", Now), default);
+            var chat = CreateChat();
+            await writer.AddChatAsync(chat, default);
+
+            var expectedVersion = chat.Version;
+            chat.AddSystemPrompt("spv_sqlite", "art_prompt", "sha256:prompt", Now.AddMinutes(1));
+            chat.AddMessage(
+                "msg_sqlite",
+                MessageRole.User,
+                "persist me",
+                "internal",
+                [new ImageAttachmentReference(
+                    "att_sqlite",
+                    "art_image",
+                    "image/png",
+                    128,
+                    16,
+                    8,
+                    1,
+                    "sha256:image")],
+                Now.AddMinutes(2));
+            await writer.SaveChatAsync(chat, expectedVersion, default);
+        }
+
+        using var reader = new SqliteConversationRepository(database.ConnectionString);
+        var restored = await reader.GetChatAsync("prj_sqlite", "cht_sqlite", default);
+
+        Assert.NotNull(restored);
+        Assert.Equal(2, restored.Version);
+        Assert.Equal("spv_sqlite", restored.CurrentSystemPromptVersionId);
+        var message = Assert.Single(restored.Messages);
+        Assert.Equal("persist me", message.PublicContent);
+        Assert.Equal("att_sqlite", Assert.Single(message.Attachments).Id);
+    }
+
+    [Fact]
+    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionThree()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        await using (var connection = new SqliteConnection(database.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var downgrade = connection.CreateCommand();
+            downgrade.CommandText = """
+                drop table ops_work_items;
+                drop table ops_outbox_messages;
+                drop table app_run_events;
+                drop table app_runs;
+                drop table app_config_snapshots;
+                drop table ops_idempotency_records;
+                delete from app_schema_migrations
+                where migration_id in ('002_local_api_idempotency', '003_run_queue_outbox');
+                pragma user_version = 1;
+                """;
+            await downgrade.ExecuteNonQueryAsync();
+        }
+
+        var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
+        var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
+
+        Assert.Equal(3, health.UserVersion);
+        Assert.Equal(3, repeatedHealth.UserVersion);
+        await using var verification = new SqliteConnection(database.ConnectionString);
+        await verification.OpenAsync();
+        await using var command = verification.CreateCommand();
+        command.CommandText = """
+            select count(*)
+            from sqlite_master
+            where type = 'table'
+              and name in (
+                  'ops_idempotency_records', 'app_config_snapshots', 'app_runs',
+                  'app_run_events', 'ops_outbox_messages', 'ops_work_items')
+            """;
+        Assert.Equal(6L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task RunStartConstraintFailureRollsBackChatRunEventOutboxAndWork()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repository = await CreateSeededRepositoryAsync(database.ConnectionString);
+        var chat = await RequireChatAsync(repository);
+        chat.AddMessage("msg_atomic", MessageRole.User, "atomic", "internal", [], Now.AddMinutes(1));
+        var run = RunExecution.Create(
+            "run_atomic",
+            "prj_sqlite",
+            "cht_sqlite",
+            "cbr_sqlite",
+            "msg_atomic",
+            null,
+            "model_default",
+            "cfg_atomic",
+            "balanced",
+            2,
+            Now.AddMinutes(1));
+        var transaction = new RunStartTransaction(
+            new ConfigSnapshot("cfg_atomic", "prj_sqlite", 1, "{}", "sha256:config", "test", Now),
+            run,
+            new RunEventRecord("evt_atomic", run.Id, 1, "run.accepted.v1", 1, "{}", "public", Now),
+            new OutboxMessage("obx_atomic", "run", run.Id, "run.accepted.v1", 0, "{}", Now, Now),
+            new WorkItem("wrk_atomic", "run.execute.v1", run.Id, 0, "queued", "{}", Now, 3, Now, Now));
+
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            repository.SaveChatAndStartRunAsync(chat, 0, transaction, default));
+
+        var restored = await RequireChatAsync(repository);
+        Assert.Equal(0, restored.Version);
+        Assert.Empty(restored.Messages);
+        await using var connection = new SqliteConnection(database.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            select
+                (select count(*) from app_config_snapshots) +
+                (select count(*) from app_runs) +
+                (select count(*) from app_run_events) +
+                (select count(*) from ops_outbox_messages) +
+                (select count(*) from ops_work_items)
+            """;
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task StaleSaveRollsBackItsImmutableRows()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repository = await CreateSeededRepositoryAsync(database.ConnectionString);
+        var first = await RequireChatAsync(repository);
+        var stale = await RequireChatAsync(repository);
+
+        first.AddMessage("msg_first", MessageRole.User, "winner", "internal", [], Now.AddMinutes(1));
+        stale.AddMessage("msg_stale", MessageRole.User, "must roll back", "internal", [], Now.AddMinutes(2));
+
+        await repository.SaveChatAsync(first, 0, default);
+        await Assert.ThrowsAsync<ConcurrencyConflictException>(() =>
+            repository.SaveChatAsync(stale, 0, default));
+
+        var restored = await RequireChatAsync(repository);
+        Assert.Equal("msg_first", Assert.Single(restored.Messages).Id);
+        Assert.DoesNotContain(restored.Messages, item => item.Id == "msg_stale");
+    }
+
+    [Fact]
+    public async Task CompetingWritesThroughOneRepositoryProduceOneCommitAndOneConflict()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repository = await CreateSeededRepositoryAsync(database.ConnectionString);
+        var first = await RequireChatAsync(repository);
+        var second = await RequireChatAsync(repository);
+        first.AddMessage("msg_compete_a", MessageRole.User, "A", "internal", [], Now.AddMinutes(1));
+        second.AddMessage("msg_compete_b", MessageRole.User, "B", "internal", [], Now.AddMinutes(1));
+
+        var results = await Task.WhenAll(
+            SaveOutcomeAsync(repository, first),
+            SaveOutcomeAsync(repository, second));
+
+        Assert.Equal(1, results.Count(item => item == "committed"));
+        Assert.Equal(1, results.Count(item => item == "conflict"));
+        var restored = await RequireChatAsync(repository);
+        Assert.Single(restored.Messages);
+    }
+
+    [Fact]
+    public async Task ProjectScopeIsRequiredWhenLoadingChat()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repository = await CreateSeededRepositoryAsync(database.ConnectionString);
+
+        var result = await repository.GetChatAsync("prj_other", "cht_sqlite", default);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task ExternalWriteLockProducesVisibleRetryableBusyFailure()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repository = new SqliteConversationRepository(database.ConnectionString);
+        await using var blockingConnection = new SqliteConnection(database.ConnectionString);
+        await blockingConnection.OpenAsync();
+        await using var blockingTransaction = blockingConnection.BeginTransaction(deferred: false);
+
+        var error = await Assert.ThrowsAsync<SqlitePersistenceException>(() =>
+            repository.AddProjectAsync(Project.Create("prj_blocked", "Blocked", Now), default));
+
+        Assert.Equal("SQLITE_BUSY_OR_LOCKED", error.Code);
+        Assert.True(error.Retryable);
+        await blockingTransaction.RollbackAsync();
+        Assert.Null(await repository.GetProjectAsync("prj_blocked", default));
+    }
+
+    private static async Task<SqliteConversationRepository> CreateSeededRepositoryAsync(string connectionString)
+    {
+        var repository = new SqliteConversationRepository(connectionString);
+        await repository.AddProjectAsync(Project.Create("prj_sqlite", "SQLite Project", Now), default);
+        await repository.AddChatAsync(CreateChat(), default);
+        return repository;
+    }
+
+    private static ChatConversation CreateChat() =>
+        ChatConversation.Create("cht_sqlite", "prj_sqlite", "SQLite Chat", "cbr_sqlite", Now);
+
+    private static async Task<ChatConversation> RequireChatAsync(SqliteConversationRepository repository) =>
+        await repository.GetChatAsync("prj_sqlite", "cht_sqlite", default)
+        ?? throw new InvalidOperationException("The seeded chat was not restored.");
+
+    private static async Task<string> SaveOutcomeAsync(
+        SqliteConversationRepository repository,
+        ChatConversation chat)
+    {
+        try
+        {
+            await repository.SaveChatAsync(chat, 0, default);
+            return "committed";
+        }
+        catch (ConcurrencyConflictException)
+        {
+            return "conflict";
+        }
+    }
+
+    private sealed class TempSqliteDatabase : IAsyncDisposable
+    {
+        private TempSqliteDatabase(string directory, string connectionString)
+        {
+            Directory = directory;
+            ConnectionString = connectionString;
+        }
+
+        private string Directory { get; }
+
+        public string ConnectionString { get; }
+
+        public static async Task<TempSqliteDatabase> CreateAsync()
+        {
+            var directory = Path.Combine(
+                Path.GetTempPath(),
+                "AiOrchestration.Integration.Tests",
+                Guid.NewGuid().ToString("N"));
+            var connectionString = SqliteSchema.CreateConnectionString(Path.Combine(directory, "test.db"));
+            await SqliteSchema.InitializeAsync(connectionString);
+            return new TempSqliteDatabase(directory, connectionString);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            SqliteConnection.ClearAllPools();
+            if (System.IO.Directory.Exists(Directory))
+            {
+                System.IO.Directory.Delete(Directory, recursive: true);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+}

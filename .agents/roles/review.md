@@ -16,6 +16,8 @@ Independently verify that the implementation matches the approved specification 
 
 ### Specification conformity
 
+- Confirm any Bootstrap Mode work completed with a valid work item, existing required `spec_refs`, and no silently ignored missing profile references.
+
 - Map changed behavior to requirements and acceptance criteria.
 - Confirm implementation has not silently widened or narrowed approved behavior.
 - Check exact boundaries, defaults, validation, compatibility, and error semantics.

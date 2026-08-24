@@ -50,7 +50,7 @@
 - Tool Calling、MCP、ファイル、Python、PostgreSQL、Web、GitHub、外部API、RAG
 - Human-in-the-loop、Sandbox、Approval
 - 実行状態、履歴、根拠、評価値、監査Logの保存
-- ローカルPostgreSQLとpgvectorを使用可能な永続化
+- Applicationに同梱したSQLiteによる追加環境不要のローカル永続化と、再構築可能なローカルRAG検索Index
 - Model、Prompt、Workflow変更前後の評価
 - OS Login時のユーザー選択式自動起動
 - 対話式CLI ChatとRedaction済みLog表示/Follow
@@ -383,7 +383,8 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 | MCP Server | Tool探索・呼び出し | Transport/Risk別Policy |
 | Web search | 外部情報取得 | Approval/Allowlist |
 | GitHub | Repository、Issue、PR | OAuth/Token Scope |
-| PostgreSQL | 正本DB、pgvector | Localhost only |
+| Application-managed SQLite | 正本DB、Queue、監査Metadata | Current-user local file only。Network listenerなし |
+| Local vector index adapter | RAG Vector検索。SQLite正本から再構築可能 | Application process内。Network listenerなし |
 | External/Internal API | Domain固有Tool | Endpoint Allowlist |
 
 ## 11. Constraints
@@ -427,6 +428,9 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 | AC-026 | 自動起動が既定OFFで、Current userにより有効化/無効化でき、Login時にモデルをLoadせずHostを利用可能にする |
 | AC-027 | MVPのRouting DecisionをPolicy Version、Feature、候補、Hard Filter、Outcomeとともに再現できる |
 | AC-028 | 候補Routing PolicyをOffline Replayでき、本番へ影響しないShadow結果と昇格/Rollback履歴を保存できる |
+| AC-029 | Clean Windows環境でPostgreSQL等の外部DBを構築せずに初回起動でき、SQLite SchemaをApplicationが作成し、再起動後もProject/Chat/Run/Queueを復元できる |
+| AC-030 | SQLiteの同時更新は単一Writer境界とVersion検査で直列化され、競合、Busy、Disk full、Migration失敗、破損疑いを成功として扱わない |
+| AC-031 | RAGのVector IndexはSQLiteに保存したSource/Chunk/Embedding Metadataから再構築でき、Index欠損時も正本データを失わず明示的なDegraded状態になる |
 
 ## 13. Requirement priority
 
@@ -452,6 +456,6 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 - VLM Runtimeごとの画像Size/Dimension上限と前処理方式
 - Reasoning/Thinking制御のRuntime別Mapping
 - Learned RoutingのTraining実装、Feature選択、昇格Threshold、Human Feedback責任者
-- PostgreSQLのInstaller同梱方式または外部Prerequisite方式
+- SQLite RAGの大規模Corpus向けVector Index Adapter、性能上限、切替Threshold
 - MSIX配布Channel、署名証明書、Update配信元
 - Evaluation用Gold Datasetの作成責任者と承認Gate

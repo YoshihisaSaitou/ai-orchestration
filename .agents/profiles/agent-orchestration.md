@@ -18,7 +18,7 @@ Use this profile for Complexity Router, Planner, Worker, Critic, Verifier, Judge
 - Persist the configuration and instruction snapshot when a Run starts.
 - Store each state transition and its Run event or outbox message in one database transaction.
 - Use run ID plus expected version for optimistic concurrency and prevent duplicate transitions.
-- Keep PostgreSQL work items, leases, checkpoints, and outbox as the durable queue source. In-process channels and optional caches are wake-up or acceleration mechanisms only.
+- Keep SQLite work items, leases, checkpoints, and outbox as the durable queue source. Local Host is the single writer; workers use the authenticated Queue port. In-process channels and optional caches are wake-up or acceleration mechanisms only.
 - Perform model and tool calls outside database transactions. Commit running state first, then commit the outcome in a separate transaction.
 - Recover expired leases and interrupted nonterminal Runs without blindly duplicating external writes.
 - Planner output is a validated DAG. Reject cycles, missing dependencies, unavailable capabilities, and configured-size violations.

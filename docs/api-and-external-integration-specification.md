@@ -12,7 +12,7 @@
 
 ## 2. Purpose
 
-本書は、WinUI 3 GUI/CLIが使用するLocal API、Event streaming、Hugging Face Model Catalog、VLM/Reasoning対応Local Runtime、Routing Policy、MCP、Tool、RAG、GitHub、Web、PostgreSQL等との連携契約を定義する。
+本書は、WinUI 3 GUI/CLIが使用するLocal API、Event streaming、Application-managed SQLite persistence、Hugging Face Model Catalog、VLM/Reasoning対応Local Runtime、Routing Policy、MCP、Tool、RAG、GitHub、Web、外部PostgreSQL Tool等との連携契約を定義する。
 
 ## 3. Integration principles
 
@@ -670,7 +670,8 @@ MCP Server自己申告のRiskをそのまま信用せず、Application/Project�
 
 ### 13.3 PostgreSQL tool
 
-- Application DBとは別Credential/Databaseを使用する。
+- これはユーザーが明示登録した外部Databaseを操作するToolであり、Application正本はSQLiteである。Application SQLite file/pathへ接続してはならない。
+- 外部PostgreSQL用の別Credential/Databaseを使用する。
 - Read-onlyを既定とする。
 - SQL dialect/parser validationを行う。
 - Statement timeout、Row limit、Transactionを設定する。
@@ -773,6 +774,9 @@ Circuit breakerはProvider/Endpoint/Toolごとに分離する。Open状態では
 - Key scopeはCurrent user + Endpoint + Project。
 - 同Key/同Request hashは既存Responseを返す。
 - 同Key/異なるRequest hashは409。
+- 初回RequestはSQLiteへ`in_progress`として永続Reservationし、完了時にStatus/Response/Correlation IDを保存する。
+- 同一Keyが`in_progress`の場合は409 `IDEMPOTENCY_IN_PROGRESS`（retryable）を返し、Process中断等で結果が不明なWriteを自動重複実行しない。
+- Validation、Not Found、Precondition、Concurrency、DB Transaction failureなどBusiness writeが未確定またはRollback済みと分類できる場合だけReservationを解放する。
 - Key retentionはOperation Riskに応じて24時間以上。
 - Tool AdapterはProvider idempotency keyへ伝播できる。
 

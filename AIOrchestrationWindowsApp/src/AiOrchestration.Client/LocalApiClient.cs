@@ -1,0 +1,381 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using AiOrchestration.Contracts.Api;
+using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Runs;
+
+namespace AiOrchestration.Client;
+
+public sealed record LocalApiResponse<T>(T Value, long? Version, string? CorrelationId);
+
+public sealed class LocalApiException(HttpStatusCode statusCode, ApiErrorV1 error) : Exception(error.Message)
+{
+    public HttpStatusCode StatusCode { get; } = statusCode;
+
+    public ApiErrorV1 Error { get; } = error;
+}
+
+public interface ILocalApiClient
+{
+    Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
+        CreateProjectRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatResponseV1>> CreateChatAsync(
+        string projectId,
+        CreateChatRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
+        string chatId,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<SystemPromptVersionResponseV1>> AddSystemPromptAsync(
+        string chatId,
+        long expectedVersion,
+        CreateSystemPromptVersionRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunAcceptedResponseV1>> AppendMessageAsync(
+        string chatId,
+        long expectedVersion,
+        AppendMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunAcceptedResponseV1>> EditMessageAsync(
+        string messageId,
+        long expectedVersion,
+        EditMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunAcceptedResponseV1>> RegenerateMessageAsync(
+        string messageId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunAcceptedResponseV1>> RegenerateMessageAsync(
+        string messageId,
+        long expectedVersion,
+        RegenerateMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunSnapshotResponseV1>> GetRunAsync(
+        string runId,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<RunSnapshotResponseV1>> CancelRunAsync(
+        string runId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
+        string runId,
+        long afterSequence = 0,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, string sessionToken) : ILocalApiClient
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly Uri _baseAddress = ValidateBaseAddress(baseAddress);
+    private readonly string _sessionToken = string.IsNullOrWhiteSpace(sessionToken)
+        ? throw new ArgumentException("A Local Host session token is required.", nameof(sessionToken))
+        : sessionToken;
+
+    public Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
+        CreateProjectRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ProjectResponseV1>(
+            HttpMethod.Post,
+            "projects",
+            request,
+            idempotencyKey,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatResponseV1>> CreateChatAsync(
+        string projectId,
+        CreateChatRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatResponseV1>(
+            HttpMethod.Post,
+            $"projects/{Escape(projectId)}/chats",
+            request,
+            idempotencyKey,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
+        string chatId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatResponseV1>(
+            HttpMethod.Get,
+            $"chats/{Escape(chatId)}",
+            null,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<SystemPromptVersionResponseV1>> AddSystemPromptAsync(
+        string chatId,
+        long expectedVersion,
+        CreateSystemPromptVersionRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<SystemPromptVersionResponseV1>(
+            HttpMethod.Post,
+            $"chats/{Escape(chatId)}/system-prompts",
+            request,
+            idempotencyKey,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunAcceptedResponseV1>> AppendMessageAsync(
+        string chatId,
+        long expectedVersion,
+        AppendMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunAcceptedResponseV1>(
+            HttpMethod.Post,
+            $"chats/{Escape(chatId)}/messages",
+            request,
+            idempotencyKey,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunAcceptedResponseV1>> EditMessageAsync(
+        string messageId,
+        long expectedVersion,
+        EditMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunAcceptedResponseV1>(
+            HttpMethod.Post,
+            $"messages/{Escape(messageId)}/edits",
+            request,
+            idempotencyKey,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunAcceptedResponseV1>> RegenerateMessageAsync(
+        string messageId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        RegenerateMessageAsync(
+            messageId,
+            expectedVersion,
+            new RegenerateMessageRequestV1(),
+            idempotencyKey,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunAcceptedResponseV1>> RegenerateMessageAsync(
+        string messageId,
+        long expectedVersion,
+        RegenerateMessageRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunAcceptedResponseV1>(
+            HttpMethod.Post,
+            $"messages/{Escape(messageId)}/regenerations",
+            request,
+            idempotencyKey,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunSnapshotResponseV1>> GetRunAsync(
+        string runId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunSnapshotResponseV1>(
+            HttpMethod.Get,
+            $"runs/{Escape(runId)}",
+            null,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunSnapshotResponseV1>> CancelRunAsync(
+        string runId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunSnapshotResponseV1>(
+            HttpMethod.Post,
+            $"runs/{Escape(runId)}/cancel",
+            null,
+            idempotencyKey,
+            null,
+            cancellationToken);
+
+    public async IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
+        string runId,
+        long afterSequence = 0,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (afterSequence < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(afterSequence));
+        }
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri(_baseAddress, $"runs/{Escape(runId)}/events?after_sequence={afterSequence}"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _sessionToken);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        request.Headers.TryAddWithoutValidation("X-Correlation-Id", $"cor_{Guid.CreateVersion7():N}");
+        using var response = await httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        await ThrowIfFailureAsync(response, cancellationToken);
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream);
+        long? sequence = null;
+        string? eventType = null;
+        var data = new StringBuilder();
+        var lastAppliedSequence = afterSequence;
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.Length == 0)
+            {
+                if (sequence is not null
+                    && sequence.Value > lastAppliedSequence
+                    && eventType is not null)
+                {
+                    lastAppliedSequence = sequence.Value;
+                    yield return new RunEventV1(sequence.Value, eventType, data.ToString());
+                }
+
+                sequence = null;
+                eventType = null;
+                data.Clear();
+                continue;
+            }
+
+            if (line[0] == ':')
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf(':');
+            var field = separator < 0 ? line : line[..separator];
+            var value = separator < 0 ? string.Empty : line[(separator + 1)..].TrimStart(' ');
+            switch (field)
+            {
+                case "id" when long.TryParse(value, out var parsed):
+                    sequence = parsed;
+                    break;
+                case "event":
+                    eventType = value;
+                    break;
+                case "data":
+                    if (data.Length > 0)
+                    {
+                        data.Append('\n');
+                    }
+
+                    data.Append(value);
+                    break;
+            }
+        }
+    }
+
+    private async Task<LocalApiResponse<T>> SendAsync<T>(
+        HttpMethod method,
+        string relativePath,
+        object? body,
+        string? idempotencyKey,
+        long? expectedVersion,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, new Uri(_baseAddress, relativePath));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _sessionToken);
+        request.Headers.TryAddWithoutValidation("X-Correlation-Id", $"cor_{Guid.CreateVersion7():N}");
+        if (idempotencyKey is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+        }
+
+        if (expectedVersion is not null)
+        {
+            request.Headers.TryAddWithoutValidation("If-Match", $"\"{expectedVersion.Value}\"");
+        }
+
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body, body.GetType(), options: JsonOptions);
+        }
+
+        using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        await ThrowIfFailureAsync(response, cancellationToken);
+
+        var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken)
+            ?? throw new InvalidOperationException("The Local Host returned an empty response.");
+        return new LocalApiResponse<T>(
+            value,
+            ReadVersion(response.Headers.ETag),
+            response.Headers.TryGetValues("X-Correlation-Id", out var correlations)
+                ? correlations.FirstOrDefault()
+                : null);
+    }
+
+    private static async Task ThrowIfFailureAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        var failure = await response.Content.ReadFromJsonAsync<ApiErrorResponseV1>(JsonOptions, cancellationToken);
+        throw new LocalApiException(
+            response.StatusCode,
+            failure?.Error ?? new ApiErrorV1(
+                "LOCAL_API_INVALID_ERROR",
+                "The Local Host returned an invalid error response.",
+                false,
+                response.Headers.TryGetValues("X-Correlation-Id", out var values)
+                    ? values.FirstOrDefault() ?? string.Empty
+                    : string.Empty,
+                new Dictionary<string, object?>()));
+    }
+
+    private static Uri ValidateBaseAddress(Uri value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (!value.IsAbsoluteUri
+            || !string.Equals(value.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            || !(string.Equals(value.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+                || (IPAddress.TryParse(value.Host, out var address) && IPAddress.IsLoopback(address))))
+        {
+            throw new ArgumentException("The Local API base address must be an absolute loopback HTTP URI.", nameof(value));
+        }
+
+        var text = value.AbsoluteUri.EndsWith("/", StringComparison.Ordinal) ? value.AbsoluteUri : $"{value.AbsoluteUri}/";
+        return new Uri(text, UriKind.Absolute);
+    }
+
+    private static long? ReadVersion(EntityTagHeaderValue? value) =>
+        value is not null && long.TryParse(value.Tag.Trim('"'), out var version) ? version : null;
+
+    private static string Escape(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+        return Uri.EscapeDataString(value);
+    }
+}

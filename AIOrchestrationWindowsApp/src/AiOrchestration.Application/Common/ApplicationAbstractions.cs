@@ -1,0 +1,34 @@
+using AiOrchestration.Domain.Common;
+
+namespace AiOrchestration.Application.Common;
+
+public interface IClock
+{
+    DateTimeOffset UtcNow { get; }
+}
+
+public interface IEntityIdGenerator
+{
+    string NewId(string prefix);
+}
+
+public sealed class SystemClock : IClock
+{
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+}
+
+public sealed class VersionSevenEntityIdGenerator : IEntityIdGenerator
+{
+    public string NewId(string prefix) => EntityIds.New(prefix);
+}
+
+public sealed class ResourceNotFoundException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
+public sealed class ConcurrencyConflictException(string message) : Exception(message);
+
+public sealed class PreconditionFailedException(string message) : Exception(message);
+
+public sealed class RunTerminalException(string message) : Exception(message);

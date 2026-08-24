@@ -24,7 +24,7 @@ When these documents disagree, follow the authority rules in the detailed design
   - Infrastructure projects implement Application ports and may reference Application, Domain, and Contracts.
   - Host and workers compose Application, Contracts, and selected Infrastructure adapters.
   - Desktop and CLI use Client and Contracts and do not directly reference Persistence or model runtime SDKs.
-- Keep boundary DTOs versioned and separate from Domain and EF Core entities.
+- Keep boundary DTOs versioned and separate from Domain and persistence entities.
 - Enable nullable reference types. Use Task or IAsyncEnumerable with CancellationToken for I/O boundaries.
 - Use DateTimeOffset in UTC and application-generated prefixed UUIDv7 identifiers where the product contract requires IDs.
 - Use typed arguments and parameters for commands, SQL, paths, and HTTP requests.
@@ -43,7 +43,7 @@ When these documents disagree, follow the authority rules in the detailed design
 
 ## Prohibited
 
-- Do not introduce WinUI, ASP.NET Core, EF Core, Npgsql, model-runtime SDK, MCP, or agent-framework dependencies into Domain.
+- Do not introduce WinUI, ASP.NET Core, Microsoft.Data.Sqlite or another persistence provider, model-runtime SDK, MCP, or agent-framework dependencies into Domain.
 - Do not duplicate Application behavior in Desktop or CLI.
 - Do not use async void outside UI event handlers.
 - Do not synchronously block the UI thread on I/O, model generation, tools, or database work.

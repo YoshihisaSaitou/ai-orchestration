@@ -5,9 +5,9 @@
 | Item | Value |
 |---|---|
 | Document | Database design specification |
-| Database | Local PostgreSQL + pgvector |
-| Access | Loopback only |
-| Application data access | C#/.NET, EF Core, Npgsql |
+| Database | Application-managed SQLite |
+| Access | Current-user local file only; no network listener |
+| Application data access | C#/.NET, Microsoft.Data.Sqlite through Persistence ports |
 | Status | MVP logical and physical baseline |
 
 ## 2. Purpose
@@ -16,39 +16,43 @@
 
 ## 3. Design principles
 
-1. PostgreSQLをDurable stateの正本とする。
+1. `%LOCALAPPDATA%\AiOrchestration\data\ai-orchestration.db`のSQLite fileをDurable stateの正本とする。
 2. Aggregate invariantはDomainとDB Constraintの両方で保護する。
 3. Run状態変更とEvent/Outbox追加を同一Transactionで行う。
 4. 外部Model/Tool Call中にDB Transactionを保持しない。
 5. Project Scopeを全データへ伝播し、Cross-project参照を防止する。
 6. 大容量ContentはArtifact Storeへ分離し、DBにはReferenceとHashを保存する。
 7. Model、Prompt、Workflow、Datasetは再現性のためVersion/Snapshotを保存する。
-8. CacheとQueueは消失可能とし、DBから再構築できるようにする。
+8. Wake-up CacheとVector Indexは消失可能とし、SQLite正本から再構築できるようにする。Queue/Outbox row自体は正本である。
 9. Archive、Retention、Physical deletionを区別する。
-10. UTCの`timestamp with time zone`を使用する。
+10. UTC ISO 8601 textを使用し、Applicationの`DateTimeOffset`で正規化する。
+11. Local Host内のPersistence serviceを唯一のWriterとし、Desktop、CLI、Worker、ToolはDB fileを直接開かない。
+12. `journal_mode=WAL`, `foreign_keys=ON`, `synchronous=FULL`, bounded `busy_timeout`を起動時に検証する。
+
+SQLiteは同時に保留できるWrite transactionが1つであるため、単一Writerと短いTransactionを製品Invariantとする。[Microsoft.Data.Sqlite transactions](https://learn.microsoft.com/dotnet/standard/data/sqlite/transactions) WAL/Foreign Key/一貫SnapshotはSQLite公式仕様に従う。[WAL](https://www.sqlite.org/wal.html) [Foreign keys](https://www.sqlite.org/foreignkeys.html) [Online Backup API](https://www.sqlite.org/backup.html)
 
 ## 4. Database topology
 
 ```mermaid
 flowchart LR
-    H["C# Local Host"] --> P["Local PostgreSQL"]
-    W["C# Orchestrator Worker"] --> P
-    T["C# Tool Worker"] -->|restricted result write via Host/queue| P
-    P --> V["pgvector"]
+    H["C# Local Host / single writer"] --> P["SQLite DB + WAL"]
+    W["C# Orchestrator Worker"] -->|authenticated Queue port| H
+    T["C# Tool Worker"] -->|restricted result port| H
+    P --> V["Rebuildable vector index"]
     P --> O["Outbox / Work Queue"]
     B["Backup job"] --> P
     P -. reference .-> A["Local Artifact Store"]
     P -. reference .-> M["Local Model Directory"]
 ```
 
-- Listen addressは`127.0.0.1`/`::1`に限定する。
-- Application用RoleとMigration用Roleを分離する。
-- Toolが任意SQLを実行する場合、Application DBのCredentialを再利用しない。
-- pgvector extensionをApplication Schema Migrationで検査する。
+- DB file、`-wal`、`-shm`、BackupはCurrent userだけが読書きできるDirectoryへ配置する。
+- Local Host以外のProcessはDB path/connectionを受け取らず、Application/Queue port経由で操作する。
+- Toolの任意SQL実行機能をApplication SQLite fileへ接続しない。
+- First runとUpdateでApplication自身がSchema Migrationを実行し、失敗時はSafe modeへ移行する。
 
-## 5. Schemas
+## 5. Logical namespaces and physical table names
 
-| Schema | Purpose |
+| Logical namespace | Purpose |
 |---|---|
 | `app` | Project、Chat、Run、Model、Tool、Evaluationの正本 |
 | `routing` | Routing Policy、Feature、Candidate、Decision、Outcome、Promotion |
@@ -56,7 +60,7 @@ flowchart LR
 | `ops` | Outbox、Queue、Lease、Migration metadata |
 | `audit` | Append-only audit event |
 
-Application codeはSchemaを省略しない。`public` SchemaへApplication tableを作成しない。
+SQLiteはSchema namespaceを持たないため、本書の論理名`app.projects`、`routing.decisions`、`rag.chunks`、`ops.work_items`、`audit.events`を、それぞれ物理Table `app_projects`、`routing_decisions`、`rag_chunks`、`ops_work_items`、`audit_events`へ一意にMappingする。Migration、Repository、Query plan evidenceでは物理名を使用する。
 
 ## 6. Naming and type conventions
 
@@ -65,14 +69,16 @@ Application codeはSchemaを省略しない。`public` SchemaへApplication tabl
 | Table/column/index | `snake_case` |
 | Primary key | `id varchar(40)`; application-generated prefixed UUIDv7 |
 | Foreign key | `<entity>_id` |
-| Timestamp | `timestamptz` |
+| Timestamp | UTC ISO 8601 `text` |
 | Optimistic version | `version bigint` |
-| Enum | `varchar` + CHECK constraint; PostgreSQL enumは使用しない |
-| JSON | `jsonb` with application schema validation |
-| Hash | algorithm-prefixed lowercase text or bytea |
+| Enum | `text` + CHECK constraint |
+| JSON | canonical UTF-8 JSON `text` with application schema validation and `json_valid` CHECK where applicable |
+| Hash | algorithm-prefixed lowercase text or `blob` |
 | Size/count | `bigint` for bytes/tokens/counters |
-| Soft archive | `archived_at timestamptz null` |
+| Soft archive | `archived_at text null` |
 | Physical deletion marker | `deletion_requested_at`, `deleted_at` where needed |
+
+Table catalog中の`varchar`/`bigint`/`boolean`はDomain上の論理型を表す。SQLite Migrationではそれぞれ`TEXT`/`INTEGER`/`INTEGER CHECK(value IN (0,1))`へMappingし、ID/Enum lengthはApplication validationと必要な`length(...)` CHECKで制約する。SQLiteの動的型付けへ暗黙依存しない。
 
 Prefix付きID例は`prj_`, `cfd_`, `cht_`, `cbr_`, `msg_`, `att_`, `run_`, `tsk_`, `atm_`, `tcl_`, `evd_`, `mdl_`, `ins_`, `evr_`, `rtp_`, `rtd_`とする。ID生成はApplicationで行い、DB sequenceへ依存しない。
 
@@ -121,10 +127,10 @@ erDiagram
 | `name` | varchar(200) | No | Display name |
 | `description` | text | Yes | Description |
 | `status` | varchar(20) | No | `active`, `archived` |
-| `pinned_at` | timestamptz | Yes | Pin timestamp |
-| `created_at` | timestamptz | No | Created |
-| `updated_at` | timestamptz | No | Updated |
-| `archived_at` | timestamptz | Yes | Archived |
+| `pinned_at` | text | Yes | UTC pin timestamp |
+| `created_at` | text | No | UTC created timestamp |
+| `updated_at` | text | No | UTC updated timestamp |
+| `archived_at` | text | Yes | UTC archived timestamp |
 | `version` | bigint | No | Optimistic concurrency |
 
 Constraints:
@@ -150,8 +156,8 @@ Indexes:
 | `kind` | varchar(30) | No | `repository`, `documentation`, etc. |
 | `is_primary` | boolean | No | Primary flag |
 | `is_active` | boolean | No | Registration active |
-| `created_at` | timestamptz | No | Created |
-| `deactivated_at` | timestamptz | Yes | Deactivated |
+| `created_at` | text | No | UTC created timestamp |
+| `deactivated_at` | text | Yes | UTC deactivated timestamp |
 | `version` | bigint | No | Concurrency |
 
 Indexes/constraints:
@@ -178,7 +184,7 @@ Raw pathをTelemetryへ出さない。Folder access時はDB値だけを信用せ
 | `source_path_ref` | text | Redacted/canonical reference |
 | `content_hash` | varchar(100) | File content hash |
 | `precedence` | integer | Resolution order |
-| `captured_at` | timestamptz | Capture time |
+| `captured_at` | text | UTC capture time |
 
 本文保存はProject policyに従い、保存しない場合はArtifact referenceまたはHashだけを保持する。
 
@@ -195,8 +201,8 @@ Raw pathをTelemetryへ出さない。Folder access時はDB値だけを信用せ
 | `forked_from_message_id` | varchar(40) null | Fork point |
 | `active_branch_id` | varchar(40) | 現在UIで表示するBranch |
 | `current_system_prompt_version_id` | varchar(40) null | 次回送信に使用するSystem Prompt |
-| `pinned_at` | timestamptz null | Pin timestamp |
-| `created_at`, `updated_at`, `archived_at` | timestamptz | Lifecycle |
+| `pinned_at` | text null | UTC pin timestamp |
+| `created_at`, `updated_at`, `archived_at` | text | UTC lifecycle timestamps |
 | `version` | bigint | Concurrency |
 
 Folder、Fork source、System Prompt Versionは同一Project/ChatであることをApplicationとdeferred validationで保証する。
@@ -214,8 +220,8 @@ Folder、Fork source、System Prompt Versionは同一Project/Chatであること
 | `public_content` | text | User-visible content |
 | `content_format` | varchar(20) | `markdown`, `plain`, `json` |
 | `classification` | varchar(20) | Data classification |
-| `source_message_ids` | jsonb | Summary source IDs |
-| `created_at` | timestamptz | Created |
+| `source_message_ids` | text | Versioned JSON summary source IDs |
+| `created_at` | text | UTC created timestamp |
 
 MessageはInsert-onlyとし、`public_content`、`branch_id`、親参照を更新しない。発言編集と途中再生成は新Branchと新Messageを追加する。Internal reasoningを`messages.public_content`へ保存せず、ProviderのReasoning/Thinking contentもArtifact化しない。
 
@@ -227,7 +233,7 @@ MessageはInsert-onlyとし、`public_content`、`branch_id`、親参照を更�
 | `project_id` | varchar(40) | Owner project |
 | `name` | varchar(200) | Project内表示名 |
 | `sort_order` | integer | UI表示順 |
-| `created_at`, `updated_at` | timestamptz | Lifecycle |
+| `created_at`, `updated_at` | text | UTC lifecycle timestamps |
 | `version` | bigint | Concurrency |
 
 Unique `(project_id, lower(name))`。Folder削除は空の場合だけ許可し、Chat削除へCascadeしない。
@@ -241,7 +247,7 @@ Unique `(project_id, lower(name))`。Folder削除は空の場合だけ許可し�
 | `parent_branch_id` | varchar(40) null | 派生元Branch |
 | `branch_point_message_id` | varchar(40) null | 派生地点 |
 | `reason` | varchar(30) | `initial`, `fork`, `edit`, `regenerate` |
-| `created_at` | timestamptz | Created |
+| `created_at` | text | UTC created timestamp |
 
 ### 8.8 `app.chat_system_prompt_versions`
 
@@ -252,7 +258,7 @@ Unique `(project_id, lower(name))`。Folder削除は空の場合だけ許可し�
 | `version_number` | integer | Chat内単調増加Version |
 | `content_artifact_id` | varchar(40) null | Policyが本文保存を許す場合のArtifact |
 | `content_hash` | varchar(100) | Prompt hash |
-| `created_at` | timestamptz | Created |
+| `created_at` | text | UTC created timestamp |
 
 Unique `(chat_id, version_number)`。既存Versionは更新せず、Runは使用Version IDをSnapshotする。
 
@@ -268,7 +274,7 @@ Unique `(chat_id, version_number)`。既存Versionは更新せず、Runは使用
 | `width`, `height`, `frame_count` | integer | Decode検証結果 |
 | `content_hash` | varchar(150) | Content hash |
 | `validation_status` | varchar(20) | `valid`, `rejected`, `quarantined` |
-| `created_at` | timestamptz | Created |
+| `created_at` | text | UTC created timestamp |
 
 `valid`だけをModel requestへ関連付ける。Animated WebP、上限超過、Magic/MIME不一致はRun開始前に拒否する。
 
@@ -292,9 +298,9 @@ Unique `(chat_id, version_number)`。既存Versionは更新せず、Runは使用
 | `routing_decision_id` | varchar(40) null | Active Routing Decision |
 | `revision_count` | integer | Run revision count |
 | `max_revisions` | integer | Limit snapshot |
-| `deadline_at` | timestamptz null | Overall deadline |
-| `started_at`, `completed_at` | timestamptz null | Lifecycle |
-| `created_at`, `updated_at` | timestamptz | Audit |
+| `deadline_at` | text null | UTC overall deadline |
+| `started_at`, `completed_at` | text null | UTC lifecycle timestamps |
+| `created_at`, `updated_at` | text | UTC audit timestamps |
 | `version` | bigint | Optimistic lock |
 
 Valid states:
@@ -317,9 +323,9 @@ Indexes:
 | `sequence` | bigint | Per-run sequence |
 | `event_type` | varchar(100) | Versioned event name |
 | `event_version` | integer | Payload schema version |
-| `payload` | jsonb | Public/operational event payload |
+| `payload` | text | Versioned canonical JSON event payload |
 | `classification` | varchar(20) | Data classification |
-| `created_at` | timestamptz | Created |
+| `created_at` | text | UTC created timestamp |
 
 `unique(run_id, sequence)`。Eventは更新せず追記する。SSE再接続は`sequence`をCursorとして使用する。
 
@@ -333,12 +339,12 @@ Indexes:
 | `type` | varchar(40) | research/code/review/etc. |
 | `title` | varchar(300) | Task title |
 | `objective` | text | Objective |
-| `acceptance_criteria` | jsonb | String list/schema |
-| `required_capabilities` | jsonb | Capability list |
+| `acceptance_criteria` | text | Versioned JSON string list/schema |
+| `required_capabilities` | text | Versioned JSON capability list |
 | `risk_level` | varchar(20) | low/medium/high/critical |
 | `state` | varchar(30) | pending/ready/running/etc. |
 | `attempt_count`, `max_attempts` | integer | Retry |
-| `created_at`, `updated_at` | timestamptz | Audit |
+| `created_at`, `updated_at` | text | UTC audit timestamps |
 | `version` | bigint | Lock |
 
 ### 9.4 `app.task_dependencies`
@@ -354,9 +360,9 @@ Composite primary key `(task_id, depends_on_task_id)`。自己依存をCHECKで�
 | `attempt_number` | integer | 1-based |
 | `state` | varchar(30) | queued/running/succeeded/failed/cancelled |
 | `lease_owner` | varchar(100) null | Worker instance |
-| `lease_expires_at` | timestamptz null | Recovery lease |
+| `lease_expires_at` | text null | UTC recovery lease |
 | `error_code` | varchar(100) null | Standard error |
-| `started_at`, `finished_at` | timestamptz null | Timing |
+| `started_at`, `finished_at` | text null | UTC timing |
 
 `unique(task_id, attempt_number)`。
 
@@ -368,8 +374,8 @@ Composite primary key `(task_id, depends_on_task_id)`。自己依存をCHECKで�
 | `run_id` | varchar(40) | Run |
 | `state_name` | varchar(50) | Workflow state |
 | `state_version` | integer | Serialization version |
-| `state_json` | jsonb | Minimal resumable state |
-| `created_at` | timestamptz | Created |
+| `state_json` | text | Versioned canonical JSON resumable state |
+| `created_at` | text | UTC created timestamp |
 
 CheckpointへSecret、生の巨大Output、非公開推論を保存しない。Artifact/Evidence IDを参照する。
 
@@ -386,8 +392,8 @@ CheckpointへSecret、生の巨大Output、非公開推論を保存しない。A
 | `prompt_hash`, `response_hash` | varchar(100) | Trace hashes |
 | `request_artifact_id`, `response_artifact_id` | varchar(40) null | Protected content |
 | `state` | varchar(30) | running/succeeded/failed/cancelled |
-| `usage` | jsonb | Tokens/context/throughput |
-| `started_at`, `finished_at` | timestamptz | Timing |
+| `usage` | text | Versioned JSON tokens/context/throughput |
+| `started_at`, `finished_at` | text | UTC timing |
 | `error_code` | varchar(100) null | Error |
 
 ## 10. Model management tables
@@ -399,10 +405,10 @@ CheckpointへSecret、生の巨大Output、非公開推論を保存しない。A
 | `id` | varchar(40) | Source ID |
 | `provider` | varchar(50) | Adapter type |
 | `display_name` | varchar(200) | Name |
-| `config` | jsonb | Non-secret config |
+| `config` | text | Versioned canonical JSON non-secret config |
 | `secret_ref` | varchar(300) null | Secret Store reference |
 | `is_active` | boolean | Enabled |
-| `last_synced_at` | timestamptz null | Sync time |
+| `last_synced_at` | text null | UTC sync time |
 
 MVPの標準Rowは`provider='huggingface'`とする。`config`にはBase URI、許可Redirect Host、Proxy/mirror等の非Secret値だけを置き、Tokenは`secret_ref`で参照する。
 
@@ -417,12 +423,12 @@ MVPの標準Rowは`provider='huggingface'`とする。`config`にはBase URI、�
 | `display_name`, `publisher`, `family` | text | Metadata |
 | `parameter_count` | bigint null | Declared count |
 | `architecture` | varchar(100) null | Architecture |
-| `declared_capabilities` | jsonb | Unverified capabilities |
-| `license_metadata` | jsonb | ID, URL, acceptance |
+| `declared_capabilities` | text | Versioned JSON unverified capabilities |
+| `license_metadata` | text | Versioned JSON ID, URL, acceptance |
 | `source_uri` | text | Provenance |
 | `gated_status` | varchar(20) | `public`, `gated`, `private`, `unknown` |
-| `metadata` | jsonb | Provider-specific metadata |
-| `fetched_at` | timestamptz | Freshness |
+| `metadata` | text | Versioned canonical JSON provider metadata |
+| `fetched_at` | text | UTC freshness timestamp |
 
 `unique(catalog_source_id, catalog_model_id)`。Hugging Face Sourceでは`catalog_model_id=repository_id`とし、URL入力からも同じCanonical IDへ収束させる。
 
@@ -438,7 +444,7 @@ MVPの標準Rowは`provider='huggingface'`とする。`config`にはBase URI、�
 | `quantization` | varchar(50) | Q4_K_M/etc. |
 | `size_bytes` | bigint | Download size |
 | `checksum` | varchar(150) null | Expected checksum |
-| `requirements` | jsonb | CPU/RAM/VRAM/Disk estimate |
+| `requirements` | text | Versioned JSON CPU/RAM/VRAM/Disk estimate |
 | `provider_variant_ref` | text | Download reference |
 | `etag` | text null | Source metadata |
 
@@ -455,8 +461,8 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 | `bytes_downloaded`, `total_bytes` | bigint | Progress |
 | `resume_ref` | text null | Protected resume token reference |
 | `license_acceptance_id` | varchar(40) null | Acceptance proof |
-| `error` | jsonb null | Standard error |
-| `created_at`, `updated_at`, `completed_at` | timestamptz | Lifecycle |
+| `error` | text null | Versioned canonical JSON standard error |
+| `created_at`, `updated_at`, `completed_at` | text | UTC lifecycle timestamps |
 | `version` | bigint | Concurrency |
 
 ### 10.5 `app.model_license_acceptances`
@@ -468,7 +474,7 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 | `license_id`, `license_url` | text | License identity |
 | `license_content_hash` | varchar(100) null | Presented content hash |
 | `accepted_by` | varchar(100) | Local user identity reference |
-| `accepted_at` | timestamptz | Timestamp |
+| `accepted_at` | text | UTC timestamp |
 
 ### 10.6 `app.model_installations`
 
@@ -482,8 +488,8 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 | `state` | varchar(30) | ready/ready_with_warnings/removing/removed/failed |
 | `content_hash` | varchar(150) | Verified content hash |
 | `installed_size_bytes` | bigint | Disk usage |
-| `installed_at`, `last_used_at`, `removed_at` | timestamptz null | Lifecycle |
-| `runtime_binding` | jsonb | Runtime-specific non-secret config |
+| `installed_at`, `last_used_at`, `removed_at` | text null | UTC lifecycle timestamps |
+| `runtime_binding` | text | Versioned canonical JSON runtime-specific non-secret config |
 | `version` | bigint | Concurrency |
 
 ### 10.7 `app.model_capability_results`
@@ -495,8 +501,8 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 | `probe_version` | varchar(100) | Probe suite |
 | `capability` | varchar(100) | `structured_output`, `tool_calling`, `image_input`, `reasoning_control`, etc. |
 | `status` | varchar(20) | verified/failed/unknown/not_run |
-| `observed` | jsonb | Context、Latency、画像上限/形式、Reasoning mode、Error |
-| `tested_at` | timestamptz | Timestamp |
+| `observed` | text | Versioned JSON Context、Latency、画像上限/形式、Reasoning mode、Error |
+| `tested_at` | text | UTC timestamp |
 
 ### 10.8 `app.model_role_assignments`
 
@@ -508,8 +514,8 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 | `role` | varchar(30) | planner/worker/critic/judge |
 | `mode` | varchar(20) | fixed/auto/disabled |
 | `model_installation_id` | varchar(40) null | Fixed model |
-| `selection_policy` | jsonb | Auto capability/weights |
-| `created_at`, `updated_at` | timestamptz | Audit |
+| `selection_policy` | text | Versioned JSON auto capability/weights |
+| `created_at`, `updated_at` | text | UTC audit timestamps |
 | `version` | bigint | Concurrency |
 
 `fixed`ではInstallation ID必須、`auto/disabled`ではnullをCHECKで保証する。
@@ -546,7 +552,7 @@ Grantは許可の上限であり、User/Project/Approval Policyを上書きし�
 | `input_hash`, `output_hash` | varchar(100) null | Trace |
 | `input_artifact_id`, `output_artifact_id` | varchar(40) null | Protected payload |
 | `attempt_count`, `max_attempts` | integer | Retry |
-| `started_at`, `finished_at` | timestamptz null | Timing |
+| `started_at`, `finished_at` | text null | UTC timing |
 | `error_code` | varchar(100) null | Error |
 
 ### 11.4 `app.approvals`
@@ -603,21 +609,13 @@ Unique `(document_id, chunk_index)`。Search結果をProject Filterなしで返�
 | `chunk_id`, `project_id` | varchar(40) | Scope |
 | `embedding_profile_id` | varchar(40) | Model/dimension/normalization |
 | `dimension` | integer | Dimension |
-| `embedding` | vector | pgvector value |
-| `created_at` | timestamptz | Created |
+| `embedding` | blob | Little-endian float vector encoded by the versioned Embedding codec |
+| `embedding_hash` | text | Codec/dimension/value integrity hash |
+| `created_at` | text | UTC created time |
 
-複数Dimensionを許容するためColumnはtypmodなし`vector`とし、採用Embedding profileごとにcastを使用するPartial expression indexをMigrationで作成する。
+SQLiteはVector型を正本Contractに含めない。MVPはProject、分類、Active document、Embedding profileでSQL事前Filterした候補に対し、RAG Adapterが上限付き完全Cosine検索を行う。Dimension/Profile混在Queryを禁止し、候補上限超過は黙って切り捨てず`rag_index_required`として明示する。
 
-例（1536 dimension profileの場合）:
-
-```sql
-create index ix_rag_embeddings_profile_1536_hnsw
-on rag.embeddings
-using hnsw ((embedding::vector(1536)) vector_cosine_ops)
-where embedding_profile_id = 'emb_profile_1536';
-```
-
-Dimension追加時はProfileと対応IndexをMigrationで追加する。Profile混在Queryを禁止する。
+大規模Corpus向けVector Indexは交換可能な派生Adapterとし、`rag_embeddings`のID、Profile、Dimension、Hashから再構築する。同梱Native extensionを採用する場合はVersion/Hash/SBOMをRelease manifestへ固定し、Extension loadingをApplication同梱Pathだけへ制限する。Index欠損/不整合時はRAGをDegradedにし、SQLite正本を変更せず再構築する。
 
 ### 12.5 `rag.embedding_profiles`
 
@@ -627,7 +625,7 @@ Embedding Model変更時は既存値を上書きせず、新Profileで再Index�
 
 ### 12.6 Hybrid search
 
-- `rag.chunks.content`へ言語設定を含むGIN full-text indexを用意する。
+- `rag_chunks.content`へSQLite FTS5 virtual tableを用意し、Source rowとの同期をMigration/transactionで検証する。
 - Vector Top-KとKeyword Top-Kを取得し、ApplicationでReciprocal Rank Fusionまたは設定済み方式で統合する。
 - `project_id`, `classification`, `access_scope`, `is_active`を検索前Filterに含める。
 
@@ -668,11 +666,11 @@ Metric名、Version、Value、Unit、Numerator、Denominatorを保持する。�
 | `version` | varchar(100) | Immutable version |
 | `policy_type` | varchar(30) | `deterministic`, `learned` |
 | `feature_schema_id` | varchar(40) | Input schema |
-| `config` | jsonb | Weights/rules等の非Secret設定 |
+| `config` | text | Versioned canonical JSON weights/rules等の非Secret設定 |
 | `artifact_id` | varchar(40) null | Learned artifact。MVP deterministicではnull可 |
 | `content_hash` | varchar(150) | Config/artifact hash |
 | `status` | varchar(20) | `draft`, `approved`, `active`, `shadow`, `retired` |
-| `created_at`, `approved_at`, `retired_at` | timestamptz null | Lifecycle |
+| `created_at`, `approved_at`, `retired_at` | text null | UTC lifecycle timestamps |
 
 Unique `(policy_key, version)`。`active`/`shadow`切替はVersion Rowを変更せず、後述のDeployment recordで管理する。
 
@@ -688,11 +686,11 @@ Unique `(policy_key, version)`。`active`/`shadow`切替はVersion Rowを変更�
 | `run_id` | varchar(40) | Target Run |
 | `policy_version_id` | varchar(40) | Actual Policy Version |
 | `feature_schema_id` | varchar(40) | Feature Schema Version |
-| `feature_snapshot` | jsonb | Redacted/versioned feature values |
+| `feature_snapshot` | text | Redacted/versioned canonical JSON feature values |
 | `selected_candidate_id` | varchar(40) null | 選択Candidate。全除外時null |
-| `decision_reasons` | jsonb | Reason code/list |
+| `decision_reasons` | text | Versioned canonical JSON reason code/list |
 | `decision_kind` | varchar(20) | `active`, `shadow`, `replay` |
-| `created_at` | timestamptz | Decision time |
+| `created_at` | text | UTC decision time |
 
 Active DecisionはRun/Decision stageごとに1つとする。Feature SnapshotにPrompt/画像本文、Secret、内部Reasoningを保存しない。
 
@@ -738,25 +736,33 @@ Post-MVP用。`id`, `name`, `version`, `selection_query_hash`, `source_window`, 
 
 `id`, `aggregate_type`, `aggregate_id`, `event_type`, `event_version`, `payload`, `created_at`, `available_at`, `processed_at`, `attempt_count`, `last_error`。
 
-`processed_at is null`のPartial indexを作成する。Consumerは冪等に処理する。
+`processed_at is null`のPartial indexを作成する。Consumerは冪等に処理する。Outbox追加とAggregate更新はLocal Hostの同一Write transactionで確定する。
 
 ### 16.2 `ops.work_items`
 
 `id`, `work_type`, `run_id`, `task_id`, `priority`, `state`, `payload`, `available_at`, `lease_owner`, `lease_expires_at`, `attempt_count`, `max_attempts`, timestamps。
 
-Worker取得例:
+Local Host single writerによる取得例:
 
 ```sql
-select id
-from ops.work_items
-where state = 'queued'
-  and available_at <= now()
-order by priority desc, available_at
-for update skip locked
-limit 1;
+update ops_work_items
+set state = 'running',
+    lease_owner = @lease_owner,
+    lease_expires_at = @lease_expires_at,
+    updated_at = @now
+where id = (
+    select id
+    from ops_work_items
+    where state = 'queued'
+      and available_at <= @now
+    order by priority desc, available_at, id
+    limit 1
+)
+and state = 'queued'
+returning id;
 ```
 
-取得Transaction内で`running`とLeaseを設定してCommitする。長時間処理中にTransactionを保持しない。
+`BEGIN IMMEDIATE`の短い取得Transaction内で`running`とLeaseを設定してCommitする。Local Host以外はこのQueryを実行せず、長時間処理中にTransactionを保持しない。Busy timeout超過は競合として記録し、無制限Retryしない。
 
 ### 16.3 `ops.instance_heartbeats`
 
@@ -773,10 +779,27 @@ limit 1;
 | `resource_type`, `resource_id` | varchar | Target |
 | `result` | varchar(30) | allowed/denied/succeeded/failed |
 | `correlation_id`, `run_id`, `tool_call_id` | varchar null | Trace |
-| `details` | jsonb | Redacted details |
-| `created_at` | timestamptz | Timestamp |
+| `details` | text | Redacted/versioned canonical JSON details |
+| `created_at` | text | UTC timestamp |
 
-Update/Delete権限をApplication Roleに与えない。月単位Partitionを採用できる。
+通常Application portにUpdate/Delete操作を公開しない。SQLite fileへの直接AccessはCurrent-user ACLで制限し、Audit改変検出用のSequence/Hash chainを保存する。Retentionによる削除はMaintenance modeの専用処理でBackup/対象範囲/結果を記録して行う。
+
+### 16.5 `ops.idempotency_records`
+
+| Column | Type | Description |
+|---|---|---|
+| `endpoint`, `project_scope`, `idempotency_key` | text | Current-user DB内の一意Request scope。Composite primary key |
+| `request_hash` | text | Body、Path scope、Concurrency headerを含むCanonical request hash |
+| `state` | text | `in_progress`, `completed` |
+| `response_status_code`, `response_json` | integer/text null | Completed時に再生するVersion付きResponse |
+| `correlation_id` | text | 初回Requestから再生まで保持する相関ID |
+| `created_at`, `updated_at`, `expires_at` | text | UTC lifecycle/Retention |
+
+- Local Hostの同一SQLite Writer instanceだけがReservation、Business write、Completionを順序付ける。
+- 同一Key/同一Hashの`completed`は保存済みResponseを返し、異なるHashはConflictとする。
+- Process中断等で`in_progress`が残った場合は自動再実行せず、`IDEMPOTENCY_IN_PROGRESS`としてReconciliationを要求する。これにより確定状態不明のWriteを重複させない。
+- Domain/Validation/Precondition failureでBusiness writeがRollback済みと確認できる場合だけReservationを解放する。
+- 期限切れRowの削除はMaintenance処理で行い、実行中またはReconciliation対象を削除しない。
 
 ## 17. Transaction design
 
@@ -808,6 +831,15 @@ Approvalの`pending -> approved/rejected/expired`はOptimistic lockで一度だ�
 - Model/Tool実行後のOutcomeは別Transactionで冪等Upsertし、DecisionがないOutcomeを作らない。
 - Policy Promotion/Rollbackは新Deployment Rowの追加と旧Deploymentの終了を1 Transactionで行い、同一ScopeのActive slotを二重化しない。
 
+### 17.5 Local API idempotency
+
+1. Hostは認証、Host/Origin、Schema、`Idempotency-Key`、`If-Match`を検査する。
+2. Key ScopeとRequest hashを`ops_idempotency_records`へ`in_progress`として短いWrite transactionでReservationする。
+3. Existing `completed`/same hashは保存済みResponseを再生し、different hashは409、`in_progress`はretryable 409としてBusiness writeを開始しない。
+4. New ReservationだけがApplication Use Caseを実行し、AggregateのVersion検査とWrite transactionを完了する。
+5. Success Responseを`completed`として保存する。Completion前にProcessが失われた場合は`in_progress`を保持し、自動重複実行せずRecovery/Reconciliationへ送る。
+6. Side effect前またはTransaction rollback済みと分類できるValidation/Not Found/Precondition/Concurrency/DB failureだけはReservationを解放して修正済みRequestの再試行を許可する。
+
 ## 18. Referential actions
 
 | Relationship | Delete behavior |
@@ -828,20 +860,20 @@ Cascade deleteをRun/Projectの大量データへ使用しない。削除JobをC
 
 ## 19. Security
 
-### 19.1 Database roles
+### 19.1 File and writer boundary
 
-| Role | Permission |
+| Boundary | Permission |
 |---|---|
-| `aiorch_migrator` | Schema DDL、Migrationのみ |
-| `aiorch_app` | Application CRUD、Audit append |
-| `aiorch_readonly` | Diagnostics/report read |
-| `aiorch_backup` | Backupに必要な最小権限 |
+| Local Host persistence service | Application CRUD、Queue lease、Audit append |
+| Migration service | Startup/Maintenance mode中のSchema Migrationのみ |
+| Diagnostics service | AllowlistされたRead modelと`quick_check`のみ |
+| Backup service | SQLite Online Backup APIによるSnapshot作成のみ |
 
-- `trust`認証を使用しない。
-- CredentialはSecret Storeで管理する。
-- Network interfaceはLoopbackだけにBindする。
-- Tool SQL用CredentialをApplication DBへ接続させない。
-- Project scope漏れをIntegration Testで検査し、必要に応じてRLSをDefense in depthとして有効化する。
+- DB/WAL/SHM/Backup fileはCurrent-user ACLで保護し、Package install directoryや同期Folderへ置かない。
+- DB connection string/pathをDesktop、CLI、Worker、Tool、Log、public errorへ渡さない。
+- 任意Extension loadingを無効にし、採用時も署名/Hash検証済みApplication同梱Pathだけを明示的にLoadする。
+- Tool SQLをApplication SQLite fileへ接続させない。
+- SQLiteにRLSはないため、全RepositoryでProject scopeを必須Parameterとし、Cross-project IDをIntegration Testで拒否する。
 
 ### 19.2 Sensitive data
 
@@ -877,7 +909,7 @@ Retention jobはReference、Legal hold、Evaluation dependencyを検査してか
 
 ### 21.1 Backup set
 
-- PostgreSQL logical or physical backup
+- SQLite Online Backup APIで作成した一貫Snapshot file
 - Artifact manifestと対象Artifact
 - Application/Schema version manifest
 - Config（Secret本体を除く）
@@ -891,7 +923,7 @@ DB backup開始時点のArtifact manifestを作成し、manifest参照Artifact�
 
 ### 21.3 Restore validation
 
-- PostgreSQL major/extension互換性
+- SQLite library/Data Provider/Schema/Vector Adapter互換性
 - Schema version
 - Artifact hash
 - Project Folder存在/権限
@@ -909,7 +941,7 @@ DB backup開始時点のArtifact manifestを作成し、manifest参照Artifact�
 - Schema changeはExpand -> Application switch -> Contractを原則とする。
 - Destructive Migration前に自動Backupと空き容量検査を要求する。
 - 長時間Index作成は進捗とCancel/Retry手順を持つ。
-- pgvector profile追加はIndex作成完了まで検索対象にしない。
+- Embedding profile追加は正本Backfillと派生Index作成/検証完了まで検索対象にしない。
 - Migration失敗時はApplicationをSafe modeで起動し、書き込みを禁止する。
 - Down migrationだけに依存せず、Backup restoreを正式Rollback手段とする。
 
@@ -919,24 +951,24 @@ DB backup開始時点のArtifact manifestを作成し、manifest参照Artifact�
 
 - Nonterminal run/task/work itemのQuery plan
 - `run_events`と`audit.events`の増加量
-- HNSW index size、検索Latency、Recall evaluation
-- Dead tuples、Autovacuum、Table/Index bloat
+- SQLite DB/WAL size、page count、freelist、lock/busy発生、checkpoint時間
+- Vector Index size、検索Latency、Recall evaluation、SQLite正本とのHash不整合
 - DB/Artifact/Model DirectoryのDisk使用量
 - Outbox backlog、Lease expiration数
 - Routing Decision/Outcome未結合数、Policy別件数、Training Event増加量
 - Image Artifact容量とValidation failure率
 
-Indexは実Queryと`EXPLAIN (ANALYZE, BUFFERS)`結果に基づいて変更する。全JSONB columnへ無差別GIN indexを作成しない。
+Indexは実Queryと`EXPLAIN QUERY PLAN`結果に基づいて変更する。全JSON text columnへ無差別Indexを作成せず、頻出Fieldは正規化Columnまたは生成Columnとして定義する。
 
 ## 24. Data access implementation rules
 
-- EF Core DbContextはUnit of Work単位で短命にする。
-- UI threadからDbContextを使用しない。
+- SQLite connection/transactionはUnit of Work単位で短命にし、WriteはLocal Host single-writer queueで直列化する。
+- UI/Worker/Tool processからSQLite connectionを使用しない。
 - CancellationTokenをDB操作へ伝播する。
 - N+1 Queryを避け、Run detailはRead model/projectionを使用する。
 - Raw SQLはRepository内に閉じ、Parameter bindingを必須とする。
-- JSONB payloadはC# typeとSchema versionを持つ。
-- Routing JSONBはFeature/Metric Schema VersionとC# typeを必須とし、任意Keyを学習入力へ直接流さない。
+- JSON payloadはC# type、Schema version、canonical serializationを持ち、`json_valid`を検査する。
+- Routing JSONはFeature/Metric Schema VersionとC# typeを必須とし、任意Keyを学習入力へ直接流さない。
 - DateTimeはUTC `DateTimeOffset`を基本とする。
 - DB EntityをそのままAPI DTOとして返さない。
 
@@ -945,7 +977,7 @@ Indexは実Queryと`EXPLAIN (ANALYZE, BUFFERS)`結果に基づいて変更する
 - Primary/Foreign/Unique/Check constraintsがMigrationに存在する
 - Project Scopeを外したRepository methodがない
 - Nonterminal Run recovery queryにIndexが使用される
-- Audit update/delete権限がApplication Roleにない
+- 通常Application portからAudit update/deleteを実行できず、Hash chain改変が検出される
 - Backup/RestoreでArtifact hashが一致する
 - Embedding dimension/profileが一致する
 - Expired ApprovalでToolが開始されない
@@ -958,6 +990,9 @@ Indexは実Queryと`EXPLAIN (ANALYZE, BUFFERS)`結果に基づいて変更する
 - Active Routing DecisionがPolicy/Feature Version、全Candidate、Outcomeへ追跡できる
 - Routing Feature/Log/DBにSecret、画像本文、内部Reasoningが含まれない
 - Policy Promotion/RollbackでActive slotが一意であり、参照済みVersionを変更しない
+- SQLiteを別途InstallせずFirst runでDB/Schemaを作成できる
+- Write競合、Busy timeout、Disk full、Migration失敗、Process中断で部分Commitや偽成功がない
+- Online Backup SnapshotとArtifact manifestをRestoreし、`integrity_check`、Schema、Queue、Event sequenceが一致する
 
 ## 26. Related documents
 

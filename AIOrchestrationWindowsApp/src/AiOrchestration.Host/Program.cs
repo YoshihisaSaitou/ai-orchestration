@@ -1,8 +1,9 @@
-var builder = WebApplication.CreateBuilder(args);
-var app = builder.Build();
+using AiOrchestration.Host;
 
-app.MapGet("/health/live", () => Results.Ok(new { status = "healthy" }));
-
-app.Run();
+var options = LocalHostOptions.CreateProduction();
+await using var app = await LocalHostApplication.BuildAsync(options, args);
+await app.StartAsync();
+await using var endpointRegistration = await LocalHostEndpointPublisher.PublishAsync(app, options);
+await app.WaitForShutdownAsync();
 
 public partial class Program;

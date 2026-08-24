@@ -1,14 +1,32 @@
 <Solution>
   <Configurations>
-    <Platform Name="ARM64" />
     <Platform Name="x64" />
-    <Platform Name="x86" />
   </Configurations>
-  <Project Path="Cli/Cli.csproj" />
-  <Project Path="Desktop/Desktop.csproj">
-    <Platform Solution="*|ARM64" Project="ARM64" />
-    <Platform Solution="*|x64" Project="x64" />
-    <Platform Solution="*|x86" Project="x86" />
-    <Deploy />
-  </Project>
+  <Folder Name="/src/">
+    <Project Path="src/AiOrchestration.Application/AiOrchestration.Application.csproj" />
+    <Project Path="src/AiOrchestration.Cli/AiOrchestration.Cli.csproj" />
+    <Project Path="src/AiOrchestration.Client/AiOrchestration.Client.csproj" />
+    <Project Path="src/AiOrchestration.Contracts/AiOrchestration.Contracts.csproj" />
+    <Project Path="src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj">
+      <Platform Solution="*|x64" Project="x64" />
+      <Deploy />
+    </Project>
+    <Project Path="src/AiOrchestration.Domain/AiOrchestration.Domain.csproj" />
+    <Project Path="src/AiOrchestration.Host/AiOrchestration.Host.csproj" />
+    <Project Path="src/AiOrchestration.Infrastructure.Models/AiOrchestration.Infrastructure.Models.csproj" />
+    <Project Path="src/AiOrchestration.Infrastructure.Persistence/AiOrchestration.Infrastructure.Persistence.csproj" />
+    <Project Path="src/AiOrchestration.Infrastructure.Rag/AiOrchestration.Infrastructure.Rag.csproj" />
+    <Project Path="src/AiOrchestration.Infrastructure.Telemetry/AiOrchestration.Infrastructure.Telemetry.csproj" />
+    <Project Path="src/AiOrchestration.Infrastructure.Tools/AiOrchestration.Infrastructure.Tools.csproj" />
+    <Project Path="src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj" />
+    <Project Path="src/AiOrchestration.Tool.Worker/AiOrchestration.Tool.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AiOrchestration.Application.Tests/AiOrchestration.Application.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Contract.Tests/AiOrchestration.Contract.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Domain.Tests/AiOrchestration.Domain.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Security.Tests/AiOrchestration.Security.Tests.csproj" />
+  </Folder>
 </Solution>

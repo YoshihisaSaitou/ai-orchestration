@@ -4,6 +4,12 @@ status: in_specification
 current_phase: specification
 current_role: specification
 
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
 # Profiles are loaded after the active role, in listed order.
 profiles:
   - .agents/profiles/web-api-laravel.md
@@ -25,6 +31,7 @@ test_ids:
 
 # Documentation impact must be explicit for every work item.
 documentation:
+  action: update
   update_required: true
   affected_docs:
     - docs/product-requirements.md

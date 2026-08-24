@@ -16,12 +16,12 @@ The operations guide is authoritative for installation, monitoring, backup, reco
 
 ## Mandatory rules
 
-- Support Windows 11 x64 as the MVP guarantee and build with the repository-pinned .NET, Windows App SDK, Windows SDK, NuGet, PostgreSQL, and pgvector versions.
+- Support Windows 11 x64 as the MVP guarantee and build with the repository-pinned .NET, Windows App SDK, Windows SDK, NuGet, SQLite, Microsoft.Data.Sqlite, and vector-adapter versions.
 - Distribute the application as a signed self-contained x64 MSIX unless a later approved decision changes it.
 - Keep model files, database data, artifacts, logs, downloads, diagnostics, and backups outside the MSIX install directory.
 - Use current-user protected directories under LOCALAPPDATA for application state and allow a separate user-selected Model Directory.
 - Do not default model storage to a Project repository or unintended synchronized directory.
-- Verify OS, architecture, signature chain, package hash, disk, schema, PostgreSQL, pgvector, runtime, driver, backup destination, and compatibility before install or update.
+- Verify OS, architecture, signature chain, package hash, disk, SQLite/Data Provider, schema, vector adapter, runtime, driver, backup destination, and compatibility before install or update.
 - Keep Desktop single-instance behavior and start or discover Host, workers, database, and runtime in the documented order.
 - Declare a current-user MSIX Startup Task but keep it disabled by default. Enable or disable it only from an explicit user action and reflect Windows states such as disabled by user, policy, or unavailable.
 - Auto-start performs only single-instance, lightweight Desktop/Host, DB/schema health, and background/tray initialization. It must not load a model, contact Hugging Face, download, start/resume a Run, or execute a Tool.
@@ -36,7 +36,7 @@ The operations guide is authoritative for installation, monitoring, backup, reco
 - Build diagnostics bundles locally, show the contents before creation or export, permit exclusions, and never send them automatically.
 - Record daily, weekly, and monthly operational checks with Pass, Fail, Warning, Blocked, or Not Run rather than assuming health.
 - Monitor Run, queue, model, hardware, Tool, DB, RAG, evaluation, disk, backup, and security-denial indicators.
-- Before migration or update, pause or checkpoint nonterminal Runs, verify a backup, check free space and compatibility, apply with the migration role, validate schema and smoke tests, then reconcile queue and leases.
+- Before migration or update, pause or checkpoint nonterminal Runs, verify an Online Backup snapshot, check free space and compatibility, stop normal writes, apply with the Migration service, validate schema/integrity and smoke tests, then reconcile queue and leases.
 - Backup DB, artifact manifest and referenced artifacts, non-secret config, schema and application versions, model installation manifest, and RAG source manifest as one verifiable set.
 - Exclude temporary downloads and plaintext secret material from backup.
 - Restore into an empty or safely isolated target, validate checksum and versions, restore artifacts through a temporary location, reconcile models and Project folders, start Safe mode, then run smoke checks before normal mode.
@@ -54,7 +54,7 @@ The operations guide is authoritative for installation, monitoring, backup, reco
 - Do not mark a partial backup valid or destroy the source after backup failure.
 - Do not retry a failing migration, model force-load, or runtime restart without bounded root-cause classification.
 - Do not delete database files, model files, broad roots, unresolved paths, or retention candidates directly to recover disk space.
-- Do not remove PostgreSQL without proving that no other application uses it.
+- Do not remove SQLite DB/WAL/SHM or derived-index files through MSIX uninstall or automatic cleanup.
 - Do not infer device, packaging, signature, restore, or Human checks from build or unit-test success.
 
 ## Required checks
@@ -74,7 +74,7 @@ The operations guide is authoritative for installation, monitoring, backup, reco
 
 ## Evidence to record
 
-- OS, architecture, package, SDK, runtime, DB, schema, pgvector, adapter, and driver versions.
+- OS, architecture, package, SDK, runtime, SQLite/Data Provider, schema, vector adapter, and driver versions.
 - Package signature, hash, channel, install or update source, and build identity.
 - Health, Safe mode, process lifecycle, queue or lease reconciliation, and incident classification.
 - Backup set ID, destination class, checksum verification, restore environment, counts, hashes, and smoke-test results.
@@ -85,4 +85,4 @@ The operations guide is authoritative for installation, monitoring, backup, reco
 ## Return to Specification when
 
 - Supported platform, packaging, storage layout, operational state meaning, backup set, retention, update channel, rollback guarantee, or uninstall behavior changes.
-- PostgreSQL distribution, code-signing operations, update source, sandbox isolation, built-in runtime, or release-channel policy remains unresolved.
+- SQLite vector adapter/corpus limit, code-signing operations, update source, sandbox isolation, built-in runtime, or release-channel policy remains unresolved.

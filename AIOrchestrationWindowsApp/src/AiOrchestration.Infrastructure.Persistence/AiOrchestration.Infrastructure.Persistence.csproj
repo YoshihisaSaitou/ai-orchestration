@@ -5,9 +5,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
     <ProjectReference Include="..\AiOrchestration.Domain\AiOrchestration.Domain.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Migrations\*.sql" />
   </ItemGroup>
 
 </Project>

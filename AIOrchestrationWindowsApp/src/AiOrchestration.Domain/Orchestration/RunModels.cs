@@ -1,0 +1,254 @@
+using AiOrchestration.Domain.Common;
+
+namespace AiOrchestration.Domain.Orchestration;
+
+public enum RunState
+{
+    Accepted,
+    Routing,
+    SimpleExecution,
+    Planning,
+    Executing,
+    Criticizing,
+    Revising,
+    Verifying,
+    Judging,
+    AwaitingApproval,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+public sealed class RunExecution
+{
+    private RunExecution(
+        string id,
+        string projectId,
+        string chatId,
+        string chatBranchId,
+        string requestMessageId,
+        string? systemPromptVersionId,
+        string reasoningMode,
+        string configSnapshotId,
+        string executionProfile,
+        RunState state,
+        string? completionReason,
+        int revisionCount,
+        int maxRevisions,
+        DateTimeOffset? deadlineAt,
+        DateTimeOffset? startedAt,
+        DateTimeOffset? completedAt,
+        DateTimeOffset createdAt,
+        DateTimeOffset updatedAt,
+        long version)
+    {
+        Id = EntityIds.Require(id, "run", nameof(id));
+        ProjectId = EntityIds.Require(projectId, "prj", nameof(projectId));
+        ChatId = EntityIds.Require(chatId, "cht", nameof(chatId));
+        ChatBranchId = EntityIds.Require(chatBranchId, "cbr", nameof(chatBranchId));
+        RequestMessageId = EntityIds.Require(requestMessageId, "msg", nameof(requestMessageId));
+        SystemPromptVersionId = systemPromptVersionId is null
+            ? null
+            : EntityIds.Require(systemPromptVersionId, "spv", nameof(systemPromptVersionId));
+        ReasoningMode = ValidateReasoningMode(reasoningMode);
+        ConfigSnapshotId = EntityIds.Require(configSnapshotId, "cfg", nameof(configSnapshotId));
+        ExecutionProfile = ValidateExecutionProfile(executionProfile);
+        State = state;
+        CompletionReason = completionReason;
+        RevisionCount = revisionCount >= 0 ? revisionCount : throw new ArgumentOutOfRangeException(nameof(revisionCount));
+        MaxRevisions = maxRevisions >= 0 ? maxRevisions : throw new ArgumentOutOfRangeException(nameof(maxRevisions));
+        DeadlineAt = deadlineAt;
+        StartedAt = startedAt;
+        CompletedAt = completedAt;
+        CreatedAt = createdAt.ToUniversalTime();
+        UpdatedAt = updatedAt.ToUniversalTime();
+        Version = version >= 0 ? version : throw new ArgumentOutOfRangeException(nameof(version));
+    }
+
+    public string Id { get; }
+
+    public string ProjectId { get; }
+
+    public string ChatId { get; }
+
+    public string ChatBranchId { get; }
+
+    public string RequestMessageId { get; }
+
+    public string? SystemPromptVersionId { get; }
+
+    public string ReasoningMode { get; }
+
+    public string ConfigSnapshotId { get; }
+
+    public string ExecutionProfile { get; }
+
+    public RunState State { get; private set; }
+
+    public string? CompletionReason { get; private set; }
+
+    public int RevisionCount { get; }
+
+    public int MaxRevisions { get; }
+
+    public DateTimeOffset? DeadlineAt { get; }
+
+    public DateTimeOffset? StartedAt { get; }
+
+    public DateTimeOffset? CompletedAt { get; private set; }
+
+    public DateTimeOffset CreatedAt { get; }
+
+    public DateTimeOffset UpdatedAt { get; private set; }
+
+    public long Version { get; private set; }
+
+    public bool IsTerminal => State is RunState.Completed or RunState.Failed or RunState.Cancelled;
+
+    public static RunExecution Create(
+        string id,
+        string projectId,
+        string chatId,
+        string chatBranchId,
+        string requestMessageId,
+        string? systemPromptVersionId,
+        string reasoningMode,
+        string configSnapshotId,
+        string executionProfile,
+        int maxRevisions,
+        DateTimeOffset createdAt) => new(
+            id,
+            projectId,
+            chatId,
+            chatBranchId,
+            requestMessageId,
+            systemPromptVersionId,
+            reasoningMode,
+            configSnapshotId,
+            executionProfile,
+            RunState.Accepted,
+            null,
+            0,
+            maxRevisions,
+            null,
+            null,
+            null,
+            createdAt,
+            createdAt,
+            0);
+
+    public static RunExecution Restore(
+        string id,
+        string projectId,
+        string chatId,
+        string chatBranchId,
+        string requestMessageId,
+        string? systemPromptVersionId,
+        string reasoningMode,
+        string configSnapshotId,
+        string executionProfile,
+        RunState state,
+        string? completionReason,
+        int revisionCount,
+        int maxRevisions,
+        DateTimeOffset? deadlineAt,
+        DateTimeOffset? startedAt,
+        DateTimeOffset? completedAt,
+        DateTimeOffset createdAt,
+        DateTimeOffset updatedAt,
+        long version) => new(
+            id,
+            projectId,
+            chatId,
+            chatBranchId,
+            requestMessageId,
+            systemPromptVersionId,
+            reasoningMode,
+            configSnapshotId,
+            executionProfile,
+            state,
+            completionReason,
+            revisionCount,
+            maxRevisions,
+            deadlineAt,
+            startedAt,
+            completedAt,
+            createdAt,
+            updatedAt,
+            version);
+
+    public void Cancel(DateTimeOffset cancelledAt)
+    {
+        if (IsTerminal)
+        {
+            throw new InvalidOperationException("A terminal Run cannot be cancelled.");
+        }
+
+        State = RunState.Cancelled;
+        CompletionReason = "user_requested";
+        CompletedAt = cancelledAt.ToUniversalTime();
+        UpdatedAt = cancelledAt.ToUniversalTime();
+        Version++;
+    }
+
+    private static string ValidateReasoningMode(string value) => value switch
+    {
+        "model_default" or "enabled" or "disabled" => value,
+        _ => throw new ArgumentException("Reasoning mode must be model_default, enabled, or disabled.", nameof(value)),
+    };
+
+    private static string ValidateExecutionProfile(string value) => value switch
+    {
+        "quality" or "balanced" or "speed" or "low_resource" => value,
+        _ => throw new ArgumentException("Execution profile must be quality, balanced, speed, or low_resource.", nameof(value)),
+    };
+}
+
+public sealed record ConfigSnapshot(
+    string Id,
+    string ProjectId,
+    int SchemaVersion,
+    string ConfigJson,
+    string ConfigHash,
+    string ApplicationBuild,
+    DateTimeOffset CreatedAt);
+
+public sealed record RunEventRecord(
+    string Id,
+    string RunId,
+    long Sequence,
+    string EventType,
+    int EventVersion,
+    string PayloadJson,
+    string Classification,
+    DateTimeOffset CreatedAt);
+
+public sealed record OutboxMessage(
+    string Id,
+    string AggregateType,
+    string AggregateId,
+    string EventType,
+    int EventVersion,
+    string PayloadJson,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset AvailableAt);
+
+public sealed record WorkItem(
+    string Id,
+    string WorkType,
+    string RunId,
+    int Priority,
+    string State,
+    string PayloadJson,
+    DateTimeOffset AvailableAt,
+    int MaxAttempts,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record RunStartTransaction(
+    ConfigSnapshot ConfigSnapshot,
+    RunExecution Run,
+    RunEventRecord AcceptedEvent,
+    OutboxMessage OutboxMessage,
+    WorkItem WorkItem);

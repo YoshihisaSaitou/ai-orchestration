@@ -55,7 +55,7 @@
 - インストール済みモデルに対するRoleの手動割り当てと、Capabilityに基づく自動割り当て
 - ファイル検索、Python、Web検索、GitHub、PostgreSQL、RAG、MCP Toolの共通実行契約
 - Tool引数検証、権限制御、リトライ、タイムアウト、監査
-- PostgreSQLによる永続化、pgvectorによるRAG、任意のRedis-compatible一時状態Adapter
+- Application-managed SQLiteによる永続化、再構築可能なRAG Vector Index、任意のRedis-compatible一時状態Adapter
 - 実行履歴、モデル、Prompt、Tool Call、根拠、評価指標の記録
 - Unit Test、JSON Schema検証、SQL検証、URL存在確認のVerifier
 - 危険操作に対するHuman-in-the-loopの承認待ち
@@ -131,8 +131,9 @@ flowchart LR
     ORCH --> TG["Tool Gateway / MCP Client"]
     TG --> EXT["Web / Python / GitHub / DB / APIs"]
     ORCH --> RAG["RAG Service"]
-    RAG --> VDB["PostgreSQL + pgvector"]
-    APP --> DB["PostgreSQL"]
+    RAG --> VDB["Rebuildable local vector index"]
+    RAG --> DB["Application-managed SQLite"]
+    APP --> DB
     APP -. optional .-> REDIS["Redis-compatible Adapter"]
     APP --> FS["Project File System / Git"]
     APP --> EVAL["Evaluation Service"]
@@ -148,7 +149,7 @@ flowchart LR
 | ViewModel | UI state、Command、Validation、Cancellation | Infrastructureへ直接依存しない |
 | CLI | GUIと同じApplication APIの操作、スクリプト向けJSON出力 | GUI専用ロジックを複製しない |
 | C# Local Host API | Local session認証、入力検証、Use Case呼び出し、SSE配信 | Model SDKへ直接依存しない |
-| Orchestrator Worker | DB QueueからWorkflow処理を取得しCheckpoint可能に実行 | WinUI型へ依存しない |
+| Orchestrator Worker | HostのQueue portからWorkflow処理を取得しCheckpoint可能に実行 | DB fileやWinUI型へ直接依存しない |
 | Tool Worker | Sandbox内でTool/Child processを上限付き実行 | 任意の権限拡張をしない |
 | Project Service | Project、Folder、Chat Folder、Chat Branch、System Prompt Version、設定、Worktreeの管理 | Agent Workflowを実行しない |
 | Orchestrator | Workflow状態遷移、再試行、並列制御、Checkpoint | Provider固有APIを直接呼ばない |
@@ -204,7 +205,7 @@ src/
 
 依存方向は`Presentation/Host/Worker -> Application -> Domain`とする。Infrastructureは`Application/Ports`を実装し、Domain Entityから直接参照されない。Workflow実装はC#の`IWorkflowEngine` Portに閉じ、特定Agent FrameworkへDomainを依存させない。
 
-WinUI 3側はMVVMを使用し、ViewはXAML/UI interaction、ViewModelはUI state/Command、Application clientはUse Case/Local API呼び出しを担当する。ViewModelからEF Core、Npgsql、Model Runtime SDKを直接呼び出さない。
+WinUI 3側はMVVMを使用し、ViewはXAML/UI interaction、ViewModelはUI state/Command、Application clientはUse Case/Local API呼び出しを担当する。ViewModelからMicrosoft.Data.Sqlite等のPersistence ProviderやModel Runtime SDKを直接呼び出さない。
 
 ### 8.1 C# project reference rules
 
@@ -225,7 +226,7 @@ Solution-level testで禁止Referenceを検出する。`InternalsVisibleTo`は�
 
 | Lifetime | Examples |
 |---|---|
-| Singleton | Clock、ID generator、Policy catalog、Runtime supervisor、Telemetry provider |
+| Singleton | Clock、ID generator、Policy catalog、Runtime supervisor、Telemetry provider、Local Host SQLite persistence/writer/idempotency coordinator |
 | Scoped | Command/Query handler、Unit of Work、EF Core DbContext、Run operation context |
 | Transient | Validator、Mapper、small stateless adapter |
 
@@ -248,7 +249,7 @@ Solution-level testで禁止Referenceを検出する。`InternalsVisibleTo`は�
 
 `AiOrchestration.Host`はASP.NET Core Generic Host上でLocal API、Health、SSE、Authentication middlewareを構成する。起動時にLoopback bind、Current-user endpoint file、Session tokenを確定する。WinUI DesktopはHost processを子Processとして起動/検出できるが、Hostが停止してもUIはDiagnostics/Safe mode pageを表示できる。
 
-`AiOrchestration.Orchestrator.Worker`はPostgreSQL Work QueueからLease付きWork itemを取得する。`AiOrchestration.Tool.Worker`はTool requestごとに限定Capabilityを受け取り、Child processへEnvironment allowlist、Working directory、Timeout、Output上限を適用する。
+`AiOrchestration.Host`内のPersistence serviceはSQLite fileの唯一のWriterとなる。`AiOrchestration.Orchestrator.Worker`は認証済みLocal Queue portからLease付きWork itemを取得し、DB fileを直接開かない。`AiOrchestration.Tool.Worker`はTool requestごとに限定Capabilityを受け取り、Child processへEnvironment allowlist、Working directory、Timeout、Output上限を適用する。
 
 ## 9. Domain model
 
@@ -883,7 +884,7 @@ flowchart LR
     A --> X["Extract text and metadata"]
     X --> C["Chunk"]
     C --> E["Embedding"]
-    E --> I["pgvector index"]
+    E --> I["bounded exact search / rebuildable vector index"]
     I --> V["Version and checksum"]
 ```
 
@@ -1167,7 +1168,7 @@ API prefixは`/api/v1`とする。変更系Requestは`Idempotency-Key`を受け�
 - `model_role_assignments(scope_type, scope_id, role)`をUniqueにする。
 - `rag.chunks`と`rag.embeddings`は`project_id`を検索Filter用に冗長保持する。
 - 大きなPrompt/Output/Tool結果はDB本文へ無制限保存せず、暗号化Artifact Storeへ格納して参照を保存する。
-- Audit/Event系Tableは月単位Partitionを検討する。
+- Audit/Event系Tableは時間範囲IndexとRetention batchを使用する。SQLiteにTable partitionは要求しない。
 - Message、System Prompt Version、Routing Policy Version、Decisionは不変とし、修正は新Row/Versionを追加する。
 
 ### 20.3 Transaction boundaries
@@ -1181,7 +1182,7 @@ API prefixは`/api/v1`とする。変更系Requestは`Idempotency-Key`を受け�
 
 主要Eventは`RunAccepted`, `RouteSelected`, `PlanCreated`, `TaskStarted`, `TaskCompleted`, `CritiqueCreated`, `VerificationCompleted`, `ApprovalRequested`, `JudgeDecided`, `RunCompleted`, `RunFailed`とする。
 
-MVPはPostgreSQLの`ops.work_items`、Lease、OutboxをQueue正本にし、Process内`Channel<T>`でWake-upを行う。Redis-compatible Adapterは高並列性が必要な場合だけ有効化し、消失してもPostgreSQLから再構築できるようにする。SSE切断時、GUIは最後の`sequence`を指定して再接続し欠落Eventを取得する。
+MVPはSQLiteの`ops_work_items`、Lease、OutboxをQueue正本にし、Local Host内の単一WriterとProcess内`Channel<T>`で更新/Wake-upを行う。Workerは認証済みLocal Queue portを介し、SQLite fileを直接開かない。Redis-compatible Adapterは高並列性が必要な場合だけ有効化し、消失してもSQLiteから再構築できるようにする。SSE切断時、GUIは最後の`sequence`を指定して再接続し欠落Eventを取得する。
 
 MVPはProject単位1、Model Endpoint単位設定値、Run単位1の並列制御を基本にする。Post-MVPの複数WorkerではTask DAGの依存が解決済みのTaskだけをQueueへ投入し、`max_parallel_workers`を超えない。
 
@@ -1431,8 +1432,9 @@ A/B比較は同一Dataset、同一Tool/RAG条件を基本とし、差分を明�
 | Model server unavailable | Circuit breaker、許可されたFallback、または明示的失敗 |
 | Local resource shortage | 実行前検査でQueueまたは失敗。必要RAM/VRAMと不足量を表示 |
 | Local model process crash | Supervisorが上限付き再起動。CheckpointからAgent実行を再開 |
-| Optional cache adapter loss | PostgreSQL正本へ切り替え、Cache/通知を再構築 |
-| PostgreSQL unavailable | 新規実行受付停止。進行中外部Callの結果は安全に再送可能な一時領域へ保持 |
+| Optional cache adapter loss | SQLite正本へ切り替え、Cache/通知を再構築 |
+| SQLite busy/locked | bounded busy timeout後に競合として返し、無制限Retryしない。Writer queueと相関IDを表示 |
+| SQLite file unavailable/corrupt | 新規実行受付とWriteを停止してSafe modeへ移行。現在fileを上書きせずBackup/Restoreまたは検証済みRepairを案内 |
 | Tool timeout | Cancel、Retryable判定、部分結果を破棄または明記 |
 | Invalid structured output | 1回のSchema repair後に失敗として扱う |
 | GUI disconnect | Runは継続し、再接続時にEvent sequenceから追いつく |
@@ -1451,7 +1453,8 @@ Windows Host
 ├── AiOrchestration.Orchestrator.Worker.exe (C#)
 ├── AiOrchestration.Tool.Worker.exe (C#)
 ├── Local Model Supervisor / Runtime Adapter
-├── PostgreSQL + pgvector
+├── Application-managed SQLite data file + WAL
+├── Rebuildable local vector index
 ├── Optional Redis-compatible Cache Adapter
 └── Local Model Servers
     ├── Selected model process A
@@ -1466,14 +1469,14 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 ### 29.2 Health checks
 
 - `/health/live`: Process生存
-- `/health/ready`: DB、Migration、Queue接続、必須設定
+- `/health/ready`: SQLite file/Schema、Writer queue、Vector Index状態、必須設定
 - Model/Tool Healthは全体Readinessから分離し、利用可能な経路が1つ以上あればDegradedとして起動可能にする。
 
 ### 29.3 Packaging
 
 - Applicationはsigned self-contained MSIX x64として配布する。
 - Windows App SDKと.NET RuntimeをApplication packageへ含める。
-- Model、Artifact、Log、DB DataをMSIX Install directoryへ保存しない。
+- Model、Artifact、Log、SQLite DB/WALをMSIX Install directoryへ保存しない。
 - Application update前にDB Schema/Runtime Adapter互換性と空き容量を検査する。
 - Binary downgradeがSchema非互換の場合は拒否し、Pre-update backup restoreを案内する。
 - MSIX Manifestにユーザー単位Startup Taskを宣言するが、Installだけでは有効化しない。SettingsのToggleでOSのStartup Task状態を照会・変更し、拒否済み/無効化済みを正しく表示する。
@@ -1597,7 +1600,7 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 - Tool Registry/Gateway、MCP Client
 - File/Python/Web/PostgreSQL Tool Adapter
 - Permission、Sandbox、Approval
-- pgvector Ingestion/Retrieval/Citation
+- SQLite Metadata + bounded exact Vector Search / rebuildable IndexによるIngestion/Retrieval/Citation
 
 ### Phase 4: Evaluation and operational readiness
 
@@ -1667,6 +1670,7 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 - ADR-012: VLM画像検証、保存、前処理、Runtime contract
 - ADR-013: Routing Policy Port、Event Schema、Versioning、Promotion/Rollback
 - ADR-014: MSIX Startup Taskと軽量自動起動Lifecycle
+- ADR-015: SQLite single-writer、WAL、Backup/Restore、Vector Index AdapterとCorpus上限
 
 ## 34. Open decisions
 
@@ -1678,7 +1682,7 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 | WinUI 3 MVVM libraries | Built-in implementationまたは承認済みToolkit、依存範囲 |
 | Workflow Engine | C#永続State Machineの実装、Checkpoint形式、Framework lock-in |
 | Local Host transport | Loopback HTTP/SSEの固定方式、将来Named Pipeを追加するか |
-| PostgreSQL distribution | Managed local process、Windows service、外部Prerequisite |
+| SQLite vector search scale | MVP完全検索のCorpus上限、同梱Vector Index Adapterの採否と昇格Gate |
 | Local model runtime | Windows Nativeまたは同一PCのWSL2、Runtime実装、GPU/量子化要件 |
 | Hugging Face access | Organization proxy/mirror、許可Redirect Domain、Gated/Private token運用 |
 | Web search provider | API利用条件、Citation品質、Network policy |

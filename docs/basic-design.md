@@ -24,8 +24,8 @@
 | AD-003 | Clean ArchitectureとDDD境界を採用する | Model/DB/UI/Framework交換性を保つ |
 | AD-004 | GUIとCLIはLocal Hostの同一Application APIを使用する | Use Caseの重複を防止する |
 | AD-005 | Local HostとModel RuntimeはLoopbackだけでListenする | Local-only推論を強制する |
-| AD-006 | PostgreSQLを正本、pgvectorをRAG Vector Storeとする | Transaction、JSON、Vector、監査を一貫管理する |
-| AD-007 | MVPのQueue正本はPostgreSQLとし、Redisは任意Adapterとする | Windowsローカル依存を減らす |
+| AD-006 | Application-managed SQLiteを正本とし、RAG Vector Indexを再構築可能なAdapterとして分離する | 配布先のDB構築を不要にしつつ、正本と派生Indexの責務を分ける |
+| AD-007 | MVPのQueue/Outbox正本はSQLiteとし、Local Host内の単一Writerが更新する | SQLiteの単一Write transaction制約を守り、Worker間競合を決定論的に直列化する |
 | AD-008 | Model Catalog/RuntimeはPort/Adapterで分離する | Provider固有差分をDomain/Application層から隔離する |
 | AD-009 | 長時間/危険ToolはSandbox Worker Processで実行する | UI/Hostの安定性と権限分離 |
 | AD-010 | signed MSIX self-contained x64をMVP配布形式とする | Runtime同梱とWindows標準Install/Uninstall |
@@ -48,7 +48,7 @@ WinUI 3はWindows App SDKに含まれる新規Windows Desktop App向けUI framew
 | UI SDK | Windows App SDK latest stable approved by project |
 | Language | C#, XAML, PowerShell for operational scripts |
 | Package management | NuGet with Central Package Management and lock files |
-| Database | Local PostgreSQL + pgvector |
+| Database | Application-managed SQLite、Microsoft.Data.Sqlite |
 | Model runtime | Project-approved local runtime implementation |
 | Version control | Git |
 | Test | xUnit, Microsoft testing/runtime-compatible UI test tools, integration fixtures |
@@ -67,7 +67,7 @@ Microsoftの2026年時点のWinUI 3 quick startはVisual Studio 2026、.NET 10 S
 | VRAM | Modelごとに見積もり。最低値をApplication全体の固定要件にしない |
 | Disk | App/DB領域に加えてModel/Artifact領域をユーザーが指定 |
 | Network | Offline利用可。Model検索/Download、Web、GitHub時のみ必要 |
-| Database | Local PostgreSQL。Loopback接続のみ |
+| Database | `%LOCALAPPDATA%\AiOrchestration\data\ai-orchestration.db`。Current-user file accessのみ、Network listenerなし |
 
 ### 4.3 Version policy
 
@@ -75,7 +75,7 @@ Microsoftの2026年時点のWinUI 3 quick startはVisual Studio 2026、.NET 10 S
 - NuGetは`Directory.Packages.props`で集中管理し、restore lock fileをCommitする。
 - Windows App SDKはStable channelだけを本番採用する。
 - Model Runtime Adapterは対応API Version範囲をManifestへ記録する。
-- PostgreSQL major versionとpgvector versionをRelease manifestへ固定する。
+- SQLite native library、Microsoft.Data.Sqlite、Schema version、Vector Index Adapter versionをRelease manifestへ固定する。
 - Version更新はEvaluation Dataset、Migration、Packaging Testを通過してから配布する。
 
 ## 5. System context
@@ -96,7 +96,8 @@ flowchart LR
     O --> HC["Hugging Face Catalog Adapter"]
     HC -. HTTPS on demand .-> HF["Hugging Face Hub"]
     O --> R["RAG Service"]
-    R --> P["Local PostgreSQL + pgvector"]
+    R --> V["Rebuildable local vector index"]
+    R --> P["Application-managed SQLite"]
     O --> P
     O -. optional .-> Q["Redis-compatible Cache Adapter"]
     T --> MCP["MCP / Tools"]
@@ -115,7 +116,7 @@ flowchart LR
 | `AiOrchestration.Tool.Worker.exe` | C# Worker + child processes | Sandbox Tool実行、Timeout、Resource制限 | Restricted where possible |
 | `AiOrchestration.Cli.exe` | C# console | Script/terminal interface | Current user |
 | Local Model Runtime | Adapter dependent | Model load/unload/inference | Standard user |
-| PostgreSQL service/process | PostgreSQL | Durable state、Event、Vector | Local service/current user |
+| SQLite persistence host | In-process Microsoft.Data.Sqlite | Durable state、Event、Queue、Embedding Metadata | Local Host/current user |
 | Optional cache process | Redis-compatible | Cache、Pub/Sub、distributed lease | Local only |
 
 ### 6.2 Startup sequence
@@ -124,7 +125,7 @@ flowchart LR
 sequenceDiagram
     participant D as Desktop
     participant H as Local Host
-    participant DB as PostgreSQL
+    participant DB as SQLite writer
     participant W as Worker
     participant MR as Model Runtime
 
@@ -191,7 +192,7 @@ flowchart LR
     Application --> Contracts
 ```
 
-- DomainはWinUI、ASP.NET Core、EF Core、Npgsql、Model Runtime SDK、MCP SDKを参照しない。
+- DomainはWinUI、ASP.NET Core、Microsoft.Data.Sqliteを含むPersistence Provider、Model Runtime SDK、MCP SDKを参照しない。
 - ApplicationはUse Case、Port、Policy、DTO mappingを保持する。
 - InfrastructureはApplication Portを実装する。
 - Contractsは外部公開DTO、Event、Error code、JSON Schemaを保持する。
@@ -411,15 +412,17 @@ localai diagnostics ...
 
 ### 13.1 Durable data
 
-- PostgreSQLを正本とする。
-- pgvectorでEmbeddingを保存・検索する。
-- EF CoreはAggregate更新と一般Queryに使用し、Vector/高度QueryはNpgsql SQLを許可する。
+- Application-managed SQLite fileを正本とする。配布先へDatabase ServerをInstallしない。
+- Local HostのPersistence serviceを唯一のWriterとし、Worker、Desktop、CLI、ToolはDB fileを直接開かない。
+- SQLiteは`journal_mode=WAL`, `foreign_keys=ON`, bounded `busy_timeout`を使用し、Write transactionを短く保つ。Busy/Full/Corruptを成功へ変換しない。
+- EmbeddingとProfile MetadataはSQLiteへ保存し、Vector Indexは交換可能な派生AdapterとしてSQLite正本から再構築できるようにする。MVPの小規模CorpusはProject/分類/Profileで事前Filterした上限付き完全検索を使用し、大規模Index AdapterはADR-006で固定する。
+- Microsoft.Data.SqliteはAggregate更新とQueryに使用し、Raw SQLはPersistence Repository内だけに置く。
 - MigrationはApplication Releaseと1対1で管理する。
 - 大容量Artifact/Model fileはDB外のLocal Storageへ保存し、DBはReference、Hash、Metadataを保持する。
 
 ### 13.2 Transient data
 
-- MVPはProcess内`Channel<T>`とPostgreSQL queue/outboxで実装する。
+- MVPはProcess内`Channel<T>`とSQLite queue/outboxで実装する。Local Hostの単一WriterがLease取得と状態変更を1 Transactionで行い、Workerは認証済みLocal IPC/API経由で取得・完了を要求する。
 - Redis-compatible Adapterは高い並列性やPub/Subが必要な構成で有効化できる。
 - Cache/Queue喪失時もDB正本から回復できる。
 
@@ -511,7 +514,7 @@ flowchart TD
 
 - MVPはx64 signed MSIXを提供する。
 - Windows App SDKと.NET Runtimeを含むself-contained配布を既定とする。
-- Model file、User DB data、Log、ArtifactをMSIX package内へ保存しない。
+- Model file、SQLite DB/WAL、Log、ArtifactをMSIX package内へ保存しない。
 - User dataは`%LOCALAPPDATA%\AiOrchestration`配下、Model Directoryはユーザー指定とする。
 - Upgrade前に互換性/空き容量を検査する。
 - Application downgradeはDB Schema互換性を検査し、非互換ならRestore手順を案内する。
@@ -521,12 +524,11 @@ Windows App SDKはframework-dependentとself-containedの両方式を提供す�
 
 ### 18.2 External prerequisites
 
-- Local PostgreSQLとpgvector
 - 選択したModel RuntimeおよびRuntime dependencies
 - GPU使用時は対応Driver
 - Model Catalog/Download用Network/Proxy設定（必要時）
 
-PostgreSQLを同梱Bootstrapperで管理するか、外部PrerequisiteとするかはADRで確定する。Applicationはどちらでも同じConnection Portを使用する。
+SQLite native libraryとData Access ProviderはApplication packageへ同梱し、First runでCurrent-user data directory、DB file、Schemaを作成する。Database Server、管理者権限、Listen port、外部Credentialは要求しない。
 
 ### 18.3 Update channels
 
@@ -541,7 +543,7 @@ PostgreSQLを同梱Bootstrapperで管理するか、外部Prerequisiteとする�
 |---|---|
 | Unit | Domain invariant、Router、Policy、State machine、ViewModel |
 | Contract | Local API、Model Runtime、VLM/Reasoning、Hugging Face、MCP、Config、CLI JSON/NDJSON |
-| Integration | PostgreSQL、pgvector、Run recovery、Model Adapter |
+| Integration | SQLite transaction/lock/recovery、Vector Index rebuild、Run recovery、Model Adapter |
 | UI | Navigation、Split View、System Prompt、Branch編集、途中再生成、画像、Keyboard、Accessibility、Cancel、Approval |
 | Security | Image parser、URL/redirect、Path escape、Prompt injection、Reasoning/Secret leakage、cross-project |
 | Packaging | MSIX install/update/uninstall、Startup Task、clean machine |
@@ -573,7 +575,7 @@ Mock ModelだけのPassを実Modelの品質Passとして扱わない。Device/GP
 
 ## 22. Open architecture decisions
 
-- PostgreSQL distribution: managed local child process, Windows service, or installer prerequisite
+- SQLite Vector Index: MVP完全検索のCorpus上限、将来の同梱Index Adapter、性能/安全性Gate
 - Built-in Model Runtime: include or require an external local runtime
 - Hugging Face organization proxy/mirror supportと許可Domain policy
 - VLM画像の最大Size/Dimensionsと標準前処理

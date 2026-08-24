@@ -1,0 +1,493 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using AiOrchestration.Application.Common;
+using AiOrchestration.Application.Ports;
+using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Runs;
+using AiOrchestration.Domain.Conversations;
+using AiOrchestration.Domain.Orchestration;
+using AiOrchestration.Domain.Projects;
+
+namespace AiOrchestration.Application.Conversations;
+
+public sealed class ConversationService(
+    IConversationRepository repository,
+    IClock clock,
+    IEntityIdGenerator idGenerator)
+{
+    private const int DefaultMaxRevisions = 2;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly string ApplicationBuild =
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "unknown";
+
+    public async Task<ProjectResponseV1> CreateProjectAsync(
+        CreateProjectRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var project = Project.Create(idGenerator.NewId("prj"), request.Name, clock.UtcNow);
+        await repository.AddProjectAsync(project, cancellationToken);
+        return new ProjectResponseV1(project.Id, project.Name, project.CreatedAt);
+    }
+
+    public async Task<ChatResponseV1> CreateChatAsync(
+        string projectId,
+        CreateChatRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        _ = await repository.GetProjectAsync(projectId, cancellationToken)
+            ?? throw new ResourceNotFoundException("PROJECT_NOT_FOUND", "The project was not found.");
+        var chat = ChatConversation.Create(
+            idGenerator.NewId("cht"),
+            projectId,
+            request.Title,
+            idGenerator.NewId("cbr"),
+            clock.UtcNow);
+        await repository.AddChatAsync(chat, cancellationToken);
+        return Map(chat);
+    }
+
+    public async Task<ChatResponseV1> GetChatAsync(
+        string projectId,
+        string chatId,
+        CancellationToken cancellationToken) =>
+        Map(await LoadAsync(projectId, chatId, cancellationToken));
+
+    public async Task<ChatResponseV1> GetChatAsync(
+        string chatId,
+        CancellationToken cancellationToken) =>
+        Map(await LoadAsync(chatId, cancellationToken));
+
+    public async Task<ChatResponseV1> GetChatForMessageAsync(
+        string messageId,
+        CancellationToken cancellationToken) =>
+        Map(await LoadByMessageAsync(messageId, cancellationToken));
+
+    public async Task<(SystemPromptVersionResponseV1 Response, long ChatVersion)> AddSystemPromptAsync(
+        string chatId,
+        long expectedVersion,
+        CreateSystemPromptVersionRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(chatId, cancellationToken);
+        EnsureExpectedVersion(chat, expectedVersion);
+        var version = chat.AddSystemPrompt(
+            idGenerator.NewId("spv"),
+            request.ContentArtifactId,
+            request.ContentHash,
+            clock.UtcNow);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return (Map(version) with { ChatVersion = chat.Version }, chat.Version);
+    }
+
+    public async Task<SystemPromptVersionResponseV1> AddSystemPromptAsync(
+        string projectId,
+        string chatId,
+        CreateSystemPromptVersionRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(projectId, chatId, cancellationToken);
+        var expectedVersion = chat.Version;
+        var version = chat.AddSystemPrompt(
+            idGenerator.NewId("spv"),
+            request.ContentArtifactId,
+            request.ContentHash,
+            clock.UtcNow);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return Map(version);
+    }
+
+    public async Task<ChatMessageResponseV1> AppendMessageAsync(
+        string projectId,
+        string chatId,
+        AppendMessageRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(projectId, chatId, cancellationToken);
+        var expectedVersion = chat.Version;
+        var message = chat.AddMessage(
+            idGenerator.NewId("msg"),
+            ParseRole(request.Role),
+            request.Content,
+            request.Classification,
+            [.. request.Attachments.Select(Map)],
+            clock.UtcNow);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return Map(message);
+    }
+
+    public async Task<(RunAcceptedResponseV1 Response, long ChatVersion)> AppendMessageAsync(
+        string chatId,
+        long expectedVersion,
+        AppendMessageRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(chatId, cancellationToken);
+        EnsureExpectedVersion(chat, expectedVersion);
+        if (!string.Equals(request.Role, "user", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The Run-start message role must be user.", nameof(request));
+        }
+
+        ValidateContentFormat(request.ContentFormat);
+        ValidateSystemPrompt(chat, request.SystemPromptVersionId);
+        var now = clock.UtcNow;
+        var message = chat.AddMessage(
+            idGenerator.NewId("msg"),
+            ParseRole(request.Role),
+            request.Content,
+            request.Classification,
+            [.. request.Attachments.Select(Map)],
+            now);
+        var runStart = CreateRunStart(
+            chat,
+            message.Id,
+            message.BranchId,
+            request.SystemPromptVersionId,
+            request.ReasoningMode,
+            request.ExecutionProfile,
+            request.ContentFormat,
+            request.RoleOverrides,
+            request.ClientRequestId,
+            "message",
+            now);
+        await repository.SaveChatAndStartRunAsync(chat, expectedVersion, runStart, cancellationToken);
+        return (MapAccepted(runStart.Run, chat.Version), chat.Version);
+    }
+
+    public async Task<EditMessageResponseV1> EditMessageAsync(
+        string projectId,
+        string chatId,
+        string messageId,
+        EditMessageRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(projectId, chatId, cancellationToken);
+        var expectedVersion = chat.Version;
+        var result = chat.EditMessage(
+            messageId,
+            idGenerator.NewId("cbr"),
+            idGenerator.NewId("msg"),
+            request.ReplacementContent,
+            [.. request.Attachments.Select(Map)],
+            clock.UtcNow);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return new EditMessageResponseV1(result.BranchId, result.ReplacementMessageId, chat.Version);
+    }
+
+    public async Task<RunAcceptedResponseV1> EditMessageAsync(
+        string messageId,
+        long expectedVersion,
+        EditMessageRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadByMessageAsync(messageId, cancellationToken);
+        EnsureExpectedVersion(chat, expectedVersion);
+        var source = RequireMessage(chat, messageId);
+        ValidateMessageTarget(source, messageId, request.TargetBranchId, request.ExpectedMessageId);
+        ValidateSystemPrompt(chat, request.SystemPromptVersionId);
+        var now = clock.UtcNow;
+        var result = chat.EditMessage(
+            messageId,
+            idGenerator.NewId("cbr"),
+            idGenerator.NewId("msg"),
+            request.ReplacementContent,
+            [.. request.Attachments.Select(Map)],
+            now);
+        var runStart = CreateRunStart(
+            chat,
+            result.ReplacementMessageId,
+            result.BranchId,
+            request.SystemPromptVersionId,
+            request.ReasoningMode,
+            request.ExecutionProfile,
+            "markdown",
+            new Dictionary<string, string>(),
+            null,
+            "edit",
+            now);
+        await repository.SaveChatAndStartRunAsync(chat, expectedVersion, runStart, cancellationToken);
+        return MapAccepted(runStart.Run, chat.Version);
+    }
+
+    public async Task<RegenerateMessageResponseV1> RegenerateFromAsync(
+        string projectId,
+        string chatId,
+        string messageId,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(projectId, chatId, cancellationToken);
+        var expectedVersion = chat.Version;
+        var branchId = chat.RegenerateFrom(messageId, idGenerator.NewId("cbr"), clock.UtcNow);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return new RegenerateMessageResponseV1(branchId, chat.Version);
+    }
+
+    public async Task<RunAcceptedResponseV1> RegenerateFromAsync(
+        string messageId,
+        long expectedVersion,
+        RegenerateMessageRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadByMessageAsync(messageId, cancellationToken);
+        EnsureExpectedVersion(chat, expectedVersion);
+        var source = RequireMessage(chat, messageId);
+        ValidateMessageTarget(source, messageId, request.TargetBranchId, request.ExpectedMessageId);
+        ValidateSystemPrompt(chat, request.SystemPromptVersionId);
+        var now = clock.UtcNow;
+        var branchId = chat.RegenerateFrom(messageId, idGenerator.NewId("cbr"), now);
+        var runStart = CreateRunStart(
+            chat,
+            messageId,
+            branchId,
+            request.SystemPromptVersionId,
+            request.ReasoningMode,
+            request.ExecutionProfile,
+            "markdown",
+            new Dictionary<string, string>(),
+            null,
+            "regeneration",
+            now);
+        await repository.SaveChatAndStartRunAsync(chat, expectedVersion, runStart, cancellationToken);
+        return MapAccepted(runStart.Run, chat.Version);
+    }
+
+    public Task<RunAcceptedResponseV1> RegenerateFromAsync(
+        string messageId,
+        long expectedVersion,
+        CancellationToken cancellationToken) =>
+        RegenerateFromAsync(messageId, expectedVersion, new RegenerateMessageRequestV1(), cancellationToken);
+
+    private async Task<ChatConversation> LoadAsync(
+        string projectId,
+        string chatId,
+        CancellationToken cancellationToken) =>
+        await repository.GetChatAsync(projectId, chatId, cancellationToken)
+        ?? throw new ResourceNotFoundException("CHAT_NOT_FOUND", "The chat was not found in this project.");
+
+    private async Task<ChatConversation> LoadAsync(
+        string chatId,
+        CancellationToken cancellationToken) =>
+        await repository.GetChatByIdAsync(chatId, cancellationToken)
+        ?? throw new ResourceNotFoundException("CHAT_NOT_FOUND", "The chat was not found.");
+
+    private async Task<ChatConversation> LoadByMessageAsync(
+        string messageId,
+        CancellationToken cancellationToken) =>
+        await repository.GetChatByMessageIdAsync(messageId, cancellationToken)
+        ?? throw new ResourceNotFoundException("MESSAGE_NOT_FOUND", "The message was not found.");
+
+    private static void EnsureExpectedVersion(ChatConversation chat, long expectedVersion)
+    {
+        if (chat.Version != expectedVersion)
+        {
+            throw new PreconditionFailedException("The chat version does not match If-Match.");
+        }
+    }
+
+    private RunStartTransaction CreateRunStart(
+        ChatConversation chat,
+        string messageId,
+        string branchId,
+        string? requestedSystemPromptVersionId,
+        string reasoningMode,
+        string executionProfile,
+        string contentFormat,
+        IReadOnlyDictionary<string, string> roleOverrides,
+        string? clientRequestId,
+        string sourceOperation,
+        DateTimeOffset now)
+    {
+        var systemPromptVersionId = requestedSystemPromptVersionId ?? chat.CurrentSystemPromptVersionId;
+        var configId = idGenerator.NewId("cfg");
+        var configJson = JsonSerializer.Serialize(
+            new RunConfigSnapshotV1(
+                1,
+                executionProfile,
+                reasoningMode,
+                systemPromptVersionId,
+                contentFormat,
+                roleOverrides,
+                clientRequestId,
+                sourceOperation,
+                DefaultMaxRevisions),
+            JsonOptions);
+        var config = new ConfigSnapshot(
+            configId,
+            chat.ProjectId,
+            1,
+            configJson,
+            $"sha256:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configJson))).ToLowerInvariant()}",
+            ApplicationBuild,
+            now);
+        var run = RunExecution.Create(
+            idGenerator.NewId("run"),
+            chat.ProjectId,
+            chat.Id,
+            branchId,
+            messageId,
+            systemPromptVersionId,
+            reasoningMode,
+            configId,
+            executionProfile,
+            DefaultMaxRevisions,
+            now);
+        var payload = JsonSerializer.Serialize(
+            new RunAcceptedEventV1(run.Id, executionProfile, now.ToUniversalTime()),
+            JsonOptions);
+        return new RunStartTransaction(
+            config,
+            run,
+            new RunEventRecord(
+                idGenerator.NewId("evt"),
+                run.Id,
+                1,
+                "run.accepted.v1",
+                1,
+                payload,
+                "public",
+                now),
+            new OutboxMessage(
+                idGenerator.NewId("obx"),
+                "run",
+                run.Id,
+                "run.accepted.v1",
+                1,
+                payload,
+                now,
+                now),
+            new WorkItem(
+                idGenerator.NewId("wrk"),
+                "run.execute.v1",
+                run.Id,
+                0,
+                "queued",
+                JsonSerializer.Serialize(new RunWorkPayloadV1(run.Id, chat.ProjectId), JsonOptions),
+                now,
+                3,
+                now,
+                now));
+    }
+
+    private static ChatMessage RequireMessage(ChatConversation chat, string messageId) =>
+        chat.Messages.Single(message => string.Equals(message.Id, messageId, StringComparison.Ordinal));
+
+    private static void ValidateMessageTarget(
+        ChatMessage source,
+        string messageId,
+        string? targetBranchId,
+        string? expectedMessageId)
+    {
+        if (targetBranchId is not null
+            && !string.Equals(targetBranchId, source.BranchId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The target branch does not contain the selected message.", nameof(targetBranchId));
+        }
+
+        if (expectedMessageId is not null
+            && !string.Equals(expectedMessageId, messageId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The expected message does not match the selected message.", nameof(expectedMessageId));
+        }
+    }
+
+    private static void ValidateSystemPrompt(ChatConversation chat, string? systemPromptVersionId)
+    {
+        if (systemPromptVersionId is not null
+            && !chat.SystemPrompts.Any(prompt =>
+                string.Equals(prompt.Id, systemPromptVersionId, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("The System Prompt Version does not belong to the Chat.", nameof(systemPromptVersionId));
+        }
+    }
+
+    private static void ValidateContentFormat(string contentFormat)
+    {
+        if (!string.Equals(contentFormat, "markdown", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Content format must be markdown.", nameof(contentFormat));
+        }
+    }
+
+    private static RunAcceptedResponseV1 MapAccepted(RunExecution run, long chatVersion) => new(
+        run.RequestMessageId,
+        run.Id,
+        "accepted",
+        $"/api/v1/runs/{run.Id}/events",
+        run.ChatBranchId,
+        chatVersion);
+
+    private sealed record RunConfigSnapshotV1(
+        int SchemaVersion,
+        string ExecutionProfile,
+        string ReasoningMode,
+        string? SystemPromptVersionId,
+        string ContentFormat,
+        IReadOnlyDictionary<string, string> RoleOverrides,
+        string? ClientRequestId,
+        string SourceOperation,
+        int MaxRevisions);
+
+    private sealed record RunAcceptedEventV1(
+        [property: JsonPropertyName("run_id")] string RunId,
+        [property: JsonPropertyName("profile")] string Profile,
+        [property: JsonPropertyName("occurred_at")] DateTimeOffset OccurredAt);
+
+    private sealed record RunWorkPayloadV1(
+        [property: JsonPropertyName("run_id")] string RunId,
+        [property: JsonPropertyName("project_id")] string ProjectId);
+
+    private static MessageRole ParseRole(string role) => role switch
+    {
+        "user" => MessageRole.User,
+        "assistant" => MessageRole.Assistant,
+        "system_summary" => MessageRole.SystemSummary,
+        _ => throw new ArgumentException("Role must be user, assistant, or system_summary.", nameof(role)),
+    };
+
+    private static ImageAttachmentReference Map(ImageAttachmentReferenceV1 item) =>
+        new(item.Id, item.ArtifactId, item.MediaType, item.SizeBytes, item.Width, item.Height, item.FrameCount, item.ContentHash);
+
+    private static ImageAttachmentReferenceV1 Map(ImageAttachmentReference item) =>
+        new(item.Id, item.ArtifactId, item.MediaType, item.SizeBytes, item.Width, item.Height, item.FrameCount, item.ContentHash);
+
+    private static ChatMessageResponseV1 Map(ChatMessage message) =>
+        new(
+            message.Id,
+            message.BranchId,
+            message.ParentMessageId,
+            message.ReplacesMessageId,
+            message.Role switch
+            {
+                MessageRole.User => "user",
+                MessageRole.Assistant => "assistant",
+                _ => "system_summary",
+            },
+            message.PublicContent,
+            message.Classification,
+            message.CreatedAt,
+            [.. message.Attachments.Select(Map)]);
+
+    private static SystemPromptVersionResponseV1 Map(SystemPromptVersion version) =>
+        new(version.Id, version.VersionNumber, version.ContentArtifactId, version.ContentHash, version.CreatedAt);
+
+    private static ChatResponseV1 Map(ChatConversation chat) =>
+        new(
+            chat.Id,
+            chat.ProjectId,
+            chat.Title,
+            chat.ActiveBranchId,
+            chat.CurrentSystemPromptVersionId,
+            chat.Version,
+            chat.CreatedAt,
+            [.. chat.Branches.Select(branch => new ChatBranchResponseV1(
+                branch.Id,
+                branch.ParentBranchId,
+                branch.BranchPointMessageId,
+                branch.Reason.ToString().ToLowerInvariant(),
+                branch.CreatedAt))],
+            [.. chat.SystemPrompts.Select(Map)],
+            [.. chat.GetConversation(chat.ActiveBranchId).Select(Map)]);
+}

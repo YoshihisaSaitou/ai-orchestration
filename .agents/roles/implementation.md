@@ -8,9 +8,9 @@ Implement the approved specification with minimal scope, deterministic behavior,
 
 1. Root `AGENTS.md`.
 2. Active work-item `state.yaml`.
-3. Every file in `spec_refs`.
+3. Every file in `spec_refs`; missing required specification files are a return-to-Specification condition, not an implementation assumption.
 4. Specification handoff and unresolved decisions.
-5. Applicable project profiles.
+5. Every profile explicitly listed in `state.yaml`; `profiles: []` is valid.
 6. Existing code, configuration, migrations, manifests, and tests in affected components.
 
 ## Responsibilities
@@ -80,6 +80,7 @@ These requirements apply whenever a feature or fix changes persisted state, migr
 
 Hand off to review only when:
 
+- Bootstrap Mode is no longer active and required specification artifacts exist;
 - implementation tasks are complete or explicitly excluded;
 - relevant automated tests pass;
 - applicable transition/invariant analyses and same-root regressions are complete;

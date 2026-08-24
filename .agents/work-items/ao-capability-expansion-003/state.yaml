@@ -7,13 +7,14 @@ current_role: implementation
 initiated_by:
   type: explicit_human_decision
   decision: "Add the requested capability groups to the project documentation, with learned routing foundations in MVP and learned optimization in Post-MVP."
+  latest_decision: "Replace the local PostgreSQL and pgvector prerequisite with application-managed SQLite storage so distributed PCs do not require a separately constructed database environment."
 
 profiles:
   - .agents/profiles/dotnet-winui.md
   - .agents/profiles/local-api.md
   - .agents/profiles/local-model-runtime.md
   - .agents/profiles/agent-orchestration.md
-  - .agents/profiles/postgresql-pgvector.md
+  - .agents/profiles/sqlite-local-storage.md
   - .agents/profiles/rag-evidence-evaluation.md
   - .agents/profiles/windows-msix-operations.md
 
@@ -33,6 +34,7 @@ requirements:
   - AO-CAP-REQ-HF
   - AO-CAP-REQ-CLI
   - AO-CAP-REQ-LEARNED-ROUTING
+  - AO-CAP-REQ-SQLITE-LOCAL
 
 acceptance_criteria:
   - AO-CAP-AC-001
@@ -43,6 +45,9 @@ acceptance_criteria:
   - AO-CAP-AC-006
   - AO-CAP-AC-007
   - AO-CAP-AC-008
+  - AO-CAP-AC-009
+  - AO-CAP-AC-010
+  - AO-CAP-AC-011
 
 acceptance_criteria_details:
   AO-CAP-AC-001: "JPEG, PNG, and WebP image inputs are validated, stored locally, accepted only by verified VLM-capable models, and never sent to a cloud inference endpoint."
@@ -53,6 +58,9 @@ acceptance_criteria_details:
   AO-CAP-AC-006: "CLI supports redacted log viewing/following and an interactive chat session with the same Local Host use cases, authorization, streaming, cancellation, and exit behavior as Desktop."
   AO-CAP-AC-007: "MVP defines exchangeable routing policies, versioned routing features and decisions, outcome events, evaluation metrics, hard safety filters, replay evidence, and policy rollback while using a deterministic production policy."
   AO-CAP-AC-008: "Post-MVP learned routing is trained only from approved versioned data, evaluated offline and in shadow mode, promoted through explicit gates, and automatically or manually rolled back without bypassing hard safety policy."
+  AO-CAP-AC-009: "A clean Windows user can install and first-run the application without PostgreSQL, a database service, administrator rights, a database port, or database credentials; the application creates and migrates its current-user SQLite store."
+  AO-CAP-AC-010: "SQLite writes are serialized through the Local Host single-writer boundary, preserve aggregate/outbox atomicity, and surface optimistic conflicts, busy/locked, disk-full, migration, I/O, and corruption outcomes without false success."
+  AO-CAP-AC-011: "RAG source, chunk, embedding profile, vector bytes, and hashes remain authoritative in SQLite while FTS/vector indexes are rebuildable derived data whose absence produces a visible Degraded state."
 
 test_ids:
   - AO-CAP-TC-001
@@ -63,8 +71,12 @@ test_ids:
   - AO-CAP-TC-006
   - AO-CAP-TC-007
   - AO-CAP-TC-008
+  - AO-CAP-TC-009
+  - AO-CAP-TC-010
+  - AO-CAP-TC-011
 
 documentation:
+  action: update
   update_required: true
   affected_docs:
     - docs/requirements-specification.md
@@ -73,7 +85,7 @@ documentation:
     - docs/database-design.md
     - docs/api-and-external-integration-specification.md
     - docs/operations-and-maintenance-guide.md
-  reason: "The explicit feature request changes functional scope, UI behavior, external integration, data contracts, operational behavior, evaluation, and future optimization architecture."
+  reason: "The explicit SQLite decision changes the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration, backup, restore, and recovery design."
   status: complete
   updated_docs:
     - docs/requirements-specification.md
@@ -83,13 +95,20 @@ documentation:
     - docs/api-and-external-integration-specification.md
     - docs/operations-and-maintenance-guide.md
 
-decisions_needed: []
+decisions_needed:
+  - id: ADR-015-RAG-SCALE
+    owner: architecture_and_human
+    blocking_scope: "RAG large-corpus slice only; SQLite core and bounded exact-search implementation may proceed"
+    decision: "Set the exact-search candidate/corpus limit and approve a bundled vector-index adapter only after compatibility, security, license, SBOM, recall, and latency evaluation."
 risks:
   - "Image inputs and model catalog metadata may contain untrusted or sensitive content."
   - "Editable chat history could destroy provenance unless edits create immutable branches."
   - "Learned routing can amplify biased outcomes or unsafe exploration unless hard policy gates remain authoritative."
   - "Auto-start can degrade login performance or surprise users unless it is opt-in and does not load models."
   - "Hugging Face revisions, licenses, gated repositories, and incomplete checksums require explicit failure behavior."
+  - "SQLite permits only one pending write transaction; bypassing the Local Host writer or retaining long transactions can cause lock contention."
+  - "SQLite has no row-level security, so Project isolation depends on repository scope checks, file ACLs, and integration tests."
+  - "Bounded exact vector search may not meet large-corpus latency targets; the derived index adapter remains gated by ADR-015."
 
 phase_tasks:
   specification:
@@ -99,10 +118,31 @@ phase_tasks:
     - id: SPEC-CAP-002
       status: complete
       description: "Synchronize all six docs and seven derived profiles"
+    - id: SPEC-CAP-SQLITE-003
+      status: complete
+      description: "Replace PostgreSQL/pgvector design with application-managed SQLite, a single-writer persistence boundary, and a bundled/rebuildable vector index design"
   implementation:
     - id: IMP-CAP-001
-      status: pending
-      description: "Assess implementation impact and hand off the approved implementation sequence"
+      status: in_progress
+      description: "Implement the approved MVP capability sequence as bounded vertical slices"
+    - id: IMP-CAP-CHAT-FOUNDATION-001
+      status: complete
+      description: "Implement immutable Project/Chat/System Prompt/Image metadata persistence contracts and deterministic routing policy/event foundations"
+    - id: IMP-CAP-SQLITE-FOUNDATION-003
+      status: complete
+      description: "Replace the Npgsql/PostgreSQL provider with Microsoft.Data.Sqlite schema initialization, transactional conversation persistence, and live SQLite integration tests"
+    - id: IMP-CAP-CHAT-API-002
+      status: in_progress
+      description: "Implement authenticated and idempotent Local Host conversation endpoints, typed Client integration, and WinUI workflow"
+    - id: IMP-CAP-LOCAL-HOST-004
+      status: complete
+      description: "Compose the singleton SQLite writer into a loopback Local Host, add Bearer/Host/Origin/ETag/idempotency enforcement, expose the bounded conversation persistence API, and add the typed Client path"
+    - id: IMP-CAP-ENDPOINT-DISCOVERY-005
+      status: complete
+      description: "Publish current-user protected endpoint metadata and an opaque session-token reference, validate process identity and Host health in the typed Client, and clean up lifecycle-owned discovery files safely"
+    - id: IMP-CAP-RUN-QUEUE-006
+      status: complete
+      description: "Create Chat mutation, immutable configuration snapshot, accepted Run, first Run event, outbox message, and queued work item atomically; expose Run snapshot, cancellation, and resumable SSE through Host and typed Client"
   review:
     - id: REV-CAP-001
       status: pending
@@ -120,11 +160,11 @@ findings: []
 defects: []
 
 loop_control:
-  phase_return_count: 0
+  phase_return_count: 1
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: null
+  last_root_cause: "explicit human product decision changed the authoritative persistence technology from PostgreSQL/pgvector to SQLite"
 
 specification_evidence:
   changed_files:
@@ -138,7 +178,7 @@ specification_evidence:
     - .agents/profiles/local-api.md
     - .agents/profiles/local-model-runtime.md
     - .agents/profiles/agent-orchestration.md
-    - .agents/profiles/postgresql-pgvector.md
+    - .agents/profiles/sqlite-local-storage.md
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
   checks:
@@ -148,17 +188,185 @@ specification_evidence:
     - "PASS: all relative Markdown document links resolve to existing files"
     - "PASS: requirement/acceptance/architecture identifiers have no duplicate definitions within docs"
     - "PASS: no LM Studio/LMStudio or configured-catalog placeholder remains in docs or affected profiles"
+    - "PASS: PostgreSQL/pgvector references were removed from application persistence, packaging, database, queue, backup, restore, and operations design; retained PostgreSQL references are explicitly external Tool capability only"
+    - "PASS: SQLite first-run, single-writer, WAL/foreign-key/durability settings, failure states, Online Backup, integrity validation, FTS5, and rebuildable vector-index boundaries are defined"
+    - "PASS: Markdown code fences are balanced, contiguous table pipe counts are consistent, and relative Markdown links resolve in all affected documents/profiles"
+    - "PASS: git diff --check reports no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
     - "NOT RUN: independent Review-role and Test-role verification; current work only completed the Specification gate"
-    - "NOT AVAILABLE: git diff/build identity because the workspace is not a Git repository"
+    - "PASS: repository worktree identity was available; unrelated pre-existing user changes were preserved and no commit/revision was created by Specification"
   known_limitations:
-    - "Production implementation, independent review, Test-role execution, runtime/hardware tests, packaging tests, and Human verification remain pending."
+    - "Superseded by later Implementation evidence: the prior Npgsql repository, PostgreSQL migration, and package reference have now been replaced with Microsoft.Data.Sqlite."
+    - "Independent Review-role and Test-role verification, runtime, clean-machine packaging, migration interruption, backup/restore, and Human verification remain pending."
     - "VLM limits, Runtime-specific Reasoning mapping, Hugging Face proxy/mirror policy, and learned-policy promotion thresholds remain explicit open decisions."
+    - "The MVP bounded exact-search corpus limit and any bundled large-corpus vector adapter require ADR-015 before that RAG slice."
 
 implementation_evidence:
-  changed_files: []
-  commands: []
-  test_results: []
-  known_limitations: []
+  changed_files:
+    - AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx
+    - AIOrchestrationWindowsApp/Directory.Packages.props
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Common/DomainException.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Common/EntityIds.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Projects/Project.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ConversationModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatConversation.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Routing/DeterministicRoutingPolicy.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Api/ApiContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Security/CurrentUserFileAccess.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Routing/RoutingContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Common/ApplicationAbstractions.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IIdempotencyStore.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/AiOrchestration.Infrastructure.Persistence.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/001_sqlite_conversation_routing_foundation.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/002_local_api_idempotency.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/003_run_queue_outbox.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteSchema.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqlitePersistenceException.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostOptions.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostEndpointPublisher.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalApiPipeline.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/IdempotencyExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ConversationEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RunEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalHostDiscovery.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/ConversationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RoutingPolicyTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/ConversationServiceTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostConversationApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostEndpointDiscoveryTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RunPersistenceApiTests.cs
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+  removed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/001_conversation_routing_foundation.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/PostgresSchema.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/PostgresConversationRepository.cs
+  commands:
+    - "PASS: dotnet restore .\\AIOrchestrationWindowsApp.slnx (approved network retry after sandbox NU1301 socket denial)"
+    - "PASS: dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore"
+    - "PASS: dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore"
+    - "PASS: dotnet format .\\AIOrchestrationWindowsApp.slnx --no-restore --include <changed C# files> --verify-no-changes"
+    - "FAIL, scoped and not treated as a product defect: whole-solution dotnet format --verify-no-changes reports pre-existing line-ending, charset, and import-order differences in unchanged skeleton files; no unrelated files were reformatted"
+    - "FAIL, environment-only: initial Microsoft.Data.Sqlite restore in the sandbox returned NU1301 due to socket permission; the approved network retry passed"
+    - "FAIL then PASS on correction attempt 1: the first SQLite build exposed a SqliteTransaction typing error; the transaction construction was corrected and the next build passed"
+    - "PASS: scoped dotnet format and --verify-no-changes completed for the four SQLite implementation/test C# files"
+    - "PASS: rg found no Npgsql, PostgresSchema, PostgresConversationRepository, PostgreSQL DDL type, or prior schema-qualified table references in production/test sources outside bin/obj"
+    - "PASS: final dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 18 tests"
+    - "PASS: git diff --check reported no whitespace errors; pre-existing line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on correction attempt 1: the first Local Host build found one Client string-overload mismatch and two missing Fake repository members; the scoped corrections restored a 0-warning build"
+    - "PASS: dotnet test .\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --configuration Debug passed all 12 live SQLite/HTTP integration tests"
+    - "PASS: final dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Host/Client integration"
+    - "PASS: final dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 24 tests"
+    - "PASS: scoped dotnet format and --verify-no-changes completed for changed C# files; Program.cs was normalized to repository LF after formatter CRLF conversion"
+    - "PASS: project-reference scan and the full test suite found no Client/Desktop/CLI dependency on Application, Domain, or Persistence"
+    - "PASS: affected Markdown documents have balanced code fences and git diff --check reports no whitespace errors"
+    - "FAIL then PASS on correction attempt 1: the first endpoint-discovery build emitted Windows-platform analyzer warnings for ACL APIs; a runtime Windows guard with narrowly scoped analyzer suppression restored a 0-warning build without weakening the Windows-only policy"
+    - "FAIL then PASS on correction attempt 1: an unavailable span helper used for opaque token-reference validation caused two compile errors; explicit lowercase hexadecimal validation replaced it and the next build passed"
+    - "PASS: dotnet test .\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --configuration Debug --no-restore passed all 19 live SQLite/HTTP/Windows ACL integration tests"
+    - "PASS: scoped dotnet format and --verify-no-changes completed for the seven endpoint discovery implementation/test C# files"
+    - "PASS: final dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after endpoint discovery integration"
+    - "PASS: final dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 31 tests"
+    - "PASS: final git diff --check reported no whitespace errors after Program.cs line-ending normalization; existing repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on correction attempt 1: the first Run lifecycle build exposed four expected test-double/contract adaptation errors; the test fixtures were updated for the approved atomic Run-start contract and the next build passed"
+    - "FAIL then PASS on correction attempt 1: the first Schema v3 integration run retained two obsolete Schema v2 expectations; the migration assertions were updated and the next run passed"
+    - "FAIL then PASS, test-only correction: the cancellation integration assertion expected the wrong work-state tuple; the assertion was corrected to the persisted approved behavior and the next run passed"
+    - "PASS: dotnet test .\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --configuration Debug --no-restore passed all 24 SQLite/HTTP/Run/SSE integration tests after strengthening the Schema v1-to-v3 migration scenario"
+    - "PASS: scoped dotnet format and --verify-no-changes completed for the Run lifecycle implementation and test files"
+    - "PASS: final dotnet build .\\AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\\AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build passed all 39 tests"
+    - "PASS: project-reference scan confirmed Client references Contracts only and Desktop/CLI reference Client and Contracts without direct Application, Domain, or Persistence dependencies"
+    - "PASS: final git diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+  test_results:
+    - "PASS: solution build completed with 0 warnings and 0 errors, including the x64 WinUI Desktop project"
+    - "PASS: 24 automated tests passed: Domain 7, Application 2, Contract 1, Desktop 1, Security 1, Integration 12"
+    - "PASS: immutable message editing creates a new branch and replacement message without mutating the source branch"
+    - "PASS: regeneration creates a new branch from the selected-message context while preserving the source branch"
+    - "PASS: prompt versions are append-only and image metadata rejects unsupported media, invalid dimensions, invalid sizes, and multi-frame inputs"
+    - "PASS: deterministic routing rejects an empty eligible set, orders by score, and uses an ordinal candidate-key tie-break"
+    - "PASS: optimistic conversation version conflicts are surfaced by the Application service test double"
+    - "PASS: live SQLite fresh-database and repeated initialization verified WAL, foreign_keys=ON, synchronous=FULL, user_version=2, and quick_check=ok"
+    - "PASS: Project, Chat, Prompt, immutable Message, and Image metadata were restored after repository recreation"
+    - "PASS: a stale optimistic write raised a visible conflict and rolled back its immutable message insert"
+    - "PASS: two competing writes through one repository instance produced one commit and one conflict"
+    - "PASS: project scope isolation returned no chat for the wrong Project ID"
+    - "PASS: an external immediate write lock produced bounded SQLITE_BUSY_OR_LOCKED failure marked retryable, with no committed write"
+    - "PASS: Local Host binds an ephemeral IPv4 loopback port, initializes SQLite Schema v2, and registers one singleton SqliteConversationRepository instance for both conversation and idempotency writes"
+    - "PASS: missing/rotated Bearer token, non-loopback Host, and non-loopback Origin are rejected before mutation; public errors omit the token and stack details"
+    - "PASS: typed Client create/get/prompt/message/edit/regenerate calls propagate Bearer, Idempotency-Key, If-Match/ETag, correlation, normalized errors, and cancellation over HTTP"
+    - "PASS: same-key/same-hash responses replay without duplicate rows, same-key/different-hash returns 409, in-progress state remains distinct, and safely rolled-back precondition failure releases its reservation"
+    - "PASS: Host restart with the same DB and a rotated token restores the versioned Chat while rejecting the previous token"
+    - "PASS: simulated Schema v1 storage upgrades idempotently to v2 and creates ops_idempotency_records"
+    - "PASS: 31 automated tests passed: Domain 7, Application 2, Contract 1, Desktop 1, Security 1, Integration 19"
+    - "PASS: the running Host atomically publishes base_url, process_id, started_at, opaque token_ref, and api_version only after its IPv4 loopback listener starts; endpoint JSON does not contain the session token"
+    - "PASS: the endpoint directory, endpoint file, and token reference use protected Windows ACLs with current-user-only read access; discovery rejects an unprotected directory/file"
+    - "PASS: typed Client discovery validates endpoint shape, exact IPv4 loopback API path, live process ID/start time, two-second liveness response, protected opaque token reference, and minimum token length before authenticated API use"
+    - "PASS: stale process metadata is rejected before token access, a stopped Host is rejected as unhealthy, and a path-traversing token reference is rejected"
+    - "PASS: token rotation removes the superseded token, an older registration cannot delete a newer endpoint, and the owning registration removes its endpoint/token on normal disposal"
+    - "PASS: LocalHostOptions string formatting redacts the database connection string and session token"
+    - "PASS: 39 automated tests passed: Domain 9, Application 3, Contract 1, Desktop 1, Security 1, Integration 24"
+    - "PASS: Schema v3 creates immutable configuration snapshots, Runs, ordered Run events, outbox messages, and queued work items; a simulated Schema v1 store migrates idempotently to v3"
+    - "PASS: message append, edit, and regeneration atomically commit the Chat mutation, configuration snapshot, accepted Run, sequence-1 event, outbox row, and queued work item before returning HTTP 202"
+    - "PASS: identical Idempotency-Key replay returns the stored 202 body without duplicate lifecycle rows; invalid prompt and stale Chat version create no lifecycle rows"
+    - "PASS: a forced lifecycle constraint failure rolls back Chat, message, snapshot, Run, event, outbox, and work rows together"
+    - "PASS: Run cancellation atomically increments the Run version, writes the next event/outbox row, cancels queued work, replays idempotently, and rejects a new cancellation of a terminal Run"
+    - "PASS: authenticated SSE emits persisted public events in sequence order, resumes after a supplied cursor, emits transport-only heartbeats, and closes after terminal delivery"
+    - "PASS: repository/Host recreation restores the accepted or cancelled Run, event sequence, outbox, and work state from SQLite"
+    - "NOT RUN: WinUI runtime workflow, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
+    - "NOT RUN: disk-full, corrupt-database recovery, interrupted migration, Online Backup/Restore, clean-machine installation, and database/data/backup current-user ACL verification"
+  transition_matrix:
+    - "Create chat: no chat -> initial branch and version 0; writer ConversationService; repository transaction persists aggregate snapshot"
+    - "Add prompt: version N -> version N+1 with append-only prompt row and current prompt pointer; one repository transaction"
+    - "Add message: active branch -> append immutable message and attachment metadata; one repository transaction"
+    - "Edit message: source branch remains immutable -> append child branch and replacement message; one repository transaction"
+    - "Regenerate: source branch remains immutable -> append child branch containing context before the selected message; one repository transaction"
+    - "Concurrent save: expected version mismatch -> visible concurrency failure and transaction rollback"
+    - "Process restart: a recreated SQLite repository reconstructs the persisted aggregate from the same database file"
+    - "Idempotency first delivery: absent key -> in_progress reservation -> business write -> completed response; reservation and terminal response are durable SQLite records owned by the Host writer"
+    - "Idempotency replay: completed key plus identical request hash -> stored status/body replay without repeating the business write"
+    - "Idempotency conflict: existing key plus different request hash -> visible HTTP 409 with no business write"
+    - "Idempotency uncertain recovery: in_progress key after interrupted or ambiguous execution -> visible retryable conflict and no automatic duplicate execution"
+    - "Optimistic API write: matching If-Match -> aggregate version advances once; stale If-Match -> HTTP 412 and no immutable row/event insertion"
+    - "Authentication: valid current Host token -> authorized request; missing, invalid, or rotated token -> HTTP 401 before Application or SQLite mutation"
+    - "Endpoint publication: Host not started -> no discoverable endpoint; loopback listener started and token file protected -> endpoint metadata is atomically published last"
+    - "Endpoint trust: protected endpoint plus matching live process identity and healthy loopback Host -> resolve the protected opaque token reference and create the typed Client"
+    - "Endpoint rejection: inaccessible or wrong-ACL file, invalid metadata, stale/reused process ID, non-loopback base URL, unhealthy Host, or unsafe token reference -> visible discovery failure before an authenticated API call"
+    - "Endpoint rotation: a newer Host publication replaces endpoint metadata; shutdown of an older registration removes only its own token and never deletes the newer endpoint"
+    - "Endpoint shutdown: the owning Host registration removes its endpoint and token reference; interrupted termination may leave stale files that clients reject through process/health validation"
+    - "Run start commit: matching Chat version -> immutable message/branch mutation plus config snapshot, accepted Run version 0, run.accepted.v1 sequence 1, outbox row, and queued work item commit in one SQLite transaction -> HTTP 202"
+    - "Run start rollback: stale Chat version, invalid branch/message/prompt input, SQLite failure, or cancellation before commit -> no new Chat mutation, Run, event, outbox, or work-item row and no accepted response"
+    - "Run start replay: completed Idempotency-Key plus identical request hash -> the stored 202 response replays without creating a second message, branch, Run, event, outbox, or work item"
+    - "Run cancellation: nonterminal Run -> cancelled version increment plus run.phase.changed.v1 next sequence, outbox row, and queued/running work cancellation in one transaction; terminal Run -> visible conflict without a new event"
+    - "SSE resume: after_sequence N -> public Run events with sequence greater than N in ascending order; heartbeat comments are transport-only; terminal Run closes after persisted events are delivered"
+    - "Run restart recovery: Run snapshot, event sequence, outbox, and queued/cancelled work remain reconstructable from SQLite after Host/repository recreation"
+  known_limitations:
+    - "This is the first bounded implementation slice, not completion of AO-CAPABILITY-EXPANSION-003."
+    - "The bounded Local Host conversation endpoints now enforce session authorization, Host/Origin validation, ETag, durable idempotency, atomic Run start, Run snapshot/cancellation, and resumable SSE, but the complete Chat execution workflow is not finished."
+    - "Image support currently validates and persists trusted metadata contracts only; byte decoding, maximum-size policy, encryption, and artifact storage remain pending ADR-012 and ADR-005 boundaries."
+    - "Routing schemas and deterministic policy contracts exist, but runtime decision/outcome recording and policy lifecycle wiring remain pending ADR-013."
+    - "The exact deterministic scoring weights remain a versioned policy concern; the implemented policy consumes hard-filtered eligible candidates and applies deterministic ordering."
+    - "Endpoint discovery is verified with a real loopback Kestrel listener and Windows ACLs inside the integration-test process; separately launched packaged-Host and clean-Windows-user verification remain pending."
+    - "Message append/edit/regeneration create durable accepted Runs, events, outbox messages, and queued work with Run snapshot/cancellation/SSE access, but Worker acquisition, routing/model/tool execution, completion/failure transitions, and outbox dispatch are not implemented."
+    - "The typed Client is implemented and integration-tested, but no WinUI ViewModel or CLI command is wired to it yet."
+    - "Idempotency reservation and business mutation are separate short transactions; an interruption after business commit but before response completion intentionally leaves in_progress and requires reconciliation instead of automatic replay."
+    - "Online Backup/Restore, disk-full handling, corruption recovery, interrupted migration recovery, and clean-machine/MSIX verification remain pending."
+    - "FTS/vector indexing is not implemented; the derived vector adapter remains gated by ADR-015."
 
 review_evidence:
   reviewed_revision: null
@@ -191,13 +399,18 @@ handoff:
     - docs/detailed-design.md
     - docs/api-and-external-integration-specification.md
     - docs/database-design.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/sqlite-local-storage.md
   unresolved:
+    - "Wire the typed LocalApiClient into WinUI Chat ViewModel and later CLI commands without introducing direct persistence dependencies."
+    - "Implement authenticated Worker acquisition/lease, Run execution transitions, routing/model/tool execution, durable completion/failure events, and outbox dispatch."
     - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
-    - "Production code is not changed by this documentation work item yet."
-  first_next_action: "Implement the MVP foundation as bounded vertical slices, starting with immutable Chat/Prompt/Image persistence and the deterministic Routing Policy/Event contracts before learned routing."
+    - "Approve ADR-015 candidate limit/vector adapter before the large-corpus RAG implementation slice; bounded exact search may proceed earlier."
+    - "Execute disk-full, corrupt-database, migration interruption, Online Backup/Restore, database/data/backup current-user ACL, and clean-machine packaging tests before approving persistence behavior."
+  first_next_action: "Wire the discovery-created LocalApiClient into the WinUI Chat ViewModel for Run start, ordered SSE reconnect, cancellation, and visible errors without direct SQLite access."
 
 progress_reporting:
-  current: "Specification and documentation synchronization are complete; implementation is pending for the documented MVP vertical slices"
+  current: "Durable Run/Event/Outbox/work-item creation, cancellation, and resumable SSE are implemented with a 0-warning build and all 39 automated tests passing; WinUI/CLI wiring, Worker execution/outbox dispatch, recovery/backup/packaging, Review, Test, and Human evidence remain pending"
   history:
     - phase: intake
       result: pass
@@ -205,3 +418,24 @@ progress_reporting:
     - phase: specification
       result: pass
       summary: "Updated six normative/human-facing documents and seven technical profiles for VLM, Reasoning controls, Startup Task, advanced Chat, Hugging Face, CLI Chat/Log, and learned-routing foundations; static documentation checks passed."
+    - phase: implementation
+      result: in_progress
+      summary: "Implemented the first bounded foundation slice for immutable conversations, prompt versions, attachment metadata, deterministic routing, and PostgreSQL persistence; build and 13 automated tests pass while runtime/API/UI/database evidence remains pending."
+    - phase: implementation
+      result: returned_to_specification
+      summary: "The Human changed the authoritative local store from PostgreSQL/pgvector to SQLite; stopped further implementation and returned for persistence, queue, RAG, packaging, and recovery redesign."
+    - phase: specification
+      result: pass
+      summary: "Updated six normative documents and persistence/operations profiles for application-managed SQLite, Local Host single-writer transactions, external-DB-free installation, Online Backup/Restore, FTS5, and rebuildable vector indexes; static documentation checks passed."
+    - phase: implementation
+      result: in_progress
+      summary: "Replaced Npgsql/PostgreSQL production persistence with Microsoft.Data.Sqlite, added STRICT schema initialization and transactional repository behavior, and passed a 0-warning build plus all 18 automated tests including six live SQLite integration scenarios; Host/API/UI and recovery/backup/packaging evidence remain pending."
+    - phase: implementation
+      result: in_progress
+      summary: "Composed the singleton SQLite writer into an IPv4-loopback Local Host; added Bearer, Host/Origin, ETag, durable idempotency, normalized errors, bounded conversation persistence endpoints, and a loopback-only typed Client; build has 0 warnings/errors and all 24 tests pass, while endpoint discovery, durable Run/SSE, WinUI/CLI, recovery, backup, packaging, Review, Test, and Human gates remain pending."
+    - phase: implementation
+      result: in_progress
+      summary: "Added atomic current-user-protected endpoint/token publication, PID/start-time and liveness validation, safe opaque token resolution, rotation-safe lifecycle cleanup, and typed Client discovery; build has 0 warnings/errors and all 31 tests pass, while durable Run/SSE, WinUI/CLI wiring, recovery, packaging, Review, Test, and Human gates remain pending."
+    - phase: implementation
+      result: in_progress
+      summary: "Added Schema v3 durable configuration snapshots, Runs, ordered events, outbox, and queued work; message/edit/regeneration now commit lifecycle state atomically and return 202, with idempotent cancellation, restart recovery, resumable SSE, and typed Client support; build has 0 warnings/errors and all 39 tests pass, while WinUI/CLI, Worker execution/outbox dispatch, recovery, packaging, Review, Test, and Human gates remain pending."

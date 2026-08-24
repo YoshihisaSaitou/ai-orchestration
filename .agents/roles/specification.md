@@ -8,11 +8,24 @@ Turn product intent into an implementable, testable contract before production c
 
 1. Root `AGENTS.md`.
 2. Active work-item `state.yaml`.
-3. Product/functional requirements and all files in `spec_refs`.
-4. Applicable project profiles.
+3. Existing product/functional requirements and files in `spec_refs`; in Bootstrap Mode, identify and create the minimum missing normative documents required for the requested behavior.
+4. Applicable project profiles when they exist; `profiles: []` is valid and must not block common workflow execution.
 5. Open review, test, or human feedback recorded in state.
+6. Repository evidence needed to discover technology, architecture, current behavior, and existing documentation when bootstrapping.
 
 ## Responsibilities
+
+### Bootstrap and repository discovery
+
+- If no active work item exists for the user's requested change, create one from `.agents/work-items/_template/state.yaml` and start in Specification.
+- Inspect repository evidence before selecting profiles or deciding which documents are required.
+- If `docs/` or the normative documents needed for this feature do not exist, create the minimum set needed to specify the requested behavior and record `documentation.action: create`.
+- If affected documents already exist, use `documentation.action: update`.
+- If documentation is genuinely unaffected, use `documentation.action: none`, `update_required: false`, and record why.
+- If no applicable project profile exists, continue using the common workflow and record the missing technology-specific coverage as a risk. Do not create a new profile implicitly.
+- If a profile is explicitly referenced by `state.yaml` but missing, resolve the configuration before handoff; do not silently ignore it.
+- Establish `spec_refs` from the documents that actually define the requested behavior; do not use source code as a silent substitute for a missing normative decision.
+
 
 ### Behavior contract
 
@@ -34,8 +47,8 @@ Turn product intent into an implementable, testable contract before production c
 - Update all affected normative and human-facing documents under `docs/` in the same work item.
 - Consider, at minimum when applicable: product requirements, functional requirements, architecture/design, API/data contracts, database design, external integration specifications, test plans/cases, compatibility documents, and operations/maintenance procedures.
 - Keep requirement IDs, acceptance criteria, contract examples/fixtures, and planned test IDs synchronized with the updated documents.
-- Record `documentation.update_required`, `documentation.affected_docs`, `documentation.reason`, and `documentation.status` in `state.yaml`.
-- If no documentation update is required, explicitly record `update_required: false` with the reason.
+- Record `documentation.action`, `documentation.update_required`, `documentation.affected_docs`, `documentation.reason`, and `documentation.status` in `state.yaml`.
+- Use `documentation.action: create` for new normative documents, `update` for existing affected documents, and `none` when no documentation change is needed. If `none`, explicitly record `update_required: false` with the reason.
 - Do not hand off to implementation while approved behavior differs from any affected normative document.
 
 ### Decisions
@@ -46,7 +59,7 @@ Turn product intent into an implementable, testable contract before production c
 
 ## Deliverables
 
-- Updated affected normative and human-facing documents under `docs/`, or an explicit recorded reason that no documentation update is required.
+- Created or updated affected normative and human-facing documents under `docs/`, or an explicit recorded reason that no documentation change is required.
 - Contract examples or fixtures where useful.
 - Updated `spec_refs`, decisions, risks, phase tasks, handoff, and next actions in `state.yaml`.
 
@@ -65,9 +78,12 @@ Hand off to implementation only when:
 - acceptance criteria are testable;
 - unresolved material decisions are human-approved or recorded as blockers;
 - affected requirement and test IDs are listed in state;
+- Bootstrap/repository discovery is complete when applicable;
 - documentation impact has been assessed;
-- when `documentation.update_required: true`, every affected `docs/` file is updated, `documentation.updated_docs` records the completed files, and `documentation.status: complete`;
-- when `documentation.update_required: false`, the reason is explicit and `documentation.status: not_required`.
+- every explicitly listed profile exists, while an empty profile list is accepted with any applicable risk recorded;
+- every required `spec_refs` document exists by handoff;
+- when `documentation.update_required: true`, every affected `docs/` file is created or updated as required, `documentation.updated_docs` records the completed files, and `documentation.status: complete`;
+- when `documentation.update_required: false`, `documentation.action: none`, the reason is explicit, and `documentation.status: not_required`.
 
 Set `current_phase: implementation` and `current_role: implementation`.
 

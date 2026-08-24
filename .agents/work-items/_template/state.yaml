@@ -1,0 +1,92 @@
+work_item_id: REPLACE-ME
+summary: "Describe the requested feature, fix, or change"
+status: in_specification
+current_phase: specification
+current_role: specification
+
+bootstrap:
+  mode: true
+  repository_discovery_complete: false
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: []
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: []
+
+requirements: []
+acceptance_criteria: []
+test_ids: []
+
+documentation:
+  action: none  # create | update | none
+  update_required: false
+  affected_docs: []
+  reason: "Documentation impact not assessed yet."
+  status: pending  # pending | in_progress | complete | not_required
+  updated_docs: []
+
+decisions_needed: []
+risks: []
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: pending
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: []
+  review: []
+  test: []
+  human_verification: []
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: []
+  commands: []
+  test_results: []
+  transition_matrix_refs: []
+  known_limitations: []
+
+review_evidence:
+  reviewed_revision: null
+  documentation_checked: []
+  findings: []
+  recommendation: null
+
+test_evidence:
+  build_identity: null
+  environment: []
+  results: []
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: null
+  to_role: specification
+  gate_result: null
+  evidence_refs: []
+  unresolved: []
+  first_next_action: "Complete repository discovery and SPEC-001"
+
+progress_reporting:
+  current: "Bootstrap/Specification not started"

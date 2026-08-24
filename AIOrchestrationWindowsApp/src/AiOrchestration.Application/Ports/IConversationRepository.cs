@@ -1,0 +1,38 @@
+using AiOrchestration.Domain.Conversations;
+using AiOrchestration.Domain.Orchestration;
+using AiOrchestration.Domain.Projects;
+
+namespace AiOrchestration.Application.Ports;
+
+public interface IConversationRepository
+{
+    Task AddProjectAsync(Project project, CancellationToken cancellationToken);
+
+    Task<Project?> GetProjectAsync(string projectId, CancellationToken cancellationToken);
+
+    Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken);
+
+    Task<ChatConversation?> GetChatAsync(
+        string projectId,
+        string chatId,
+        CancellationToken cancellationToken);
+
+    Task<ChatConversation?> GetChatByIdAsync(
+        string chatId,
+        CancellationToken cancellationToken);
+
+    Task<ChatConversation?> GetChatByMessageIdAsync(
+        string messageId,
+        CancellationToken cancellationToken);
+
+    Task SaveChatAsync(
+        ChatConversation chat,
+        long expectedVersion,
+        CancellationToken cancellationToken);
+
+    Task SaveChatAndStartRunAsync(
+        ChatConversation chat,
+        long expectedVersion,
+        RunStartTransaction runStart,
+        CancellationToken cancellationToken);
+}

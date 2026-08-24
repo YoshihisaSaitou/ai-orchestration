@@ -39,14 +39,60 @@ docs/
 Before doing work, read in this order:
 
 1. Root `AGENTS.md` in full.
-2. The active `.agents/work-items/<work-item-id>/state.yaml` in full.
+2. The active `.agents/work-items/<work-item-id>/state.yaml` in full, or enter Bootstrap Mode and create one when the requested change has no active work item.
 3. `.agents/roles/<current_role>.md` named by `current_role`.
-4. Every profile file listed in the work item's `profiles` field, in listed order.
-5. Every file listed in the work item's `spec_refs` field before editing code or specifications.
-6. Every file listed in `documentation.affected_docs` that has not already been read.
+4. Every existing profile file listed in the work item's `profiles` field, in listed order; an explicitly listed but missing profile is a configuration error.
+5. Every existing file listed in the work item's `spec_refs` field before editing code or specifications; planned document creation is handled by Specification in Bootstrap Mode.
+6. Every existing file listed in `documentation.affected_docs` that has not already been read.
 7. Relevant production code, tests, build configuration, ADRs, and referenced evidence.
 
 The active work item is the work item intentionally selected for the current task. When more than one work item exists, do not guess which one is active; use the work item explicitly supplied by the user/session or the repository's documented selection mechanism.
+
+
+## Bootstrap mode and missing-artifact rules
+
+The workflow must also work when a repository has not yet created work-item state, project documentation, or technology profiles.
+
+Enter **Bootstrap Mode** when a user requests a new feature/change and one or more of the following is true:
+
+- no active `.agents/work-items/<work-item-id>/state.yaml` exists for the requested change;
+- the repository has no `docs/` directory or no normative document that defines the requested behavior;
+- the work item has no configured profiles and `.agents/profiles/` is absent or has no applicable profile;
+- `spec_refs` has not yet been established for the requested behavior.
+
+Bootstrap Mode is owned by the Specification role. It is not permission to skip Specification.
+
+### Bootstrap sequence
+
+1. Read `AGENTS.md` and inspect the repository structure, build files, manifests, dependency files, existing code, tests, ADRs, and any existing documentation relevant to the request.
+2. If no active work item exists, create `.agents/work-items/<work-item-id>/state.yaml` from `.agents/work-items/_template/state.yaml`, set `current_phase: specification`, `current_role: specification`, and record the user's requested outcome without inventing unresolved product decisions.
+3. Determine whether existing normative documentation covers the requested behavior.
+4. If required `docs/` files do not exist, create only the documents needed to make the requested behavior implementable and testable. Record `documentation.action: create` and list the files in `documentation.affected_docs`.
+5. If relevant documents exist and must change, set `documentation.action: update` and update them in the same work item.
+6. If no documentation change is required, set `documentation.action: none`, `update_required: false`, and record a concrete reason.
+7. Determine applicable technology/system profiles from repository evidence. Do not guess a technology solely from the user's feature wording.
+8. If an applicable profile exists, add it to `profiles`. If no applicable profile exists, continue with the common workflow, keep `profiles: []` or only the profiles that actually exist, and record a risk that technology-specific checks are not configured.
+9. Establish `spec_refs`, requirements, acceptance criteria, planned tests, documentation impact, decisions, and risks before Specification handoff.
+10. Exit Bootstrap Mode only through the normal Specification exit gate.
+
+### Missing profiles
+
+- `profiles: []` is valid. The common roles and gates remain fully active.
+- Absence of the `.agents/profiles/` directory is not by itself a blocker.
+- Do not automatically create a new profile merely because a technology is detected; a profile becomes repository policy and should be intentionally introduced.
+- When no applicable profile is configured, record the missing technology-specific coverage as a risk and proceed with the common workflow unless the missing profile is necessary to satisfy an explicit project policy.
+- If `state.yaml` explicitly lists a profile file and that file is missing, treat it as a configuration error. Do not silently ignore the intended policy; return to Specification or block until the reference is corrected or the profile is intentionally removed.
+
+### Missing documentation and spec references
+
+- Absence of `docs/` is not a reason to skip documentation. Specification creates the minimum required normative documents for the requested behavior.
+- A missing document that is intentionally being created during Bootstrap may appear in `documentation.affected_docs` and `spec_refs`; record it as a planned creation and create it before Specification handoff.
+- Outside Bootstrap/Specification, if a required `spec_refs` file is missing, do not infer its contents from code. Return to Specification or block as appropriate.
+- Existing code is evidence of current behavior, but it does not automatically become the approved normative specification when documentation is absent.
+
+### Missing role definitions
+
+The common role files under `.agents/roles/` are mandatory for this template. If the role named by `current_role` is missing, stop and report the repository configuration error; do not substitute another role.
 
 ## Instruction precedence
 
@@ -113,12 +159,12 @@ Documentation is part of the deliverable, not an optional follow-up. For every f
 
 - Specification must determine whether project documentation is affected before implementation handoff.
 - If affected, update every impacted normative or human-facing document under `docs/` in the same work item before implementation begins.
-- Record documentation impact in `state.yaml` under `documentation`, including `update_required`, `affected_docs`, `reason`, and `status`.
+- Record documentation impact in `state.yaml` under `documentation`, including `action`, `update_required`, `affected_docs`, `reason`, and `status`.
 - Update requirement IDs, functional specifications, architecture/design documents, API/data contracts, database design, test plans/cases, and operations/maintenance documents when each is affected.
 - Implementation must not knowingly implement approved behavior against stale normative documentation.
 - If implementation exposes a material behavior change or missing product decision, return to Specification before continuing that behavior change.
 - Review must verify that changed behavior, code, tests, and all affected `docs/` agree before approving handoff to Test.
-- If no documentation update is required, record `documentation.update_required: false` and a concrete reason in `state.yaml`; omission is not evidence that documentation was considered.
+- If no documentation update is required, record `documentation.action: none`, `documentation.update_required: false`, and a concrete reason in `state.yaml`; omission is not evidence that documentation was considered.
 - Use `documentation.status: complete` only when every required affected document has been updated; use `not_required` only when `update_required: false`.
 - Documentation-only corrections that do not change approved behavior may be completed in the owning phase, but must still be recorded in the work item when they are part of the change.
 

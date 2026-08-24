@@ -19,7 +19,7 @@
 | Role | Responsibility |
 |---|---|
 | End user | Project/Model選択、Approval、日常利用、問題報告 |
-| Local administrator | Install、DB、Runtime、Driver、Backup、Recovery |
+| Local administrator | Install、Storage、Runtime、Driver、Backup、Recovery |
 | Developer | Build、Migration、Test、Adapter compatibility |
 | Release manager | Version、署名、MSIX、Release note、Rollback package |
 | Security reviewer | Permission、Tool、Secret、Prompt injection、Audit review |
@@ -38,7 +38,7 @@
 | SDK | .NET 10 SDK or project-pinned later LTS |
 | Windows SDK | Project-pinned supported version |
 | Version control | Git |
-| Database | PostgreSQL + pgvector |
+| Database | Application-bundled SQLite + Microsoft.Data.Sqlite |
 | Model runtime | Project-approved local runtime implementation |
 | Shell | PowerShell 7 recommended |
 
@@ -47,10 +47,10 @@ MicrosoftのWinUI 3 quick startは必要Workload、Developer Mode、.NET SDK要�
 ### 4.2 End-user machine
 
 - Windows 11 x64
-- Application/DB/Model用の十分なDisk
+- Application/SQLite/Model用の十分なDisk
 - 選択Modelに必要なRAM/VRAM
 - GPU使用時は対応Driver
-- Local PostgreSQL + pgvector
+- Application packageに同梱されたSQLite（外部Database ServerのInstall不要）
 - 選択したLocal Model Runtime
 - Model検索/DownloadやExternal Tool利用時だけNetwork
 
@@ -66,6 +66,10 @@ ApplicationはHardware Profilerで具体的な不足量を表示する。固定�
 │   ├── appsettings.local.json
 │   └── endpoint.json
 ├── logs\
+├── data\
+│   ├── ai-orchestration.db
+│   ├── ai-orchestration.db-wal
+│   └── ai-orchestration.db-shm
 ├── artifacts\
 ├── downloads\
 │   ├── partial\
@@ -111,16 +115,15 @@ dotnet test -c Debug --no-build
 
 ### 6.3 Local database
 
-1. 対応PostgreSQL major versionをInstallする。
-2. Listen addressをLoopbackに限定する。
-3. `aiorch_migrator`, `aiorch_app`, `aiorch_readonly`, `aiorch_backup` Roleを作成する。
-4. Application DBを作成する。
-5. pgvector extensionを導入・有効化する。
-6. CredentialをWindows Secret Storeへ登録する。
-7. Migration commandでSchemaを作成する。
-8. Migration validationとHealth checkを実行する。
+1. 外部Database ServerをInstallしない。
+2. Application packageへ固定VersionのSQLite native libraryとMicrosoft.Data.Sqliteが含まれることを確認する。
+3. First runで`%LOCALAPPDATA%\AiOrchestration\data`をCurrent-user ACLで作成する。
+4. ApplicationがSQLite fileとSchemaを原子的に作成する。
+5. `journal_mode=WAL`, `foreign_keys=ON`, `synchronous=FULL`, bounded `busy_timeout`を検証する。
+6. `quick_check`、Schema version、Read/write smoke testを実行する。
+7. RAG Vector Indexが未作成の場合はSQLite正本から作成し、完了までDegradedと表示する。
 
-PasswordやConnection stringをShell history、Repository、Logへ記録しない。DB操作Commandの具体名は実装されたCLIに合わせ、Release manifestに記載する。
+DB pathをCommand line、Log、public errorへ記録しない。SQLite CLIや任意SQL ToolでApplication DBを直接操作せず、Diagnostics/Migration/BackupのApplication commandだけを使用する。
 
 ### 6.4 Developer Mode and debugging
 
@@ -135,10 +138,10 @@ PasswordやConnection stringをShell history、Repository、Logへ記録しな�
 
 - OS/architectureが対象内である。
 - MSIX署名Chainを検証できる。
-- Application/DB/Model用Diskが十分である。
+- Application/SQLite/Model用Diskが十分である。
 - 既存VersionとDB Schemaの互換性がある。
 - Backup先が利用可能である。
-- PostgreSQL/pgvectorが対応Versionである。
+- Package内SQLite/Data Provider/Vector AdapterがRelease manifestの対応Version/Hashと一致する。
 
 ### 7.2 MSIX installation
 
@@ -158,7 +161,7 @@ MSIXはWindowsのPackage identity、Install/Uninstall、Update管理を提供す
 | Step | Check/action |
 |---|---|
 | Environment | OS、CPU、RAM、GPU、VRAM、Disk |
-| Database | PostgreSQL/pgvector connection、Schema |
+| Database | SQLite file/ACL、Schema、WAL、integrity、Vector Index state |
 | Storage | Model、Artifact、Backup directory |
 | Runtime | Local Runtime detection、Loopback、API capability |
 | Network | Offline/default-deny、Proxy、Catalog permission |
@@ -225,12 +228,13 @@ Safe modeではDB write、Run開始、Model Install、Tool実行を禁止し、B
 - Model Runtime Processと異常終了回数
 - DB/Model/Artifact/Log Disk空き容量
 - Outbox/Work queue backlog
+- 期限を超えた`in_progress` Idempotency recordとReconciliation待ち
 - Backupの最終成功時刻
 - Security/Permission deniedの急増
 
 ### 9.2 Weekly checks
 
-- Database size、Table/Index growth、Autovacuum
+- SQLite DB/WAL size、page/freelist growth、WAL checkpoint、busy/locked頻度
 - Audit/Run/Artifact retention job
 - Model Directoryの未参照/partial/quarantine file
 - Catalog/Runtime AdapterのCompatibility notice
@@ -249,7 +253,7 @@ Safe modeではDB write、Run開始、Model Install、Tool実行を禁止し、B
 - Model License/Source/Revisionの棚卸し
 - Hugging Face Token/Access、Gated model権限、許可Redirect/Proxy設定の棚卸し
 - Active/Shadow Routing Policy、Feature Schema、Promotion/Rollback履歴の棚卸し
-- DB/pgvector major/minor update計画
+- SQLite/Data Provider/Vector Adapter update計画
 - Security dependency scanとSBOM更新
 
 ## 10. Monitoring
@@ -272,7 +276,7 @@ Safe modeではDB write、Run開始、Model Install、Tool実行を禁止し、B
 | Model | load time、TTFT、tokens/s、context、OOM、fallback |
 | Hardware | RAM、VRAM、GPU utilization、Disk |
 | Tool | success、timeout、denied、approval latency |
-| DB | connection、query latency、size、locks、bloat |
+| DB | open/query latency、size、WAL、busy/locked、checkpoint、integrity status |
 | RAG | ingestion failures、search latency、index size |
 | Evaluation | completion、accuracy、hallucination、citation correctness |
 | Routing | policy version、task class quality、fallback/override、regret、shadow agreement、outcome lag |
@@ -330,7 +334,7 @@ logs\routing-YYYYMMDD.jsonl
 GUIまたはCLIからSupport bundleを作成できるようにする。内容:
 
 - Application/OS/.NET/Windows App SDK Version
-- DB/Schema/pgvector Version
+- SQLite/Data Provider/Schema/Vector Adapter Version
 - Runtime/Adapter VersionとCapability
 - Redacted Config
 - Recent structured logs
@@ -429,10 +433,10 @@ Post-MVPの学習済みPolicyは、承認済み/Redaction済みDataset、Offline
 
 ### 13.1 Normal maintenance
 
-- PostgreSQL Service/Process statusを確認する。
-- Connection count、long-running transaction、lockを確認する。
-- Autovacuumが停止していないことを確認する。
-- Table/Index/pgvector sizeを監視する。
+- SQLite DB/WAL/SHM fileの存在、ACL、Size、空きDiskを確認する。
+- Local Host single-writer queue、long-running transaction、busy/locked発生を確認する。
+- WAL checkpoint状態、page count、freelist count、`quick_check`を確認する。
+- Table/Index/Vector Index sizeと正本Hash整合性を監視する。
 - Migration historyとApplication buildを整合させる。
 - Application DBへの外部Tool直接接続を禁止する。
 
@@ -442,7 +446,7 @@ Post-MVPの学習済みPolicyは、承認済み/Redaction済みDataset、Offline
 2. Nonterminal RunをPause/Checkpointする。
 3. Backupを作成・検証する。
 4. 対象Versionと空き容量を確認する。
-5. Migration用RoleでMigrationを適用する。
+5. Local Hostを停止し、Application Migration serviceだけでMigrationを適用する。
 6. Schema validationとRead/write smoke testを行う。
 7. Worker/Hostを再起動する。
 8. Health、Queue、代表Runを確認する。
@@ -450,7 +454,7 @@ Post-MVPの学習済みPolicyは、承認済み/Redaction済みDataset、Offline
 
 失敗時に同じMigrationを無条件反復しない。Error code、DB状態、Migrationの冪等性を確認する。
 
-### 13.3 pgvector/reindex
+### 13.3 Vector index rebuild
 
 - Embedding ProfileごとにDimensionとIndexを確認する。
 - 新Embedding Modelは新Profileとして作成する。
@@ -464,7 +468,7 @@ Post-MVPの学習済みPolicyは、承認済み/Redaction済みDataset、Offline
 
 | Type | Frequency | Retention |
 |---|---|---|
-| Database full/logical | Daily | 7 daily + configurable weekly |
+| SQLite online snapshot | Daily | 7 daily + configurable weekly |
 | Config/manifest | On change + daily | Same as DB |
 | Artifact incremental | Daily | Data policy |
 | Pre-update/pre-migration | Every change | Until update accepted |
@@ -498,7 +502,7 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 ### 15.1 Preconditions
 
 - Restore対象BackupのChecksumが有効。
-- Application、PostgreSQL、pgvector Versionが対応。
+- Application、SQLite/Data Provider、Schema、Vector Adapter Versionが対応。
 - Restore先は空または退避済み。
 - 現在DataのBackupがある。
 - Model/Artifact Directoryの対象Pathを確認済み。
@@ -508,8 +512,8 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 1. Applicationを停止しMaintenance modeを設定する。
 2. 現在DB/Artifactを新しいBackupとして退避する。
 3. Backup manifestとChecksumを検証する。
-4. 対応VersionのPostgreSQLへDBをRestoreする。
-5. Schema/extension/Migration historyを検証する。
+4. SQLite Online Backup snapshotをTemporary locationへRestoreし、Application停止中にDB fileを原子的に切り替える。
+5. `integrity_check`、Schema/Vector Adapter/Migration historyを検証する。
 6. ArtifactをTemporary locationへRestoreしHashを検証する。
 7. AtomicにArtifact locationを切り替える。
 8. Model manifestとLocal filesをReconcileする。
@@ -566,12 +570,13 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 ### 17.2 Database unavailable
 
 1. 新規Run受付を停止する。
-2. PostgreSQL Process/Serviceを確認する。
-3. Loopback/Port、Credential reference、Diskを確認する。
-4. DB LogでCrash/Recovery/Corruptionを確認する。
-5. 正常停止なら再起動する。
-6. Corruption疑いなら書き込みを再開せずRestore判断を行う。
-7. 復旧後にLease/OutboxをReconcileする。
+2. Local Host single-writer processとDB file/ACLを確認する。
+3. Disk、WAL/SHM、Schema compatibility、別ProcessによるFile lockを確認する。
+4. Application LogでBusy/Full/I/O/Corrupt/Migration errorを確認する。
+5. 一時的なLockなら原因Processを安全に停止し、上限付きで再試行する。
+6. Corruption疑いなら現在Fileを上書きせず書き込みを停止し、`integrity_check`とRestore判断を行う。
+7. 復旧後にWAL、Lease、Outbox、Vector IndexをReconcileする。
+8. `in_progress` Idempotency recordは対応Aggregate/Event/Correlation IDを照合し、結果確定前に削除または再実行しない。
 
 ### 17.3 Model cannot load / OOM
 
@@ -719,7 +724,7 @@ Applicationは推定値と実測Peakを分けて保存する。
 - MSIXをWindows標準手順でUninstallする。
 - User DataとModel fileを自動削除しない。
 - Uninstall後に残存Data一覧と削除手順を提示する。
-- PostgreSQLを他Applicationが使用していないことを確認せず削除しない。
+- SQLite DB/WAL/SHMはUser Dataとして保持し、明示的なData deletion承認なしに削除しない。
 
 ### 20.3 Data destruction
 
@@ -729,7 +734,7 @@ Physical deletionは対象Project、DB、Artifact、Model、Backupを個別に�
 
 - Clean Windows environmentへMSIXをInstallできる
 - First-run checkが不足Componentを明確に表示する
-- Local Host/Model/DBがLoopbackだけでListenする
+- Local Host/ModelがLoopbackだけでListenし、SQLiteはNetwork listenerを持たない
 - Offlineで基本Runが完了する
 - Model Download/Install/Probe/Removeが安全に行える
 - Hugging Face検索/Repository URLから不変Commitを解決し、Gated/License/Checksum/Redirectを安全に扱える
