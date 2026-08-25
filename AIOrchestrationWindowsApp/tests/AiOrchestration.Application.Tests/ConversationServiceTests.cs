@@ -67,6 +67,36 @@ public sealed class ConversationServiceTests
         Assert.Equal("queued", repository.RunStart.WorkItem.State);
     }
 
+    [Fact]
+    public async Task ChatFolderMovePreservesChatIdentityAndRejectsAnotherProjectFolder()
+    {
+        var repository = new FakeConversationRepository();
+        var service = new ConversationService(repository, new FixedClock(), new SequenceIdGenerator());
+        var project = await service.CreateProjectAsync(new CreateProjectRequestV1("Project"), default);
+        var chat = await service.CreateChatAsync(project.Id, new CreateChatRequestV1("Chat"), default);
+        var folder = await service.CreateChatFolderAsync(
+            project.Id,
+            new CreateChatFolderRequestV1("Research", 2),
+            default);
+
+        var moved = await service.MoveChatAsync(
+            chat.Id,
+            chat.Version,
+            new MoveChatRequestV1(folder.Id),
+            default);
+
+        Assert.Equal(chat.Id, moved.Id);
+        Assert.Equal(chat.ActiveBranchId, moved.ActiveBranchId);
+        Assert.Equal(folder.Id, moved.ChatFolderId);
+        var foreign = ChatFolder.Create("cfd_foreign", "prj_foreign", "Foreign", 0, new FixedClock().UtcNow);
+        await repository.AddChatFolderAsync(foreign, default);
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.MoveChatAsync(
+            chat.Id,
+            moved.Version,
+            new MoveChatRequestV1(foreign.Id),
+            default));
+    }
+
     private sealed class FixedClock : IClock
     {
         public DateTimeOffset UtcNow => new(2026, 8, 24, 0, 0, 0, TimeSpan.Zero);
@@ -82,6 +112,7 @@ public sealed class ConversationServiceTests
     private sealed class FakeConversationRepository : IConversationRepository
     {
         private Project? _project;
+        private readonly List<ChatFolder> _folders = [];
 
         public ChatConversation Chat { get; private set; } = null!;
 
@@ -95,6 +126,30 @@ public sealed class ConversationServiceTests
 
         public Task<Project?> GetProjectAsync(string projectId, CancellationToken cancellationToken) =>
             Task.FromResult(_project?.Id == projectId ? _project : null);
+
+        public Task AddChatFolderAsync(ChatFolder folder, CancellationToken cancellationToken)
+        {
+            _folders.Add(folder);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<ChatFolder>> ListChatFoldersAsync(string projectId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<ChatFolder>>([.. _folders.Where(folder => folder.ProjectId == projectId)]);
+
+        public Task<ChatFolder?> GetChatFolderAsync(string projectId, string folderId, CancellationToken cancellationToken) =>
+            Task.FromResult(_folders.SingleOrDefault(folder => folder.ProjectId == projectId && folder.Id == folderId));
+
+        public Task<ChatFolder?> GetChatFolderByIdAsync(string folderId, CancellationToken cancellationToken) =>
+            Task.FromResult(_folders.SingleOrDefault(folder => folder.Id == folderId));
+
+        public Task SaveChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+
+        public Task DeleteChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken)
+        {
+            _folders.Remove(folder);
+            return Task.CompletedTask;
+        }
 
         public Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken)
         {

@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AiOrchestration.Client\AiOrchestration.Client.csproj" />
     <ProjectReference Include="..\..\src\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\AiOrchestration.Presentation\AiOrchestration.Presentation.csproj" />
   </ItemGroup>
 
   <ItemGroup>

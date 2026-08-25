@@ -143,6 +143,18 @@ phase_tasks:
     - id: IMP-CAP-RUN-QUEUE-006
       status: complete
       description: "Create Chat mutation, immutable configuration snapshot, accepted Run, first Run event, outbox message, and queued work item atomically; expose Run snapshot, cancellation, and resumable SSE through Host and typed Client"
+    - id: IMP-CAP-WINUI-CHAT-007
+      status: complete
+      description: "Wire endpoint discovery and ILocalApiClient into a built-in MVVM Chat surface with validated Run start, ordered SSE resume, explicit cancellation, visible errors, and disposal-safe UI dispatch"
+    - id: IMP-CAP-WINUI-ADVANCED-008
+      status: complete
+      description: "Add existing System Prompt Version selection, immutable edit/regeneration branch commands, and responsive shared-state Split View behavior to the WinUI Chat surface"
+    - id: IMP-CAP-CHAT-FOLDERS-009
+      status: complete
+      description: "Add Project-scoped Chat Folder persistence, Local Host/typed Client use cases, and Desktop organization actions without changing Chat or Run identity"
+    - id: IMP-CAP-CLI-CHAT-010
+      status: complete
+      description: "Add versioned CLI interactive Chat through endpoint discovery and the typed Client with multi-turn Run start, resumable SSE, current-Run cancellation, and documented exit behavior"
   review:
     - id: REV-CAP-001
       status: pending
@@ -208,6 +220,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Common/EntityIds.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Projects/Project.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ConversationModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatFolder.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatConversation.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Routing/DeterministicRoutingPolicy.cs
@@ -227,6 +240,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/001_sqlite_conversation_routing_foundation.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/002_local_api_idempotency.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/003_run_queue_outbox.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/004_chat_folders.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteSchema.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqlitePersistenceException.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
@@ -240,6 +254,21 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RunEndpoints.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalHostDiscovery.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/CliApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/CliCommandLine.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/CliConsole.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/Properties/AssemblyInfo.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AiOrchestration.Presentation.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AsyncCommand.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/IUiDispatcher.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/Properties/AssemblyInfo.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/App.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/Presentation/DispatcherQueueUiDispatcher.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/ConversationTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RoutingPolicyTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
@@ -249,6 +278,12 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostConversationApiTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostEndpointDiscoveryTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RunPersistenceApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/AiOrchestration.Cli.Tests.csproj
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/CliApplicationTests.cs
+    - docs/basic-design.md
     - docs/detailed-design.md
     - docs/database-design.md
     - docs/api-and-external-integration-specification.md
@@ -293,6 +328,34 @@ implementation_evidence:
     - "PASS: final dotnet test .\\AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build passed all 39 tests"
     - "PASS: project-reference scan confirmed Client references Contracts only and Desktop/CLI reference Client and Contracts without direct Application, Domain, or Persistence dependencies"
     - "PASS: final git diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+    - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors, including x64 WinUI XAML compilation after the Chat Folder slice"
+    - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 57 tests"
+    - "PASS: dotnet format style AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --verify-no-changes --no-restore and final git diff --check reported no style or whitespace errors"
+    - "FAIL, scoped tooling-only: dotnet format --verify-no-changes reports repository-wide ENDOFLINE/CHARSET findings, including unchanged AssemblyMarker and ProjectReference files, because .editorconfig requests CRLF while the working tree retains LF; no bulk formatting mutation was applied"
+    - "FAIL then PASS on correction attempt 1: the first Desktop build exposed one LocalApiClient-to-interface task conversion error and four XAML typed-template resolution errors; the factory conversion and standard item bindings were corrected and the x64 Desktop build passed"
+    - "FAIL, command-configuration only: a direct packaged Desktop build without Platform selected AnyCPU and was rejected by MSIX tooling; the required x64 build passed with 0 warnings and 0 errors"
+    - "FAIL, test-boundary only: directly referencing the WinUI executable from xUnit triggered Windows App SDK REGDB_E_CLASSNOTREG before five ViewModel tests could run; the documented Presentation Adapter was separated into a UI-framework-independent project and all tests then executed"
+    - "FAIL then PASS, environment-only: solution restore in the sandbox returned NU1301 socket/signature access errors; the approved network retry restored every project including the new Presentation project"
+    - "PASS: dotnet test .\\tests\\AiOrchestration.Desktop.Tests\\AiOrchestration.Desktop.Tests.csproj --configuration Debug --no-restore passed all 8 Presentation/ViewModel tests"
+    - "PASS: scoped dotnet format completed for Presentation, Desktop composition, and Desktop test C# files before formatter-produced CRLF was normalized back to repository LF"
+    - "FAIL, scoped tooling-only: dotnet format --verify-no-changes after LF normalization reports ENDOFLINE only because .editorconfig requests CRLF while git diff --check treats added CRLF as trailing whitespace; repository LF was retained and code build/analyzer/tests pass"
+    - "PASS: project-reference and namespace scan confirmed Presentation references Client and Contracts only and contains no WinUI, SQLite, Application, Domain, or Infrastructure dependency"
+    - "PASS: dotnet restore .\\tests\\AiOrchestration.Cli.Tests\\AiOrchestration.Cli.Tests.csproj restored the new CLI test project; NuGet vulnerability-audit service access emitted environment-only NU1900 while package restore itself succeeded"
+    - "PASS: dotnet test .\\tests\\AiOrchestration.Cli.Tests\\AiOrchestration.Cli.Tests.csproj --configuration Debug --no-restore passed all 8 parser, multi-turn, SSE resume, NDJSON, cancellation, exit-code, failed-Run, and dependency-boundary tests"
+    - "PASS: the built CLI process returned exit 0 for --help and exit 2 for invalid chat interactive input before endpoint discovery"
+    - "PASS with environment warning: dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 errors; only NU1900 remained because the NuGet vulnerability-audit service index was unavailable"
+    - "PASS: dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 65 tests"
+    - "PASS: dotnet format style .\\AIOrchestrationWindowsApp.slnx --verify-no-changes --no-restore and git diff --check reported no style or whitespace errors; existing line-ending conversion warnings remain unchanged"
+    - "PASS: MainWindow.xaml is well-formed XML and the affected Basic/Detailed Design Markdown fences are balanced"
+    - "PASS: final dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors, including x64 WinUI XAML compilation"
+    - "PASS: final dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 46 tests"
+    - "PASS: final git diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+    - "PASS: dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-restore passed all 13 Presentation/ViewModel tests"
+    - "PASS: MainWindow.xaml parsed as well-formed XML after adding System Prompt selection, immutable branch actions, and responsive pane switching"
+    - "FAIL, scoped tooling-only: dotnet format --verify-no-changes reports ENDOFLINE because .editorconfig requests CRLF while the repository working tree retains LF; compilation, analyzers, and tests pass and no formatting mutation was applied"
+    - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore completed with 0 warnings and 0 errors, including x64 WinUI XAML compilation"
+    - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore passed all 51 tests"
+    - "PASS: final git diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
   test_results:
     - "PASS: solution build completed with 0 warnings and 0 errors, including the x64 WinUI Desktop project"
     - "PASS: 24 automated tests passed: Domain 7, Application 2, Contract 1, Desktop 1, Security 1, Integration 12"
@@ -328,7 +391,27 @@ implementation_evidence:
     - "PASS: Run cancellation atomically increments the Run version, writes the next event/outbox row, cancels queued work, replays idempotently, and rejects a new cancellation of a terminal Run"
     - "PASS: authenticated SSE emits persisted public events in sequence order, resumes after a supplied cursor, emits transport-only heartbeats, and closes after terminal delivery"
     - "PASS: repository/Host recreation restores the accepted or cancelled Run, event sequence, outbox, and work state from SQLite"
-    - "NOT RUN: WinUI runtime workflow, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
+    - "PASS: 46 automated tests passed: Domain 9, Application 3, Contract 1, Desktop 8, Security 1, Integration 24"
+    - "PASS: endpoint discovery failure remains visible without enabling send, and a failed Run start preserves the unsent prompt with the normalized public error code"
+    - "PASS: valid Run start is single-invocation, maps accepted state, clears the prompt only after HTTP 202, and starts an ordered event subscription"
+    - "PASS: duplicate/older SSE sequences are ignored, a retryable disconnect reconnects from the last applied sequence, and exhausted retries preserve the durable Host Run for explicit reconnect"
+    - "PASS: cancellation maps the terminal state and disables repeated cancellation; ViewModel disposal cancels the local subscription without sending Host Run cancellation"
+    - "PASS: the x64 WinUI XAML compiles with keyboard-focusable commands and automation names while ViewModel state, commands, cancellation, and API access remain outside the View"
+    - "PASS: 51 automated tests passed: Domain 9, Application 3, Contract 1, Desktop 13, Security 1, Integration 24"
+    - "PASS: selected existing System Prompt Version IDs are sent for new message, edit, and regeneration Runs without modifying prior prompt versions or cached message snapshots"
+    - "PASS: accepted edit creates and displays a replacement Message on the returned Branch while the cached source messages remain unchanged; an optimistic edit failure preserves source history, selection, draft, Chat version, and Run state"
+    - "PASS: accepted regeneration displays only the context before the selected Message on the returned Branch while preserving the cached source snapshot"
+    - "PASS: compact/wide pane and Conversation/Run pane switching preserve the same ViewModel selection, edit draft, prompt selection, Chat version, messages, and command state"
+    - "PASS: Schema v4 creates Project-scoped Chat Folders, a case-insensitive per-Project unique name index, Chat placement column/index, and same-Project insert/update triggers; simulated Schema v1 upgrades idempotently to v4"
+    - "PASS: Chat Folder create/list/rename/move/unfile/delete persists through SQLite repository recreation, orders deterministically, rejects duplicate names, and prevents deletion while a Chat is assigned"
+    - "PASS: authenticated typed Client folder create replays idempotently, folder/chat PATCH requires a matching strong ETag, stale writes return 412, cross-Project moves return 404, and nonempty deletes return CHAT_FOLDER_NOT_EMPTY without mutation"
+    - "PASS: moving a Chat changes only chat_folder_id and Chat version while preserving Chat ID, active Branch, immutable messages, prompt versions, and existing Run identity/history"
+    - "PASS: Desktop Folder move success and failure preserve displayed messages, selected Message, edit draft, Folder selection, and Run state; only accepted Host state updates Chat placement/version"
+    - "PASS: 57 automated tests passed: Domain 10, Application 4, Contract 1, Desktop 15, Security 1, Integration 26"
+    - "PASS: 65 automated tests passed: Domain 10, Application 4, Contract 1, CLI 8, Desktop 15, Security 1, Integration 26"
+    - "PASS: CLI invalid input is rejected before discovery; successful sessions use the typed Client only, maintain authoritative Chat versions across turns, resume SSE after the last sequence without duplicate output, and produce Schema v1 NDJSON when requested"
+    - "PASS: first interrupt during an active Run issues one durable Host cancellation and returns to the prompt; idle interrupt exits 130 without mutation; unavailable discovery, authorization failure, and failed Run map to exits 5, 3, and 4"
+    - "NOT RUN: interactive WinUI runtime, keyboard-only flow, high contrast, 200 percent scaling, narrow-width pane behavior, screen-reader announcements, CLI against a separately launched packaged Host, CLI image/system-prompt/log/auto-start features, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
     - "NOT RUN: disk-full, corrupt-database recovery, interrupted migration, Online Backup/Restore, clean-machine installation, and database/data/backup current-user ACL verification"
   transition_matrix:
     - "Create chat: no chat -> initial branch and version 0; writer ConversationService; repository transaction persists aggregate snapshot"
@@ -355,6 +438,35 @@ implementation_evidence:
     - "Run cancellation: nonterminal Run -> cancelled version increment plus run.phase.changed.v1 next sequence, outbox row, and queued/running work cancellation in one transaction; terminal Run -> visible conflict without a new event"
     - "SSE resume: after_sequence N -> public Run events with sequence greater than N in ascending order; heartbeat comments are transport-only; terminal Run closes after persisted events are delivered"
     - "Run restart recovery: Run snapshot, event sequence, outbox, and queued/cancelled work remain reconstructable from SQLite after Host/repository recreation"
+    - "WinUI discovery: disconnected -> connecting -> connected when protected endpoint/process/health/token validation succeeds; failure -> visible connection error with no Chat mutation"
+    - "WinUI Run start: ready Chat plus valid prompt -> starting -> accepted/streaming once; duplicate long-running invocation is disabled and prompt text is retained on failure"
+    - "WinUI SSE apply: event sequence greater than last applied -> append once and advance cursor; duplicate/older event -> ignore; retryable disconnect -> reconnect from the last applied sequence"
+    - "WinUI SSE exhaustion: bounded reconnect attempts fail -> visible connection error while the durable Host Run remains authoritative and can be reconnected explicitly"
+    - "WinUI cancellation: active nonterminal Run -> cancelling -> Host cancellation result and terminal state; no active Run or repeated command -> disabled/no duplicate request"
+    - "WinUI disposal/navigation: local SSE subscription and pending UI operations are cancelled and released without implicitly cancelling or deleting the durable Host Run"
+    - "WinUI System Prompt selection: loaded Chat versions -> explicit selected version ID is included in subsequent message/edit/regeneration Run snapshots; prior Runs and Prompt Versions remain unchanged"
+    - "WinUI edit success: editable selected Message plus matching Chat version -> Host creates replacement Branch/Message/Run -> active UI switches only after accepted response while the cached source Message remains unchanged"
+    - "WinUI edit failure: validation, optimistic conflict, or Host failure -> displayed source history, selected Message, edit draft, Chat version, and Run state remain unchanged with a visible normalized error"
+    - "WinUI regeneration success: editable selected Message plus matching Chat version -> Host creates regeneration Branch/Run -> active UI shows context before the selected Message without overwriting cached source items"
+    - "WinUI regeneration failure: validation, optimistic conflict, or Host failure -> displayed source history and selection remain unchanged with a visible normalized error"
+    - "WinUI responsive Split View: wide width -> Conversation and Run Inspector visible; narrow width -> one selected pane visible; switching width/pane preserves the same ViewModel, message selection, Run ID/state, event cursor, and cancellation state"
+    - "Chat Folder create: valid Project plus normalized unique name -> cfd row version 0 in one Local Host SQLite transaction; missing Project or case-insensitive duplicate name -> visible failure with no row"
+    - "Chat Folder list: Project scope -> only that Project's folders ordered by sort_order, normalized name, and ID; another Project's folders never appear"
+    - "Chat Folder update: matching Folder ETag plus valid name/sort -> same Folder ID and Project with version increment in one transaction; stale ETag or duplicate name -> visible failure with no mutation"
+    - "Chat move: matching Chat ETag plus same-Project Folder or null -> only chat_folder_id and Chat version change; Chat ID, active branch, immutable messages, prompt versions, and Runs remain unchanged; cross-Project/missing Folder or stale ETag -> no mutation"
+    - "Chat Folder delete: matching Folder ETag plus zero referenced Chats -> Folder removal in one transaction; nonempty Folder, stale ETag, or missing Folder -> visible failure with no cascade or Chat mutation"
+    - "Chat Folder restart recovery: recreated SQLite repository returns the same Project-scoped folders, sort order, versions, and Chat placement from the database file"
+    - "WinUI Chat Folder success: explicit create/refresh/rename/move/delete command -> typed Client call then accepted Host state replaces the affected folder list or Chat placement without changing selected Chat/Run identity"
+    - "WinUI Chat Folder failure: validation, conflict, optimistic failure, or Host failure -> current Chat, Run, message selection, drafts, Folder selection, and versions remain unchanged with a visible normalized error"
+    - "CLI parse: supported chat interactive arguments -> immutable command options; missing/invalid/unknown input -> stderr or versioned JSON error and exit 2 before endpoint discovery"
+    - "CLI discovery: protected live endpoint and token -> typed Local API Client; unavailable/stale/unhealthy endpoint -> visible safe error and exit 5 without DB or Runtime access"
+    - "CLI session start: matching --chat in requested Project -> load durable Chat/version; omitted --chat -> create CLI Chat through the typed Client; cross-Project Chat -> visible input error and no mutation"
+    - "CLI turn start: nonempty input plus current Chat version -> one idempotent message/Run request; accepted response -> update Chat version/Run identity and stream from sequence 0; rejected request -> visible mapped exit outcome without duplicate mutation"
+    - "CLI SSE apply: sequence greater than cursor -> emit human text or one schema_version 1 NDJSON record and advance cursor; duplicate/older sequence -> ignore; retryable disconnect or unexpected nonterminal EOF -> reconnect after_sequence cursor with bounded attempts"
+    - "CLI terminal refresh: terminal event/snapshot -> reload Chat from Host before the next prompt so subsequent If-Match uses the authoritative durable version"
+    - "CLI first interrupt during Run: stop the local stream, send one Host Run cancellation, retain durable Chat history, and return to the interactive prompt when cancellation succeeds"
+    - "CLI repeated interrupt during cancellation or interrupt while idle: exit 130 without deleting or rewriting Host Chat/Run state"
+    - "CLI normal exit: /exit or EOF with no active Run -> exit 0; authorization/permission -> exit 3; Run/API execution failure -> exit 4"
   known_limitations:
     - "This is the first bounded implementation slice, not completion of AO-CAPABILITY-EXPANSION-003."
     - "The bounded Local Host conversation endpoints now enforce session authorization, Host/Origin validation, ETag, durable idempotency, atomic Run start, Run snapshot/cancellation, and resumable SSE, but the complete Chat execution workflow is not finished."
@@ -363,7 +475,9 @@ implementation_evidence:
     - "The exact deterministic scoring weights remain a versioned policy concern; the implemented policy consumes hard-filtered eligible candidates and applies deterministic ordering."
     - "Endpoint discovery is verified with a real loopback Kestrel listener and Windows ACLs inside the integration-test process; separately launched packaged-Host and clean-Windows-user verification remain pending."
     - "Message append/edit/regeneration create durable accepted Runs, events, outbox messages, and queued work with Run snapshot/cancellation/SSE access, but Worker acquisition, routing/model/tool execution, completion/failure transitions, and outbox dispatch are not implemented."
-    - "The typed Client is implemented and integration-tested, but no WinUI ViewModel or CLI command is wired to it yet."
+    - "The typed Client is wired through endpoint discovery into both the UI-framework-independent WinUI Chat surface and the bounded text-only CLI interactive Chat; CLI image/system-prompt-file input, redacted log query/follow, and safe Host auto-start remain pending."
+    - "The current WinUI slice covers Project/Chat creation or load, Project-scoped Chat Folder create/list/rename/move/empty-delete, existing System Prompt Version selection, message/edit/regeneration Run start, immutable branch display, ordered event inspection/reconnect, cancellation, visible errors, and responsive shared-state pane switching; System Prompt authoring and image attachments remain pending."
+    - "The WinUI surface compiles but was not interactively launched in this implementation environment; keyboard, high contrast, 200 percent scaling, narrow-width, screen-reader, and Human UX checks remain Not Run."
     - "Idempotency reservation and business mutation are separate short transactions; an interruption after business commit but before response completion intentionally leaves in_progress and requires reconciliation instead of automatic replay."
     - "Online Backup/Restore, disk-full handling, corruption recovery, interrupted migration recovery, and clean-machine/MSIX verification remain pending."
     - "FTS/vector indexing is not implemented; the derived vector adapter remains gated by ADR-015."
@@ -402,15 +516,16 @@ handoff:
     - docs/operations-and-maintenance-guide.md
     - .agents/profiles/sqlite-local-storage.md
   unresolved:
-    - "Wire the typed LocalApiClient into WinUI Chat ViewModel and later CLI commands without introducing direct persistence dependencies."
+    - "Complete advanced WinUI Chat actions for System Prompt authoring and image attachments without direct persistence dependencies; Chat Folder organization, existing prompt selection, immutable edit/regeneration branches, and responsive pane switching are implemented."
+    - "Complete CLI image/system-prompt-file input and safe Host auto-start, then add redacted Log query/follow Host contracts and typed Client/CLI commands without direct file or database access; bounded text-only interactive Chat is implemented."
     - "Implement authenticated Worker acquisition/lease, Run execution transitions, routing/model/tool execution, durable completion/failure events, and outbox dispatch."
     - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
     - "Approve ADR-015 candidate limit/vector adapter before the large-corpus RAG implementation slice; bounded exact search may proceed earlier."
     - "Execute disk-full, corrupt-database, migration interruption, Online Backup/Restore, database/data/backup current-user ACL, and clean-machine packaging tests before approving persistence behavior."
-  first_next_action: "Wire the discovery-created LocalApiClient into the WinUI Chat ViewModel for Run start, ordered SSE reconnect, cancellation, and visible errors without direct SQLite access."
+  first_next_action: "Specify and implement the redacted Local Host Log query/follow contract, typed Client methods, and versioned CLI logs command without direct file access or exposure of credentials, System Prompt content, raw images, or private reasoning."
 
 progress_reporting:
-  current: "Durable Run/Event/Outbox/work-item creation, cancellation, and resumable SSE are implemented with a 0-warning build and all 39 automated tests passing; WinUI/CLI wiring, Worker execution/outbox dispatch, recovery/backup/packaging, Review, Test, and Human evidence remain pending"
+  current: "The text-only CLI interactive Chat now uses protected endpoint discovery and ILocalApiClient for multi-turn Run start, cursor-resumable SSE, Host cancellation, authoritative Chat-version refresh, versioned NDJSON, and exit codes 0/2/3/4/5/130 without direct persistence access; the solution builds with 0 errors and all 65 tests pass, while NuGet audit connectivity, CLI image/system-prompt/log/auto-start work, interactive WinUI UX, Worker execution/outbox dispatch, recovery/packaging, Review, Test, and Human evidence remain pending"
   history:
     - phase: intake
       result: pass
@@ -439,3 +554,15 @@ progress_reporting:
     - phase: implementation
       result: in_progress
       summary: "Added Schema v3 durable configuration snapshots, Runs, ordered events, outbox, and queued work; message/edit/regeneration now commit lifecycle state atomically and return 202, with idempotent cancellation, restart recovery, resumable SSE, and typed Client support; build has 0 warnings/errors and all 39 tests pass, while WinUI/CLI, Worker execution/outbox dispatch, recovery, packaging, Review, Test, and Human gates remain pending."
+    - phase: implementation
+      result: in_progress
+      summary: "Separated a UI-framework-independent Presentation Adapter and wired protected endpoint discovery plus ILocalApiClient into an x64 WinUI Chat/Run Inspector; added validated single Run start, ordered SSE resume/duplicate suppression, cancellation, visible errors, and disposal-safe subscriptions; build has 0 warnings/errors and all 46 tests pass, while advanced Chat actions, CLI, Worker execution/outbox dispatch, runtime accessibility, recovery, packaging, Review, Test, and Human gates remain pending."
+    - phase: implementation
+      result: in_progress
+      summary: "Added existing System Prompt Version selection plus immutable edit/regeneration branch commands to the UI-independent Chat ViewModel, and a responsive shared-state Conversation/Run Inspector layout to WinUI; accepted responses alone switch the active branch, failure preserves source/draft/version state, the build has 0 warnings/errors, and all 51 tests pass."
+    - phase: implementation
+      result: in_progress
+      summary: "Added SQLite Schema v4 Project-scoped Chat Folders with deterministic list/unique/scope constraints, Local Host and typed Client create/list/rename/move/empty-delete operations, and WinUI organization commands that preserve Chat/Run identity and drafts; build has 0 warnings/errors and all 57 tests pass."
+    - phase: implementation
+      result: in_progress
+      summary: "Added a text-only interactive CLI through protected endpoint discovery and ILocalApiClient with multi-turn optimistic versions, resumable SSE/duplicate suppression, first-interrupt Host cancellation, versioned NDJSON, documented exit mapping, and no direct persistence dependency; all 65 tests pass and the build has 0 errors with one environment-only NuGet audit warning."

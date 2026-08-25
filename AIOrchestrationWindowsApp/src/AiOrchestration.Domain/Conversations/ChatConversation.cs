@@ -18,13 +18,15 @@ public sealed class ChatConversation
         DateTimeOffset createdAt,
         IEnumerable<ChatBranch> branches,
         IEnumerable<ChatMessage> messages,
-        IEnumerable<SystemPromptVersion> systemPrompts)
+        IEnumerable<SystemPromptVersion> systemPrompts,
+        string? chatFolderId)
     {
         Id = EntityIds.Require(id, "cht", nameof(id));
         ProjectId = EntityIds.Require(projectId, "prj", nameof(projectId));
         Title = NormalizeTitle(title);
         ActiveBranchId = EntityIds.Require(activeBranchId, "cbr", nameof(activeBranchId));
         CurrentSystemPromptVersionId = currentSystemPromptVersionId;
+        ChatFolderId = chatFolderId is null ? null : EntityIds.Require(chatFolderId, "cfd", nameof(chatFolderId));
         Version = version;
         CreatedAt = createdAt.ToUniversalTime();
         _branches = [.. branches];
@@ -42,6 +44,8 @@ public sealed class ChatConversation
     public string ActiveBranchId { get; private set; }
 
     public string? CurrentSystemPromptVersionId { get; private set; }
+
+    public string? ChatFolderId { get; private set; }
 
     public long Version { get; private set; }
 
@@ -78,7 +82,8 @@ public sealed class ChatConversation
             createdAt,
             [branch],
             [],
-            []);
+            [],
+            null);
     }
 
     public static ChatConversation Restore(
@@ -91,7 +96,8 @@ public sealed class ChatConversation
         DateTimeOffset createdAt,
         IEnumerable<ChatBranch> branches,
         IEnumerable<ChatMessage> messages,
-        IEnumerable<SystemPromptVersion> systemPrompts) =>
+        IEnumerable<SystemPromptVersion> systemPrompts,
+        string? chatFolderId = null) =>
         new(
             id,
             projectId,
@@ -102,7 +108,20 @@ public sealed class ChatConversation
             createdAt,
             branches,
             messages,
-            systemPrompts);
+            systemPrompts,
+            chatFolderId);
+
+    public void MoveToFolder(string? chatFolderId)
+    {
+        var normalized = chatFolderId is null ? null : EntityIds.Require(chatFolderId, "cfd", nameof(chatFolderId));
+        if (string.Equals(ChatFolderId, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ChatFolderId = normalized;
+        Version++;
+    }
 
     public SystemPromptVersion AddSystemPrompt(
         string versionId,

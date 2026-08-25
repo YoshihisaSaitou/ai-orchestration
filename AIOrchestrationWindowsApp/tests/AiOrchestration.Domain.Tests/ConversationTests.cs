@@ -5,6 +5,19 @@ namespace AiOrchestration.Domain.Tests;
 
 public sealed class ConversationTests
 {
+    [Fact]
+    public void ChatFolderNormalizesNameAndAdvancesVersionOnUpdate()
+    {
+        var created = DateTimeOffset.Parse("2026-08-24T00:00:00Z");
+        var folder = ChatFolder.Create("cfd_test", "prj_test", "  Research  ", 3, created);
+
+        folder.Update(" Sources ", 1, created.AddMinutes(1));
+
+        Assert.Equal("Sources", folder.Name);
+        Assert.Equal(1, folder.SortOrder);
+        Assert.Equal(1, folder.Version);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 8, 24, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]

@@ -10,7 +10,12 @@ public static class ConversationEndpoints
     {
         app.MapPost("/api/v1/projects", CreateProjectAsync);
         app.MapPost("/api/v1/projects/{projectId}/chats", CreateChatAsync);
+        app.MapGet("/api/v1/projects/{projectId}/chat-folders", ListChatFoldersAsync);
+        app.MapPost("/api/v1/projects/{projectId}/chat-folders", CreateChatFolderAsync);
+        app.MapPatch("/api/v1/chat-folders/{folderId}", UpdateChatFolderAsync);
+        app.MapDelete("/api/v1/chat-folders/{folderId}", DeleteChatFolderAsync);
         app.MapGet("/api/v1/chats/{chatId}", GetChatAsync);
+        app.MapPatch("/api/v1/chats/{chatId}", MoveChatAsync);
         app.MapPost("/api/v1/chats/{chatId}/system-prompts", AddSystemPromptAsync);
         app.MapPost("/api/v1/chats/{chatId}/messages", AppendMessageAsync);
         app.MapPost("/api/v1/messages/{messageId}/edits", EditMessageAsync);
@@ -42,6 +47,57 @@ public static class ConversationEndpoints
             StatusCodes.Status201Created,
             token => service.CreateChatAsync(projectId, request, token),
             response => response.Version);
+
+    private static async Task<IResult> ListChatFoldersAsync(
+        string projectId,
+        ConversationService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.ListChatFoldersAsync(projectId, cancellationToken));
+
+    private static Task<IResult> CreateChatFolderAsync(
+        HttpContext context,
+        string projectId,
+        CreateChatFolderRequestV1 request,
+        ConversationService service,
+        IdempotencyExecutor idempotency) =>
+        idempotency.ExecuteAsync(
+            context,
+            projectId,
+            request,
+            StatusCodes.Status201Created,
+            token => service.CreateChatFolderAsync(projectId, request, token),
+            response => response.Version);
+
+    private static async Task<IResult> UpdateChatFolderAsync(
+        HttpContext context,
+        string folderId,
+        UpdateChatFolderRequestV1 request,
+        ConversationService service,
+        CancellationToken cancellationToken)
+    {
+        var response = await service.UpdateChatFolderAsync(folderId, ReadIfMatch(context), request, cancellationToken);
+        context.Response.Headers.ETag = $"\"{response.Version}\"";
+        return Results.Ok(response);
+    }
+
+    private static async Task<IResult> DeleteChatFolderAsync(
+        HttpContext context,
+        string folderId,
+        ConversationService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.DeleteChatFolderAsync(folderId, ReadIfMatch(context), cancellationToken));
+
+    private static async Task<IResult> MoveChatAsync(
+        HttpContext context,
+        string chatId,
+        MoveChatRequestV1 request,
+        ConversationService service,
+        CancellationToken cancellationToken)
+    {
+        var response = await service.MoveChatAsync(chatId, ReadIfMatch(context), request, cancellationToken);
+        context.Response.Headers.ETag = $"\"{response.Version}\"";
+        return Results.Ok(response);
+    }
 
     private static async Task<IResult> GetChatAsync(
         HttpContext context,

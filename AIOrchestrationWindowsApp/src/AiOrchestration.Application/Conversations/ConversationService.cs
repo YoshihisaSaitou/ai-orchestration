@@ -65,6 +65,81 @@ public sealed class ConversationService(
         CancellationToken cancellationToken) =>
         Map(await LoadByMessageAsync(messageId, cancellationToken));
 
+    public async Task<ChatFolderResponseV1> CreateChatFolderAsync(
+        string projectId,
+        CreateChatFolderRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        _ = await repository.GetProjectAsync(projectId, cancellationToken)
+            ?? throw new ResourceNotFoundException("PROJECT_NOT_FOUND", "The project was not found.");
+        var folder = ChatFolder.Create(
+            idGenerator.NewId("cfd"),
+            projectId,
+            request.Name,
+            request.SortOrder,
+            clock.UtcNow);
+        await repository.AddChatFolderAsync(folder, cancellationToken);
+        return Map(folder);
+    }
+
+    public async Task<ChatFolderListResponseV1> ListChatFoldersAsync(
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        _ = await repository.GetProjectAsync(projectId, cancellationToken)
+            ?? throw new ResourceNotFoundException("PROJECT_NOT_FOUND", "The project was not found.");
+        return new ChatFolderListResponseV1(
+            [.. (await repository.ListChatFoldersAsync(projectId, cancellationToken)).Select(Map)]);
+    }
+
+    public async Task<ChatFolderResponseV1> GetChatFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken) =>
+        Map(await LoadChatFolderAsync(folderId, cancellationToken));
+
+    public async Task<ChatFolderResponseV1> UpdateChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        UpdateChatFolderRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var folder = await LoadChatFolderAsync(folderId, cancellationToken);
+        EnsureExpectedVersion(folder, expectedVersion);
+        folder.Update(request.Name, request.SortOrder, clock.UtcNow);
+        await repository.SaveChatFolderAsync(folder, expectedVersion, cancellationToken);
+        return Map(folder);
+    }
+
+    public async Task<ChatFolderResponseV1> DeleteChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        CancellationToken cancellationToken)
+    {
+        var folder = await LoadChatFolderAsync(folderId, cancellationToken);
+        EnsureExpectedVersion(folder, expectedVersion);
+        await repository.DeleteChatFolderAsync(folder, expectedVersion, cancellationToken);
+        return Map(folder);
+    }
+
+    public async Task<ChatResponseV1> MoveChatAsync(
+        string chatId,
+        long expectedVersion,
+        MoveChatRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        var chat = await LoadAsync(chatId, cancellationToken);
+        EnsureExpectedVersion(chat, expectedVersion);
+        if (request.ChatFolderId is not null)
+        {
+            _ = await repository.GetChatFolderAsync(chat.ProjectId, request.ChatFolderId, cancellationToken)
+                ?? throw new ResourceNotFoundException("CHAT_FOLDER_NOT_FOUND", "The Chat Folder was not found in this Project.");
+        }
+
+        chat.MoveToFolder(request.ChatFolderId);
+        await repository.SaveChatAsync(chat, expectedVersion, cancellationToken);
+        return Map(chat);
+    }
+
     public async Task<(SystemPromptVersionResponseV1 Response, long ChatVersion)> AddSystemPromptAsync(
         string chatId,
         long expectedVersion,
@@ -279,11 +354,25 @@ public sealed class ConversationService(
         await repository.GetChatByMessageIdAsync(messageId, cancellationToken)
         ?? throw new ResourceNotFoundException("MESSAGE_NOT_FOUND", "The message was not found.");
 
+    private async Task<ChatFolder> LoadChatFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken) =>
+        await repository.GetChatFolderByIdAsync(folderId, cancellationToken)
+        ?? throw new ResourceNotFoundException("CHAT_FOLDER_NOT_FOUND", "The Chat Folder was not found.");
+
     private static void EnsureExpectedVersion(ChatConversation chat, long expectedVersion)
     {
         if (chat.Version != expectedVersion)
         {
             throw new PreconditionFailedException("The chat version does not match If-Match.");
+        }
+    }
+
+    private static void EnsureExpectedVersion(ChatFolder folder, long expectedVersion)
+    {
+        if (folder.Version != expectedVersion)
+        {
+            throw new PreconditionFailedException("The Chat Folder version does not match If-Match.");
         }
     }
 
@@ -473,6 +562,16 @@ public sealed class ConversationService(
     private static SystemPromptVersionResponseV1 Map(SystemPromptVersion version) =>
         new(version.Id, version.VersionNumber, version.ContentArtifactId, version.ContentHash, version.CreatedAt);
 
+    private static ChatFolderResponseV1 Map(ChatFolder folder) =>
+        new(
+            folder.Id,
+            folder.ProjectId,
+            folder.Name,
+            folder.SortOrder,
+            folder.Version,
+            folder.CreatedAt,
+            folder.UpdatedAt);
+
     private static ChatResponseV1 Map(ChatConversation chat) =>
         new(
             chat.Id,
@@ -489,5 +588,8 @@ public sealed class ConversationService(
                 branch.Reason.ToString().ToLowerInvariant(),
                 branch.CreatedAt))],
             [.. chat.SystemPrompts.Select(Map)],
-            [.. chat.GetConversation(chat.ActiveBranchId).Select(Map)]);
+            [.. chat.GetConversation(chat.ActiveBranchId).Select(Map)])
+        {
+            ChatFolderId = chat.ChatFolderId,
+        };
 }

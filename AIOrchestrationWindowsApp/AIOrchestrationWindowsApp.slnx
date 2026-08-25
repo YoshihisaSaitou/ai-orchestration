@@ -19,10 +19,12 @@
     <Project Path="src/AiOrchestration.Infrastructure.Telemetry/AiOrchestration.Infrastructure.Telemetry.csproj" />
     <Project Path="src/AiOrchestration.Infrastructure.Tools/AiOrchestration.Infrastructure.Tools.csproj" />
     <Project Path="src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj" />
+    <Project Path="src/AiOrchestration.Presentation/AiOrchestration.Presentation.csproj" />
     <Project Path="src/AiOrchestration.Tool.Worker/AiOrchestration.Tool.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AiOrchestration.Application.Tests/AiOrchestration.Application.Tests.csproj" />
+    <Project Path="tests/AiOrchestration.Cli.Tests/AiOrchestration.Cli.Tests.csproj" />
     <Project Path="tests/AiOrchestration.Contract.Tests/AiOrchestration.Contract.Tests.csproj" />
     <Project Path="tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj" />
     <Project Path="tests/AiOrchestration.Domain.Tests/AiOrchestration.Domain.Tests.csproj" />

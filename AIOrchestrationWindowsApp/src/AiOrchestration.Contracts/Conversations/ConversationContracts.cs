@@ -8,6 +8,24 @@ public sealed record ProjectResponseV1(string Id, string Name, DateTimeOffset Cr
 
 public sealed record CreateChatRequestV1(string Title);
 
+public sealed record CreateChatFolderRequestV1(string Name, int SortOrder = 0);
+
+public sealed record UpdateChatFolderRequestV1(string Name, int SortOrder);
+
+public sealed record MoveChatRequestV1(
+    [property: JsonPropertyName("chat_folder_id")] string? ChatFolderId);
+
+public sealed record ChatFolderResponseV1(
+    string Id,
+    string ProjectId,
+    string Name,
+    int SortOrder,
+    long Version,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record ChatFolderListResponseV1(IReadOnlyList<ChatFolderResponseV1> Items);
+
 public sealed record CreateSystemPromptVersionRequestV1(string ContentArtifactId, string ContentHash);
 
 public sealed record AppendMessageRequestV1(
@@ -124,7 +142,11 @@ public sealed record ChatResponseV1(
     DateTimeOffset CreatedAt,
     IReadOnlyList<ChatBranchResponseV1> Branches,
     IReadOnlyList<SystemPromptVersionResponseV1> SystemPrompts,
-    IReadOnlyList<ChatMessageResponseV1> ActiveConversation);
+    IReadOnlyList<ChatMessageResponseV1> ActiveConversation)
+{
+    [JsonPropertyName("chat_folder_id")]
+    public string? ChatFolderId { get; init; }
+}
 
 public sealed record EditMessageResponseV1(string BranchId, string ReplacementMessageId, long ChatVersion);
 

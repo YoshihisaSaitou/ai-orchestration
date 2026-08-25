@@ -36,6 +36,33 @@ public interface ILocalApiClient
         string chatId,
         CancellationToken cancellationToken = default);
 
+    Task<LocalApiResponse<ChatFolderListResponseV1>> ListChatFoldersAsync(
+        string projectId,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatFolderResponseV1>> CreateChatFolderAsync(
+        string projectId,
+        CreateChatFolderRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatFolderResponseV1>> UpdateChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        UpdateChatFolderRequestV1 request,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatFolderResponseV1>> DeleteChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatResponseV1>> MoveChatAsync(
+        string chatId,
+        long expectedVersion,
+        MoveChatRequestV1 request,
+        CancellationToken cancellationToken = default);
+
     Task<LocalApiResponse<SystemPromptVersionResponseV1>> AddSystemPromptAsync(
         string chatId,
         long expectedVersion,
@@ -127,6 +154,68 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             null,
             null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatFolderListResponseV1>> ListChatFoldersAsync(
+        string projectId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatFolderListResponseV1>(
+            HttpMethod.Get,
+            $"projects/{Escape(projectId)}/chat-folders",
+            null,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatFolderResponseV1>> CreateChatFolderAsync(
+        string projectId,
+        CreateChatFolderRequestV1 request,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatFolderResponseV1>(
+            HttpMethod.Post,
+            $"projects/{Escape(projectId)}/chat-folders",
+            request,
+            idempotencyKey,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatFolderResponseV1>> UpdateChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        UpdateChatFolderRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatFolderResponseV1>(
+            HttpMethod.Patch,
+            $"chat-folders/{Escape(folderId)}",
+            request,
+            null,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatFolderResponseV1>> DeleteChatFolderAsync(
+        string folderId,
+        long expectedVersion,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatFolderResponseV1>(
+            HttpMethod.Delete,
+            $"chat-folders/{Escape(folderId)}",
+            null,
+            null,
+            expectedVersion,
+            cancellationToken);
+
+    public Task<LocalApiResponse<ChatResponseV1>> MoveChatAsync(
+        string chatId,
+        long expectedVersion,
+        MoveChatRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<ChatResponseV1>(
+            HttpMethod.Patch,
+            $"chats/{Escape(chatId)}",
+            request,
+            null,
+            expectedVersion,
             cancellationToken);
 
     public Task<LocalApiResponse<SystemPromptVersionResponseV1>> AddSystemPromptAsync(

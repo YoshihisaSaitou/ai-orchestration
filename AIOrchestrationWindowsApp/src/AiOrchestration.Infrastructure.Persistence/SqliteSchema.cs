@@ -71,6 +71,12 @@ public static class SqliteSchema
 
         foreach (var resourceName in migrationResources)
         {
+            var migrationId = resourceName[(resourceName.LastIndexOf(".Migrations.", StringComparison.Ordinal) + ".Migrations.".Length)..^4];
+            if (await IsMigrationAppliedAsync(connection, transaction, migrationId, cancellationToken))
+            {
+                continue;
+            }
+
             await using var stream = assembly.GetManifestResourceStream(resourceName)
                 ?? throw new InvalidOperationException($"The SQLite migration resource '{resourceName}' is missing.");
             using var reader = new StreamReader(stream);
@@ -83,6 +89,27 @@ public static class SqliteSchema
 
         await transaction.CommitAsync(CancellationToken.None);
         return await InspectAsync(connection, cancellationToken);
+    }
+
+    private static async Task<bool> IsMigrationAppliedAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string migrationId,
+        CancellationToken cancellationToken)
+    {
+        await using var tableCommand = connection.CreateCommand();
+        tableCommand.Transaction = transaction;
+        tableCommand.CommandText = "select count(*) from sqlite_master where type = 'table' and name = 'app_schema_migrations';";
+        if (Convert.ToInt32(await tableCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) == 0)
+        {
+            return false;
+        }
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "select count(*) from app_schema_migrations where migration_id = @migration_id;";
+        command.Parameters.AddWithValue("@migration_id", migrationId);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) == 1;
     }
 
     public static async Task<SqliteSchemaHealth> InspectAsync(

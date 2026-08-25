@@ -10,6 +10,18 @@ public interface IConversationRepository
 
     Task<Project?> GetProjectAsync(string projectId, CancellationToken cancellationToken);
 
+    Task AddChatFolderAsync(ChatFolder folder, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<ChatFolder>> ListChatFoldersAsync(string projectId, CancellationToken cancellationToken);
+
+    Task<ChatFolder?> GetChatFolderAsync(string projectId, string folderId, CancellationToken cancellationToken);
+
+    Task<ChatFolder?> GetChatFolderByIdAsync(string folderId, CancellationToken cancellationToken);
+
+    Task SaveChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken);
+
+    Task DeleteChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken);
+
     Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken);
 
     Task<ChatConversation?> GetChatAsync(

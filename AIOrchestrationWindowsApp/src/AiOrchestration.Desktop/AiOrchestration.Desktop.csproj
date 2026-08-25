@@ -44,6 +44,7 @@
   <ItemGroup>
     <ProjectReference Include="..\AiOrchestration.Client\AiOrchestration.Client.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Presentation\AiOrchestration.Presentation.csproj" />
   </ItemGroup>
 
   <!--

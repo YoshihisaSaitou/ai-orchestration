@@ -54,6 +54,7 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next)
     {
         ApiRequestException item => (item.StatusCode, item.Code, item.Message, item.Retryable),
         ResourceNotFoundException item => (StatusCodes.Status404NotFound, item.Code, item.Message, false),
+        ResourceConflictException item => (StatusCodes.Status409Conflict, item.Code, item.Message, false),
         PreconditionFailedException item => (StatusCodes.Status412PreconditionFailed, "PRECONDITION_FAILED", item.Message, false),
         RunTerminalException item => (StatusCodes.Status409Conflict, "RUN_TERMINAL", item.Message, false),
         ConcurrencyConflictException item => (StatusCodes.Status409Conflict, "CONCURRENCY_CONFLICT", item.Message, false),

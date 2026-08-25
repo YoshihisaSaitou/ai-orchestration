@@ -20,7 +20,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(3, secondHealth.UserVersion);
+        Assert.Equal(4, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -61,7 +61,7 @@ public sealed class SqliteConversationRepositoryTests
     }
 
     [Fact]
-    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionThree()
+    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionFour()
     {
         await using var database = await TempSqliteDatabase.CreateAsync();
         await using (var connection = new SqliteConnection(database.ConnectionString))
@@ -75,8 +75,13 @@ public sealed class SqliteConversationRepositoryTests
                 drop table app_runs;
                 drop table app_config_snapshots;
                 drop table ops_idempotency_records;
+                drop trigger trg_app_chats_folder_project_insert;
+                drop trigger trg_app_chats_folder_project_update;
+                drop index ix_app_chats_project_folder_created;
+                drop table app_chat_folders;
+                alter table app_chats drop column chat_folder_id;
                 delete from app_schema_migrations
-                where migration_id in ('002_local_api_idempotency', '003_run_queue_outbox');
+                where migration_id in ('002_local_api_idempotency', '003_run_queue_outbox', '004_chat_folders');
                 pragma user_version = 1;
                 """;
             await downgrade.ExecuteNonQueryAsync();
@@ -85,8 +90,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(3, health.UserVersion);
-        Assert.Equal(3, repeatedHealth.UserVersion);
+        Assert.Equal(4, health.UserVersion);
+        Assert.Equal(4, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();
@@ -99,6 +104,45 @@ public sealed class SqliteConversationRepositoryTests
                   'app_run_events', 'ops_outbox_messages', 'ops_work_items')
             """;
         Assert.Equal(6L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task ChatFolderLifecycleIsProjectScopedPersistentAndDoesNotChangeChatIdentity()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using (var repository = await CreateSeededRepositoryAsync(database.ConnectionString))
+        {
+            var later = ChatFolder.Create("cfd_later", "prj_sqlite", "Later", 20, Now);
+            var first = ChatFolder.Create("cfd_first", "prj_sqlite", "First", 10, Now);
+            await repository.AddChatFolderAsync(later, default);
+            await repository.AddChatFolderAsync(first, default);
+            await Assert.ThrowsAsync<ResourceConflictException>(() => repository.AddChatFolderAsync(
+                ChatFolder.Create("cfd_duplicate", "prj_sqlite", "first", 30, Now),
+                default));
+
+            var ordered = await repository.ListChatFoldersAsync("prj_sqlite", default);
+            Assert.Equal(["cfd_first", "cfd_later"], ordered.Select(folder => folder.Id));
+            Assert.Empty(await repository.ListChatFoldersAsync("prj_other", default));
+
+            var chat = await RequireChatAsync(repository);
+            var originalBranch = chat.ActiveBranchId;
+            chat.MoveToFolder(first.Id);
+            await repository.SaveChatAsync(chat, 0, default);
+            await Assert.ThrowsAsync<ResourceConflictException>(() => repository.DeleteChatFolderAsync(first, 0, default));
+
+            var moved = await RequireChatAsync(repository);
+            Assert.Equal("cht_sqlite", moved.Id);
+            Assert.Equal(originalBranch, moved.ActiveBranchId);
+            Assert.Equal(first.Id, moved.ChatFolderId);
+            moved.MoveToFolder(null);
+            await repository.SaveChatAsync(moved, 1, default);
+            await repository.DeleteChatFolderAsync(first, 0, default);
+        }
+
+        using var recreated = new SqliteConversationRepository(database.ConnectionString);
+        var restoredFolders = await recreated.ListChatFoldersAsync("prj_sqlite", default);
+        Assert.Equal("cfd_later", Assert.Single(restoredFolders).Id);
+        Assert.Null((await RequireChatAsync(recreated)).ChatFolderId);
     }
 
     [Fact]

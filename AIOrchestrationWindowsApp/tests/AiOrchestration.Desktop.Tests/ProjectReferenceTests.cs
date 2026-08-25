@@ -1,10 +1,11 @@
-﻿namespace AiOrchestration.Desktop.Tests;
+namespace AiOrchestration.Desktop.Tests;
 
 public class ProjectReferenceTests
 {
     [Fact]
-    public void DesktopClientBoundaryIsLoadableWithoutUiRuntime()
+    public void DesktopPresentationAndClientBoundariesAreLoadableWithoutUiRuntime()
     {
         Assert.NotNull(typeof(global::AiOrchestration.Client.AssemblyMarker).Assembly);
+        Assert.NotNull(typeof(global::AiOrchestration.Presentation.ChatViewModel).Assembly);
     }
 }

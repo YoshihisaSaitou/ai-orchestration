@@ -159,6 +159,7 @@ src/
 ├── AiOrchestration.Application/
 ├── AiOrchestration.Contracts/
 ├── AiOrchestration.Client/
+├── AiOrchestration.Presentation/
 ├── AiOrchestration.Infrastructure.Persistence/
 ├── AiOrchestration.Infrastructure.Models/
 ├── AiOrchestration.Infrastructure.Tools/
@@ -182,7 +183,8 @@ tests/
 
 ```mermaid
 flowchart LR
-    Desktop --> Client
+    Desktop --> Presentation
+    Presentation --> Client
     CLI --> Client
     Client --> Contracts
     Host --> Application
@@ -197,7 +199,8 @@ flowchart LR
 - InfrastructureはApplication Portを実装する。
 - Contractsは外部公開DTO、Event、Error code、JSON Schemaを保持する。
 - ClientはLocal Host API/SSEへの型付きアクセスを提供し、Contracts以外の内部層を参照しない。
-- Desktop/CLIはClientを介してLocal Hostを呼び出し、Application/Infrastructureを直接参照しない。
+- PresentationはUI framework非依存のViewModel、Command、UI dispatch abstractionを保持し、ClientとContractsだけを参照する。
+- DesktopはPresentationを構成し、Desktop/CLIはClientを介してLocal Hostを呼び出してApplication/Infrastructureを直接参照しない。
 
 ## 8. Main components
 

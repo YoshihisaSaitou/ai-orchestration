@@ -191,6 +191,7 @@ src/
 │   └── Policies/
 ├── AiOrchestration.Contracts/
 ├── AiOrchestration.Client/
+├── AiOrchestration.Presentation/
 ├── AiOrchestration.Infrastructure.Persistence/
 ├── AiOrchestration.Infrastructure.Models/
 ├── AiOrchestration.Infrastructure.Tools/
@@ -203,9 +204,9 @@ src/
 └── AiOrchestration.Cli/
 ```
 
-依存方向は`Presentation/Host/Worker -> Application -> Domain`とする。Infrastructureは`Application/Ports`を実装し、Domain Entityから直接参照されない。Workflow実装はC#の`IWorkflowEngine` Portに閉じ、特定Agent FrameworkへDomainを依存させない。
+依存方向はDesktopから`Presentation -> Client -> Contracts`、Host/Workerから`Application -> Domain`とする。Infrastructureは`Application/Ports`を実装し、Domain Entityから直接参照されない。Workflow実装はC#の`IWorkflowEngine` Portに閉じ、特定Agent FrameworkへDomainを依存させない。
 
-WinUI 3側はMVVMを使用し、ViewはXAML/UI interaction、ViewModelはUI state/Command、Application clientはUse Case/Local API呼び出しを担当する。ViewModelからMicrosoft.Data.Sqlite等のPersistence ProviderやModel Runtime SDKを直接呼び出さない。
+WinUI 3側はMVVMを使用し、ViewはXAML/UI interaction、UI framework非依存の`AiOrchestration.Presentation`はViewModelのUI state/Command/dispatch abstraction、ClientはUse Case/Local API呼び出しを担当する。ViewModelからMicrosoft.Data.Sqlite等のPersistence ProviderやModel Runtime SDKを直接呼び出さない。
 
 ### 8.1 C# project reference rules
 
@@ -1307,7 +1308,7 @@ localai eval run --dataset <dataset> --config <config>
 localai logs [--level <level>] [--since <time>] [--correlation <id>] [--follow]
 ```
 
-- 対話表示は人間向け、`--json`は安定したVersion付きSchemaとする。
+- 対話表示は人間向け、`--json`は1行1RecordのNDJSONとし、各Recordを`{"schema_version":1,"type":"<event-type>","data":{...}}`で包む。`type=error`の`data`は少なくとも`code`、安全な`message`、`exit_code`を持ち、非公開Reasoningを含めない。
 - 成功はExit code 0、入力不正2、権限/承認3、実行失敗4、接続失敗5、キャンセル130を基本とする。
 - CLIもC# Local Host API経由で操作し、直接DBを書き換えない。
 - PromptをCommand historyへ残したくない場合に`--prompt-file -`で標準入力を使用できるようにする。

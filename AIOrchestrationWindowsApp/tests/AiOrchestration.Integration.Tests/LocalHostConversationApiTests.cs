@@ -133,6 +133,61 @@ public sealed class LocalHostConversationApiTests
     }
 
     [Fact]
+    public async Task TypedClientEnforcesFolderScopeEtagAndEmptyDeleteWithoutChangingChatIdentity()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString, Token);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        var project = await client.CreateProjectAsync(new CreateProjectRequestV1("Project"), "folder-project");
+        var chat = await client.CreateChatAsync(project.Value.Id, new CreateChatRequestV1("Chat"), "folder-chat");
+        var folder = await client.CreateChatFolderAsync(
+            project.Value.Id,
+            new CreateChatFolderRequestV1("Research", 10),
+            "folder-create");
+        var replay = await client.CreateChatFolderAsync(
+            project.Value.Id,
+            new CreateChatFolderRequestV1("Research", 10),
+            "folder-create");
+        Assert.Equal(folder.Value.Id, replay.Value.Id);
+        Assert.Equal(folder.Value.Id, Assert.Single((await client.ListChatFoldersAsync(project.Value.Id)).Value.Items).Id);
+
+        var renamed = await client.UpdateChatFolderAsync(
+            folder.Value.Id,
+            0,
+            new UpdateChatFolderRequestV1("Sources", 5));
+        Assert.Equal(1, renamed.Version);
+        var stale = await Assert.ThrowsAsync<LocalApiException>(() => client.UpdateChatFolderAsync(
+            folder.Value.Id,
+            0,
+            new UpdateChatFolderRequestV1("Stale", 5)));
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+
+        var moved = await client.MoveChatAsync(chat.Value.Id, 0, new MoveChatRequestV1(folder.Value.Id));
+        Assert.Equal(chat.Value.Id, moved.Value.Id);
+        Assert.Equal(chat.Value.ActiveBranchId, moved.Value.ActiveBranchId);
+        Assert.Equal(folder.Value.Id, moved.Value.ChatFolderId);
+        var nonempty = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.DeleteChatFolderAsync(folder.Value.Id, 1));
+        Assert.Equal(HttpStatusCode.Conflict, nonempty.StatusCode);
+        Assert.Equal("CHAT_FOLDER_NOT_EMPTY", nonempty.Error.Code);
+
+        var otherProject = await client.CreateProjectAsync(new CreateProjectRequestV1("Other"), "other-project");
+        var otherFolder = await client.CreateChatFolderAsync(
+            otherProject.Value.Id,
+            new CreateChatFolderRequestV1("Foreign"),
+            "other-folder");
+        var crossProject = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.MoveChatAsync(chat.Value.Id, 1, new MoveChatRequestV1(otherFolder.Value.Id)));
+        Assert.Equal(HttpStatusCode.NotFound, crossProject.StatusCode);
+
+        var unfiled = await client.MoveChatAsync(chat.Value.Id, 1, new MoveChatRequestV1(null));
+        Assert.Null(unfiled.Value.ChatFolderId);
+        await client.DeleteChatFolderAsync(folder.Value.Id, 1);
+        Assert.Empty((await client.ListChatFoldersAsync(project.Value.Id)).Value.Items);
+    }
+
+    [Fact]
     public async Task HostRegistersOnePersistenceInstanceForConversationAndIdempotencyWrites()
     {
         using var database = new TemporaryDatabase();
