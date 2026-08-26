@@ -18,4 +18,34 @@ public interface IRunRepository
         RunEventRecord cancelledEvent,
         OutboxMessage outboxMessage,
         CancellationToken cancellationToken);
+
+    Task<RunWorkLease?> TryAcquireRunWorkAsync(
+        string workerId,
+        DateTimeOffset acquiredAt,
+        DateTimeOffset leaseExpiresAt,
+        CancellationToken cancellationToken);
+
+    Task<RunWorkLease> RenewRunWorkLeaseAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset renewedAt,
+        DateTimeOffset requestedLeaseExpiresAt,
+        CancellationToken cancellationToken);
+
+    Task ValidateRunWorkLeaseAsync(
+        string workItemId,
+        string workerId,
+        string runId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken);
+
+    Task StartRunRoutingAsync(
+        string workItemId,
+        string workerId,
+        RunExecution run,
+        long expectedVersion,
+        DateTimeOffset now,
+        RunEventRecord routingEvent,
+        OutboxMessage outboxMessage,
+        CancellationToken cancellationToken);
 }

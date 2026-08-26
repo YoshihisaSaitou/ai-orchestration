@@ -29,3 +29,113 @@ public sealed record RunEventV1(
     long Sequence,
     string EventType,
     string Data);
+
+public sealed record WorkerLeaseRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("lease_duration_seconds")] int LeaseDurationSeconds);
+
+public sealed record WorkerAcquireResponseV1(
+    [property: JsonPropertyName("work_item")] WorkerWorkItemV1? WorkItem);
+
+public sealed record WorkerWorkItemV1(
+    [property: JsonPropertyName("work_item_id")] string WorkItemId,
+    [property: JsonPropertyName("work_type")] string WorkType,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("payload")] System.Text.Json.JsonElement Payload,
+    [property: JsonPropertyName("attempt_count")] int AttemptCount,
+    [property: JsonPropertyName("max_attempts")] int MaxAttempts,
+    [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt,
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion);
+
+public sealed record WorkerRoutingRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion);
+
+public sealed record WorkerRoutingDecisionRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion);
+
+public sealed record WorkerRoutingDecisionResponseV1(
+    [property: JsonPropertyName("decision_id")] string DecisionId,
+    [property: JsonPropertyName("policy_version")] string PolicyVersion,
+    [property: JsonPropertyName("feature_schema_version")] string FeatureSchemaVersion,
+    [property: JsonPropertyName("selected_candidate_key")] string SelectedCandidateKey,
+    [property: JsonPropertyName("route")] string Route,
+    [property: JsonPropertyName("reason_codes")] IReadOnlyList<string> ReasonCodes,
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion);
+
+public sealed record WorkerPlanTaskRequestV1(
+    [property: JsonPropertyName("task_key")] string TaskKey,
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("objective")] string Objective,
+    [property: JsonPropertyName("dependencies")] IReadOnlyList<string> Dependencies,
+    [property: JsonPropertyName("required_capabilities")] IReadOnlyList<string> RequiredCapabilities,
+    [property: JsonPropertyName("acceptance_criteria")] IReadOnlyList<string> AcceptanceCriteria,
+    [property: JsonPropertyName("risk_level")] string RiskLevel,
+    [property: JsonPropertyName("max_attempts")] int MaxAttempts);
+
+public sealed record WorkerPlanCommitRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("plan_schema_version")] string PlanSchemaVersion,
+    [property: JsonPropertyName("tasks")] IReadOnlyList<WorkerPlanTaskRequestV1> Tasks);
+
+public sealed record WorkerPlanTaskResponseV1(
+    [property: JsonPropertyName("task_id")] string TaskId,
+    [property: JsonPropertyName("task_key")] string TaskKey,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("dependencies")] IReadOnlyList<string> Dependencies);
+
+public sealed record WorkerPlanCommitResponseV1(
+    [property: JsonPropertyName("plan_id")] string PlanId,
+    [property: JsonPropertyName("plan_schema_version")] string PlanSchemaVersion,
+    [property: JsonPropertyName("content_hash")] string ContentHash,
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("tasks")] IReadOnlyList<WorkerPlanTaskResponseV1> Tasks);
+
+public sealed record WorkerTaskAcquireRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion);
+
+public sealed record WorkerTaskAttemptV1(
+    [property: JsonPropertyName("attempt_id")] string AttemptId,
+    [property: JsonPropertyName("task_id")] string TaskId,
+    [property: JsonPropertyName("task_key")] string TaskKey,
+    [property: JsonPropertyName("attempt_number")] int AttemptNumber,
+    [property: JsonPropertyName("task_state")] string TaskState,
+    [property: JsonPropertyName("task_version")] long TaskVersion,
+    [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt);
+
+public sealed record WorkerTaskAcquireResponseV1(
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("task_attempt")] WorkerTaskAttemptV1? TaskAttempt);
+
+public sealed record WorkerTaskCompleteRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("task_id")] string TaskId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("expected_task_version")] long ExpectedTaskVersion,
+    [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+    [property: JsonPropertyName("outcome")] string Outcome,
+    [property: JsonPropertyName("result_code")] string? ResultCode,
+    [property: JsonPropertyName("error_code")] string? ErrorCode);
+
+public sealed record WorkerTaskCompleteResponseV1(
+    [property: JsonPropertyName("attempt_id")] string AttemptId,
+    [property: JsonPropertyName("attempt_number")] int AttemptNumber,
+    [property: JsonPropertyName("attempt_state")] string AttemptState,
+    [property: JsonPropertyName("task_id")] string TaskId,
+    [property: JsonPropertyName("task_state")] string TaskState,
+    [property: JsonPropertyName("task_version")] long TaskVersion,
+    [property: JsonPropertyName("completion_hash")] string CompletionHash,
+    [property: JsonPropertyName("newly_ready_task_ids")] IReadOnlyList<string> NewlyReadyTaskIds);

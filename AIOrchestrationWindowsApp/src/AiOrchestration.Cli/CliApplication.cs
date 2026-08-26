@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Operations;
 using AiOrchestration.Contracts.Runs;
 
 namespace AiOrchestration.Cli;
@@ -19,11 +20,13 @@ internal enum CliExitCode
 internal sealed class CliApplication(
     Func<CancellationToken, Task<ILocalApiClient>> connectionFactory,
     ICliConsole console,
-    Func<TimeSpan, CancellationToken, Task>? delay = null)
+    Func<TimeSpan, CancellationToken, Task>? delay = null,
+    Func<DateTimeOffset>? utcNow = null)
 {
     private const int MaxReconnectAttempts = 3;
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromMilliseconds(250);
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
+    private readonly Func<DateTimeOffset> _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
     private readonly object _interruptLock = new();
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _streamCancellation;
@@ -33,7 +36,7 @@ internal sealed class CliApplication(
 
     public async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
     {
-        var parsed = CliCommandLine.Parse(args);
+        var parsed = CliCommandLine.Parse(args, _utcNow());
         if (parsed.ShowHelp)
         {
             console.WriteLine(CliCommandLine.Usage);
@@ -62,13 +65,114 @@ internal sealed class CliApplication(
         console.CancelRequested += OnCancelRequested;
         try
         {
-            return await RunInteractiveAsync(client, options, output, cancellationToken);
+            return options switch
+            {
+                InteractiveChatOptions chat => await RunInteractiveAsync(client, chat, output, cancellationToken),
+                LogOptions logs => await RunLogsAsync(client, logs, output, cancellationToken),
+                _ => throw new InvalidOperationException("The parsed CLI command is unsupported."),
+            };
         }
         finally
         {
             console.CancelRequested -= OnCancelRequested;
             _readCancellation?.Dispose();
             _streamCancellation?.Dispose();
+        }
+    }
+
+    private async Task<int> RunLogsAsync(
+        ILocalApiClient client,
+        LogOptions options,
+        CliOutput output,
+        CancellationToken cancellationToken)
+    {
+        var query = new ApplicationLogQueryV1(
+            options.Level,
+            options.Since,
+            options.CorrelationId,
+            options.Component,
+            0,
+            options.Limit);
+        long cursor;
+        try
+        {
+            var page = (await client.QueryLogsAsync(query, cancellationToken)).Value;
+            foreach (var record in page.Items)
+            {
+                output.LogRecord(record);
+            }
+
+            cursor = page.NextSequence;
+        }
+        catch (Exception exception)
+        {
+            return WriteFailure(output, exception);
+        }
+
+        if (!options.Follow)
+        {
+            return (int)CliExitCode.Success;
+        }
+
+        var reconnectAttempt = 0;
+        using var streamCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        lock (_interruptLock)
+        {
+            _streamCancellation = streamCancellation;
+        }
+
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    var followQuery = query with { AfterSequence = cursor, Limit = 200 };
+                    await foreach (var record in client.WatchLogEventsAsync(followQuery, streamCancellation.Token))
+                    {
+                        if (record.Sequence <= cursor)
+                        {
+                            continue;
+                        }
+
+                        cursor = record.Sequence;
+                        output.LogRecord(record);
+                        reconnectAttempt = 0;
+                    }
+
+                    throw new HttpRequestException("The log event stream ended unexpectedly.");
+                }
+                catch (OperationCanceledException) when (streamCancellation.IsCancellationRequested)
+                {
+                    output.Cancelled(null, "Log follow cancelled.");
+                    return (int)CliExitCode.Cancelled;
+                }
+                catch (Exception exception) when (IsRetryableStreamFailure(exception))
+                {
+                    reconnectAttempt++;
+                    if (reconnectAttempt > MaxReconnectAttempts)
+                    {
+                        output.Error(
+                            "CLI_LOG_RECONNECT_EXHAUSTED",
+                            $"Log follow could not be resumed after sequence {cursor}.",
+                            CliExitCode.ConnectionFailed);
+                        return (int)CliExitCode.ConnectionFailed;
+                    }
+
+                    await _delay(ReconnectDelay * reconnectAttempt, streamCancellation.Token);
+                }
+                catch (Exception exception)
+                {
+                    return WriteFailure(output, exception);
+                }
+            }
+        }
+        finally
+        {
+            lock (_interruptLock)
+            {
+                _streamCancellation = null;
+            }
         }
     }
 
@@ -343,6 +447,7 @@ internal sealed class CliApplication(
 
             _terminate = true;
             _readCancellation?.Cancel();
+            _streamCancellation?.Cancel();
         }
     }
 
@@ -457,6 +562,13 @@ internal sealed class CliOutput(ICliConsole console, bool json)
             "run.terminal",
             new { run_id = snapshot.RunId, state = snapshot.State, version = snapshot.Version },
             $"Run {snapshot.RunId}: {snapshot.State}");
+
+    public void LogRecord(ApplicationLogRecordV1 record) =>
+        Write(
+            "log.record",
+            record,
+            $"{record.Timestamp:O} [{record.Level}] {record.Component} {record.EventId}: {record.Message}"
+                + (record.CorrelationId is null ? string.Empty : $" correlation={record.CorrelationId}"));
 
     public void Cancelled(string? runId, string message) =>
         Write("cancelled", new { run_id = runId, message }, message);

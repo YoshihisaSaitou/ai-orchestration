@@ -1,10 +1,13 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using AiOrchestration.Application.Common;
+using AiOrchestration.Application.Runs;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Domain.Common;
 using AiOrchestration.Infrastructure.Persistence;
+using AiOrchestration.Infrastructure.Telemetry;
 
 namespace AiOrchestration.Host;
 
@@ -21,7 +24,7 @@ public sealed class ApiRequestException(
     public bool Retryable { get; } = retryable;
 }
 
-public sealed class ApiExceptionMiddleware(RequestDelegate next)
+public sealed class ApiExceptionMiddleware(RequestDelegate next, IRedactedLogStore logs)
 {
     public async Task InvokeAsync(HttpContext context)
     {
@@ -37,6 +40,17 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next)
             }
 
             var error = Map(exception);
+            await TryAppendAsync(
+                logs,
+                new RedactedLogWrite(
+                    DateTimeOffset.UtcNow,
+                    error.StatusCode >= 500 ? "error" : "warning",
+                    "host",
+                    "local_api.request.failed",
+                    "A Local API request failed with a normalized public error.",
+                    LocalApiSecurityMiddleware.GetCorrelationId(context),
+                    ErrorCode: error.Code),
+                context.RequestAborted);
             context.Response.Clear();
             context.Response.StatusCode = error.StatusCode;
             await context.Response.WriteAsJsonAsync(
@@ -50,6 +64,21 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next)
         }
     }
 
+    private static async Task TryAppendAsync(
+        IRedactedLogStore logs,
+        RedactedLogWrite entry,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await logs.AppendAsync(entry, cancellationToken);
+        }
+        catch (Exception)
+        {
+            // Logging must not replace the normalized API failure being returned.
+        }
+    }
+
     private static (int StatusCode, string Code, string Message, bool Retryable) Map(Exception exception) => exception switch
     {
         ApiRequestException item => (item.StatusCode, item.Code, item.Message, item.Retryable),
@@ -57,8 +86,14 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next)
         ResourceConflictException item => (StatusCodes.Status409Conflict, item.Code, item.Message, false),
         PreconditionFailedException item => (StatusCodes.Status412PreconditionFailed, "PRECONDITION_FAILED", item.Message, false),
         RunTerminalException item => (StatusCodes.Status409Conflict, "RUN_TERMINAL", item.Message, false),
-        ConcurrencyConflictException item => (StatusCodes.Status409Conflict, "CONCURRENCY_CONFLICT", item.Message, false),
-        DomainException item => (StatusCodes.Status422UnprocessableEntity, item.Code, item.Message, false),
+        WorkLeaseLostException item => (StatusCodes.Status409Conflict, "WORK_LEASE_LOST", item.Message, true),
+          RunTransitionConflictException item => (StatusCodes.Status409Conflict, "RUN_TRANSITION_CONFLICT", item.Message, false),
+          TaskAttemptConflictException item => (StatusCodes.Status409Conflict, "TASK_ATTEMPT_CONFLICT", item.Message, false),
+          TaskResultSchemaException item => (StatusCodes.Status422UnprocessableEntity, "TASK_RESULT_SCHEMA_INVALID", item.Message, false),
+          ConcurrencyConflictException item => (StatusCodes.Status409Conflict, "CONCURRENCY_CONFLICT", item.Message, false),
+          DomainException item when item.Code is "PLAN_CAPABILITY_UNAVAILABLE" or "PLAN_SAFETY_POLICY_UNAVAILABLE" =>
+              (StatusCodes.Status409Conflict, item.Code, item.Message, false),
+          DomainException item => (StatusCodes.Status422UnprocessableEntity, item.Code, item.Message, false),
         ArgumentException item => (StatusCodes.Status400BadRequest, "REQUEST_VALIDATION_FAILED", item.Message, false),
         SqlitePersistenceException item => (
             item.Retryable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status500InternalServerError,
@@ -70,7 +105,10 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next)
     };
 }
 
-public sealed class LocalApiSecurityMiddleware(RequestDelegate next, LocalHostOptions options)
+public sealed class LocalApiSecurityMiddleware(
+    RequestDelegate next,
+    LocalHostOptions options,
+    IRedactedLogStore logs)
 {
     private const string CorrelationItemKey = "local-api-correlation-id";
 
@@ -81,6 +119,7 @@ public sealed class LocalApiSecurityMiddleware(RequestDelegate next, LocalHostOp
         context.Response.Headers["X-Correlation-Id"] = correlationId;
         context.Response.Headers["X-Api-Version"] = "1";
 
+        var started = Stopwatch.GetTimestamp();
         if (context.Request.Path.StartsWithSegments("/api/v1"))
         {
             Authenticate(context);
@@ -88,6 +127,24 @@ public sealed class LocalApiSecurityMiddleware(RequestDelegate next, LocalHostOp
         }
 
         await next(context);
+        try
+        {
+            await logs.AppendAsync(
+                new RedactedLogWrite(
+                    DateTimeOffset.UtcNow,
+                    context.Response.StatusCode >= 400 ? "warning" : "information",
+                    "host",
+                    "local_api.request.completed",
+                    "A Local API request completed.",
+                    correlationId,
+                    ErrorCode: context.Response.StatusCode >= 400 ? $"HTTP_{context.Response.StatusCode}" : null,
+                    DurationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                context.RequestAborted);
+        }
+        catch (Exception)
+        {
+            // A completed API response is authoritative even if operational logging is unavailable.
+        }
     }
 
     public static string GetCorrelationId(HttpContext context) =>

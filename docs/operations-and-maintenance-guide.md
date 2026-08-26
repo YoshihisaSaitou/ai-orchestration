@@ -289,7 +289,8 @@ Hardware/Model差が大きいため、固定閾値は運用開始後のBaseline�
 
 - Disk freeが10%未満またはModel Download必要量未満: Warning/Install block
 - DB connection failure: Critical
-- Outbox oldest ageが5分超: Warning
+- Dueかつ未処理/未最終失敗のOutbox oldest ageが5分超: Warning
+- Outbox `failed_at`増加または最終失敗Messageが1件以上: Warning、原因確認と明示的Reconciliation
 - Work lease expiryが連続3回: Warning
 - Model Process crashが10分で3回: Circuit open/Warning
 - Checksum mismatch: Critical、対象File quarantine
@@ -350,10 +351,12 @@ GUIまたはCLIからSupport bundleを作成できるようにする。内容:
 ```powershell
 localai logs --since 1h
 localai logs --correlation <correlation-id> --follow
+localai logs --level warning --component host --limit 100 --json
 localai chat interactive --project <project-id> --reasoning model_default
 ```
 
 - `logs`/`--follow`はLocal HostのRedaction済みLog APIを使用し、Fileを直接Tailしない。
+- `--level`は指定Level以上、`--correlation`と`--component`は完全一致とする。`--since`はUTC ISO 8601または`s/m/h/d`付き相対期間、`--limit`は1-200とし、無制限Queryを行わない。
 - Support時はTime windowとCorrelation IDを優先し、無制限期間のLogを共有しない。
 - Interactive Chatでは`Ctrl+C`で現在RunをCancelする。CLI終了後も確定済みChat履歴はHost/DBに残る。
 - 画像は`--image <path>`で指定できるが、CLIが直接Runtimeへ送らずHostのImage validationを必ず通す。
@@ -603,9 +606,26 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 1. Run/Task state、Lease、last event、deadlineを確認する。
 2. Model/Tool Callが実行中か確認する。
 3. External writeの結果不明状態を確認する。
-4. Lease expiredならRecovery policyを適用する。
-5. Safeな場合のみRetryする。
-6. 非冪等Toolの二重実行可能性があればHuman reviewへ送る。
+4. `accepted`のまま有効Leaseがない場合は、Queue backlog、`available_at`、attempt上限、Worker認証/接続を確認する。
+5. Lease expiredなら同じwork itemを別Workerが再取得できることと、既存`routing` Event/Outboxが重複しないことを確認してRecovery policyを適用する。
+6. `planning`で停止している場合はPlanner Runtime未実装/UnavailableかPlan validation拒否かを区別し、Plan行やTask行を手動作成しない。
+7. `executing`でTask attemptがない場合はPlan commit後Response断または後続未実装境界を確認し、同じCanonical Plan hashだけがReplayされ、Plan/Task/Event/Outbox件数が増えないことを確認する。
+8. running Task Attemptがある場合はRun work LeaseとAttempt Lease/Ownerを照合する。両方が失効していれば同じAttempt ID/numberを再取得し、新しいAttemptや重複Eventを作らないことを確認する。
+9. failed Attempt後にTaskが`ready`なら`attempt_count < max_attempts`、Taskが`failed`なら上限到達であることを確認する。成功TaskのDependentは全Dependency成功後だけ`ready`になる。
+10. Terminal応答断では同じ`task-result-v1` Canonical hashと現在/直前Task versionだけを再送し、Task/Attempt/Event/Outbox/Dependency解放件数が増えないことを確認する。
+11. `PLAN_CAPABILITY_UNAVAILABLE`または`PLAN_SAFETY_POLICY_UNAVAILABLE`をTaskの低権限化やRisk書換えで回避せず、対応Registry/Approval実装またはHuman判断へ送る。
+12. Owner不一致/失効後のLease更新を手動で上書きせず、`WORK_LEASE_LOST`を正常なOwnership喪失として扱う。
+13. Safeな場合のみRetryする。
+14. 非冪等Toolの二重実行可能性があればHuman reviewへ送る。
+
+### 17.5 Outbox delivery does not progress
+
+1. `processed_at is null and failed_at is null`のDue Message、最古`available_at`、`attempt_count`、安全な`last_error`を確認する。
+2. Local HostのOutbox dispatcherが1つだけ稼働し、SQLite Busy/Full/I/O/Corrupt errorで停止していないことを確認する。
+3. 一時失敗は1秒、5秒の上限付きBackoff後に最大3回まで進み、成功時だけ`processed_at`が設定されることを確認する。
+4. `failed_at`が設定されたMessageは自動再試行せず、原因、Aggregate/Event正本、同じMessage IDの重複影響を確認する。
+5. 通知後Commit前のCrashは同じMessage IDを再配送し得るため、Consumerの冪等性を確認してから明示的にReconcileする。
+6. Process内ChannelはWake-upだけであるため、欠落やcoalescingをDurable Event欠落と判定せず、SQLite正本を照合する。
 
 ### 17.6 Tool permission denied
 
@@ -656,6 +676,10 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 3. Active Policyを直近の承認済みVersionへRollbackする。
 4. 影響期間のDecision/Outcomeを保持し、Offline replayで再現する。
 5. 学習DatasetやMetric定義に問題がある場合はPromotionを停止し、仕様/評価責任者へEscalateする。
+6. `ROUTING_POLICY_UNAVAILABLE`ではGlobal active Deploymentが0件または複数でないか、Policy/Feature Schemaのstatus/type/versionがBuilt-in Adapterと一致するか確認し、Runを手動で先へ進めない。
+7. Built-in v1で`missing_features_conservative_complex`が増加した場合は安全側Fallbackとして扱い、0へ書き換えず、Feature Extractor未実装/失敗の原因を調査する。
+8. Decision commit後の応答断では同じwork item/Worker/Run/直前versionで再送し、Decision/Candidate/Event/Outbox件数が増えないことを確認する。
+9. Lease喪失、Run取消、Policy不整合、候補なしではDecisionが部分作成されていないことを確認する。Model/Toolを手動起動して回避しない。
 
 ### 17.12 Auto-start failure or unwanted startup
 

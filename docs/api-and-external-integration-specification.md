@@ -101,6 +101,21 @@ Public errorにStack trace、Credential、Prompt本文、Environment variableを
 
 `/logs`はCurrent userのApplication Logだけを返す。Prompt/System Prompt本文、画像Bytes、Secret、Hugging Face Token/署名URL、内部ReasoningはResponse Schemaに含めない。`PUT /settings/startup`は`enabled`のみを受け付け、Windowsが拒否/無効化した状態を`disabled_by_user`, `disabled_by_policy`, `unavailable`として返す。
 
+Log query/followのVersion 1契約は次のとおりとする。
+
+| Parameter | Endpoint | Rule |
+|---|---|---|
+| `level` | 両方 | `trace`, `debug`, `information`, `warning`, `error`, `critical`。指定Level以上を返し、既定は`information` |
+| `since` | 両方 | UTC ISO 8601。省略時は保持中Recordを対象とする |
+| `correlation_id` | 両方 | 完全一致、1-100文字の英数字、`-`, `_` |
+| `component` | 両方 | 完全一致、1-100文字の英数字、`.`、`-`, `_` |
+| `after_sequence` | 両方 | 0以上。既読Sequence以下を返さず、SSE再接続Cursorにも使用する |
+| `limit` | `/logs` | 既定100、最大200 |
+
+`GET /logs`はSequence昇順の`items`と、最後に返した`next_sequence`を返す。各Recordは`sequence`, `timestamp`, `level`, `component`, `event_id`, `correlation_id`, `run_id`, `task_id`, `tool_call_id`, `routing_decision_id`, `policy_version`, `message`, `error_code`, `duration_ms`を持つ。値がないIDは`null`とする。
+
+`GET /logs/events`は`id=<sequence>`, `event=application.log.v1`のSSEを返す。Clientは最後に適用したSequenceで再接続し、重複を無視する。HeartbeatはData Recordではない。QueryとFollowはいずれも、構造化Log StoreでRedaction済みとなったRecordだけを返し、Log file Pathや未加工行を公開しない。
+
 ### 4.7 HTTP status mapping
 
 | Status | Meaning |
@@ -193,6 +208,9 @@ Project/Folder/Chat/Assignment更新はResponseの`ETag: "<version>"`を保存�
 | POST | `/runs/{run_id}/resume` | Resume paused run |
 | GET | `/runs/{run_id}/trace` | Authorized trace |
 | GET | `/runs/{run_id}/artifacts` | Public/authorized artifacts |
+| POST | `/worker/work-items/acquire` | Orchestrator Workerが実行可能なRun workをLease付きで1件取得 |
+| POST | `/worker/work-items/{work_item_id}/lease` | 現在Ownerが未失効Leaseを更新 |
+| POST | `/worker/work-items/{work_item_id}/routing` | Lease所有者がRunを`accepted`から`routing`へ永続遷移 |
 
 ### 6.2 Start run
 
@@ -271,6 +289,109 @@ Rules:
 | `run.failed.v1` | public error |
 
 SSEの`agent.output.delta.v1`は公開回答Deltaだけを配信する。Provider固有のReasoning/Thinking DeltaはAdapter境界で分離し、Event streamへ転送しない。
+
+### 6.5 Orchestrator Worker queue contract
+
+Worker endpointも4.2のSession Bearer認証、Loopback Host/Origin検査、`X-Correlation-Id`を必須境界として使用する。WorkerはEndpoint fileと保護されたToken referenceから接続し、DB path/connection stringを受け取らない。`worker_id`はProcess lifecycleごとに生成する1-100文字のASCII英数字、`.`、`-`、`_`とし、Token、User名、Machine名を含めない。`lease_duration_seconds`は1以上300以下とする。
+
+取得Request:
+
+```json
+{
+  "worker_id": "worker_019...",
+  "lease_duration_seconds": 30
+}
+```
+
+取得Responseは200で、対象がなければ`work_item`を`null`とする。対象がある場合は次のVersion 1 payloadを返す。
+
+```json
+{
+  "work_item": {
+    "work_item_id": "wrk_019...",
+    "work_type": "run.execute.v1",
+    "run_id": "run_019...",
+    "payload": {"schema_version": 1, "run_id": "run_019..."},
+    "attempt_count": 1,
+    "max_attempts": 3,
+    "lease_expires_at": "2026-08-26T10:00:30Z",
+    "run_state": "accepted",
+    "run_version": 0
+  }
+}
+```
+
+Local Hostは`available_at <= now`かつ`attempt_count < max_attempts`で、`queued`またはLease失効済み`running`のOrchestrator workを`priority desc, available_at, id`順に1件だけ選ぶ。対象Runは`accepted`, `routing`, `simple_execution`, `planning`とし、Decision commit後Response前または後続未実装境界で停止した同じwork itemも再取得してDecision replayできる。取得と`state=running`、Owner、期限、`attempt_count + 1`は短いsingle-writer transactionで原子的に確定する。競合Workerは同じ有効Leaseを取得できない。失効後の再取得は同じwork item/Runを返すがattemptを増やす。取消済み/Terminal Runと試行上限到達workは取得対象にしない。
+
+Lease更新Requestは取得Requestと同じ2 fieldを持つ。有効な`running` Leaseの現在Ownerだけが更新でき、新期限は現在期限と`now + lease_duration_seconds`の遅い方とする。失効、Owner不一致、取消、Terminal化、存在しないwork itemは409 `WORK_LEASE_LOST`とし、別Workerが再取得できる状態を上書きしない。
+
+Routing遷移Request:
+
+```json
+{
+  "worker_id": "worker_019...",
+  "run_id": "run_019...",
+  "expected_run_version": 0
+}
+```
+
+有効Lease、work itemとRunの一致、`accepted`、一致するRun versionを同一transactionで再検査し、`routing`、初回`started_at`、`updated_at`、version increment、次Sequenceの`run.phase.changed.v1`、同PayloadのOutboxを原子的に確定してRun snapshotを返す。Event payloadの`phase`は`routing`とする。Transaction commit前に失敗した場合はRun/Event/OutboxをすべてRollbackする。すでに同じLease/work itemで`routing`遷移がCommit済みの同一再送は現在Snapshotを返し、Event/Outboxを重複追加しない。Lease喪失は409 `WORK_LEASE_LOST`、version/state競合は409 `RUN_TRANSITION_CONFLICT`とする。
+
+Routing Decision実行Requestは`POST /api/v1/worker/work-items/{work_item_id}/routing/decision`へ次を送る。
+
+```json
+{
+  "worker_id": "worker_019...",
+  "run_id": "run_019...",
+  "expected_run_version": 1
+}
+```
+
+WorkerはFeature、Candidate、Score、Policy Versionを指定しない。Local Hostは有効Lease、work item/Run、`routing`、expected versionを再検査し、Global active deterministic PolicyとFeature Schemaを解決する。Built-in v1 Extractorで未観測の6 Complexity featureは安全側最大値として`observed=false`とともに記録し、現在は保守的に`complex`を選ぶ。Responseは`decision_id`, `policy_version`, `feature_schema_version`, `selected_candidate_key`, `route`, `reason_codes`, `run_state`, `run_version`を返す。`complex/standard`の`run_state`は`planning`、`simple`は`simple_execution`である。
+
+CommitではDecision、全abstract route Candidate、RunのDecision/route/state/version、`routing.decision.recorded.v1`、`run.route.selected.v1`、両Outboxを原子的に保存する。公開EventはDecision ID、Policy/Feature Schema Version、Route、公開Reason code、Run stateだけを含み、Feature値、Prompt/画像本文、内部Reasoningを含めない。同じLease/work itemのCommit済み再送は現在Responseを返し重複行を作らない。Lease喪失は409 `WORK_LEASE_LOST`、state/version/Decision不一致は409 `RUN_TRANSITION_CONFLICT`、active Policy不在/重複/非対応は409 `ROUTING_POLICY_UNAVAILABLE`、候補なしは409 `ROUTING_NO_ELIGIBLE_CANDIDATE`とする。Model、Tool、Plannerの起動、work item完了、Outcome保存はこのSliceでは実行しない。
+
+Plan commit Requestは`POST /api/v1/worker/work-items/{work_item_id}/plan`へ次を送る。
+
+```json
+{
+  "worker_id": "worker_019...",
+  "run_id": "run_019...",
+  "expected_run_version": 2,
+  "plan_schema_version": "task-plan-v1",
+  "tasks": [
+    {
+      "task_key": "draft",
+      "type": "general",
+      "title": "Draft an answer",
+      "objective": "Create the first answer candidate",
+      "dependencies": [],
+      "required_capabilities": [],
+      "acceptance_criteria": ["A bounded candidate is produced"],
+      "risk_level": "low",
+      "max_attempts": 2
+    }
+  ]
+}
+```
+
+このEndpointはProvider非依存のPlan検証・保存境界であり、Planner RuntimeやModel/Toolを起動しない。Taskは1..12件、依存は0..11件、Capabilityは0..16件、Acceptance Criteriaは1..16件、依存深度は最大5で、Task key/依存/DAG/文字列長/List要素長と重複/Risk/Attempt上限をHostが検証する。Capability RegistryとApproval Policyが未実装の間、非空`required_capabilities`または`high/critical` Taskは安全側へ書換えず拒否する。入力順に依存しないCanonical content hashを計算し、Local HostがPlan/Task IDを割り当てる。
+
+Responseは`plan_id`, `plan_schema_version`, `content_hash`, `run_state=executing`, `run_version`と、Canonical Topological orderの`task_id`, `task_key`, `state`, `dependencies`を返す。CommitではPlan、全Task/Dependency、Run state/version、Taskごとの`task.created.v1`、最後の`run.phase.changed.v1`、全対応Outboxを原子的に保存する。公開Eventはtitle/objective/acceptance criteria/Capability値やPrompt本文を含めない。
+
+同じLease/work item、同じCanonical hash、現在または直前Run versionの再送は保存済みResponseを返し、Plan/Task/Dependency/Event/Outboxを重複追加しない。Hash違いまたはstate/version不一致は409 `RUN_TRANSITION_CONFLICT`、Lease不一致は409 `WORK_LEASE_LOST`、Schema/DAG/Field不正は422 `PLAN_SCHEMA_INVALID`、Task数/深度超過は422 `PLAN_LIMIT_EXCEEDED`、未対応Capabilityは409 `PLAN_CAPABILITY_UNAVAILABLE`、未実装Safety/Approvalが必要なRiskは409 `PLAN_SAFETY_POLICY_UNAVAILABLE`とする。Production WorkerによるPlanner生成、Task attempt、Agent/Model/Tool実行、work item完了、Run完了/失敗は後続Sliceである。
+
+Plan commit後Response前または後続未実装境界で停止した同じwork itemを再取得できるよう、Orchestrator work取得対象Runへ`executing`を加える。再取得したWorkerは同一PlanをReplayできるが、異なるPlanを既存Planへ上書きできない。
+
+Task Attempt取得は`POST /api/v1/worker/work-items/{work_item_id}/tasks/acquire`へ`worker_id`, `run_id`, `expected_run_version`を送る。Local Hostは有効Run work Lease、`executing`、Run versionを再検査し、既存running Attemptを同じOwnerへReplayするか、Lease失効後に同じAttemptを新Ownerへ再割当する。running Attemptがなければ`ready` Taskを`plan_position`, Task ID順で1件取得し、Attempt作成、Task=`running`、attempt count/Task version、`task.state.changed.v1`、対応Outboxを原子的にCommitする。対象がなければ200で`task_attempt=null`を返す。
+
+取得ResponseのAttemptは`attempt_id`, `task_id`, `task_key`, `attempt_number`, `task_state=running`, `task_version`, `lease_expires_at`を持つ。title/objective/acceptance criteria/Capability値、Prompt、画像、Path、Secret、内部Reasoningは返さない。同じrunning AttemptのReplayはAttempt/Event/Outbox/attempt countを増やさない。Lease喪失は409 `WORK_LEASE_LOST`、Run state/version競合は409 `RUN_TRANSITION_CONFLICT`とする。
+
+Terminal結果は`POST /api/v1/worker/work-items/{work_item_id}/task-attempts/{attempt_id}/complete`へ`worker_id`, `run_id`, `task_id`, `expected_run_version`, `expected_task_version`, `result_schema_version=task-result-v1`, `outcome=succeeded|failed`, `result_code`, `error_code`を送る。成功は任意のsafe `result_code`だけ、失敗は必須`error_code`だけを許可する。Codeは1..100文字のASCII英数字、`.`、`-`、`_`であり、本文/Artifact/Model/Tool出力はこのVersionで受け付けない。
+
+成功時はAttempt/Taskを`succeeded`にして全Dependencyが成功済みの`pending` Taskを`ready`へ解放する。失敗時はAttemptを`failed`にし、残AttemptがあればTaskを`ready`、上限到達なら`failed`にする。ResponseはAttempt/Task state/version、attempt number、Canonical completion hash、Canonical順の`newly_ready_task_ids`を返す。完了Task Eventを先に、解放Task Eventを後に追加し、全更新/Event/Outboxを同一TransactionでCommitする。Run/work itemは変更しない。
+
+同じCanonical completion hashと現在/直前Task versionの再送は同じResponseを返し、Task/Attempt/Event/Outbox/Dependency解放を重複しない。Hash違い、scope/state/version不一致は409 `TASK_ATTEMPT_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`、Schema/Code不正は422 `TASK_RESULT_SCHEMA_INVALID`とする。Run cancellation後は取得/完了を拒否し、running Attemptとnonterminal Taskは`cancelled`となる。Planner/Agent/Model/Tool実行、Artifact保存、Run phase遷移、work item完了は後続Sliceである。
 
 ## 7. Approval API
 

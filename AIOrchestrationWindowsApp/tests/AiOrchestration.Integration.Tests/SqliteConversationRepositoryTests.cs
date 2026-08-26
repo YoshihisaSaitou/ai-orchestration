@@ -20,7 +20,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(4, secondHealth.UserVersion);
+        Assert.Equal(8, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -61,7 +61,7 @@ public sealed class SqliteConversationRepositoryTests
     }
 
     [Fact]
-    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionFour()
+    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionEight()
     {
         await using var database = await TempSqliteDatabase.CreateAsync();
         await using (var connection = new SqliteConnection(database.ConnectionString))
@@ -69,6 +69,23 @@ public sealed class SqliteConversationRepositoryTests
             await connection.OpenAsync();
             await using var downgrade = connection.CreateCommand();
             downgrade.CommandText = """
+                drop trigger trg_app_task_attempts_scope_insert;
+                drop index ux_app_task_attempts_one_running_per_run;
+                drop index ix_app_task_attempts_task_state;
+                drop table app_task_attempts;
+                drop trigger trg_app_tasks_plan_scope_insert;
+                drop trigger trg_app_task_dependencies_plan_scope_insert;
+                drop table app_task_dependencies;
+                drop table app_tasks;
+                drop table app_run_plans;
+                drop trigger trg_routing_decisions_run_insert;
+                drop trigger trg_routing_decisions_selected_candidate_update;
+                drop trigger trg_app_runs_routing_decision_update;
+                drop index ux_routing_decisions_active_run;
+                drop index ux_routing_policy_deployments_live_slot;
+                drop table routing_policy_deployments;
+                delete from routing_policy_versions where id = 'rpv_deterministic_v1';
+                delete from routing_feature_schemas where id = 'rfs_complexity_v1';
                 drop table ops_work_items;
                 drop table ops_outbox_messages;
                 drop table app_run_events;
@@ -81,7 +98,11 @@ public sealed class SqliteConversationRepositoryTests
                 drop table app_chat_folders;
                 alter table app_chats drop column chat_folder_id;
                 delete from app_schema_migrations
-                where migration_id in ('002_local_api_idempotency', '003_run_queue_outbox', '004_chat_folders');
+                where migration_id in (
+                    '002_local_api_idempotency', '003_run_queue_outbox',
+                    '004_chat_folders', '005_outbox_dispatch',
+                    '006_routing_decision_execution', '007_task_plan_commit',
+                    '008_task_attempt_execution');
                 pragma user_version = 1;
                 """;
             await downgrade.ExecuteNonQueryAsync();
@@ -90,8 +111,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(4, health.UserVersion);
-        Assert.Equal(4, repeatedHealth.UserVersion);
+        Assert.Equal(8, health.UserVersion);
+        Assert.Equal(8, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();
@@ -101,9 +122,11 @@ public sealed class SqliteConversationRepositoryTests
             where type = 'table'
               and name in (
                   'ops_idempotency_records', 'app_config_snapshots', 'app_runs',
-                  'app_run_events', 'ops_outbox_messages', 'ops_work_items')
+                  'app_run_events', 'ops_outbox_messages', 'ops_work_items',
+                  'routing_policy_deployments', 'app_run_plans', 'app_tasks',
+                  'app_task_dependencies', 'app_task_attempts')
             """;
-        Assert.Equal(6L, (long)(await command.ExecuteScalarAsync())!);
+        Assert.Equal(11L, (long)(await command.ExecuteScalarAsync())!);
     }
 
     [Fact]

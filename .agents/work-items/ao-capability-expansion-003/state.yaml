@@ -7,7 +7,7 @@ current_role: implementation
 initiated_by:
   type: explicit_human_decision
   decision: "Add the requested capability groups to the project documentation, with learned routing foundations in MVP and learned optimization in Post-MVP."
-  latest_decision: "Replace the local PostgreSQL and pgvector prerequisite with application-managed SQLite storage so distributed PCs do not require a separately constructed database environment."
+  latest_decision: "Approve ADR-002 as the existing SQLite Queue/Lease/Outbox-backed custom durable state machine and ADR-003 as a provider-independent OpenAI-compatible local loopback Runtime Adapter, then define and implement the durable Task Attempt boundary without starting Model or Tool side effects."
 
 profiles:
   - .agents/profiles/dotnet-winui.md
@@ -25,6 +25,8 @@ spec_refs:
   - docs/database-design.md
   - docs/api-and-external-integration-specification.md
   - docs/operations-and-maintenance-guide.md
+  - docs/adr/adr-002-durable-workflow-engine.md
+  - docs/adr/adr-003-local-model-runtime-adapter.md
 
 requirements:
   - AO-CAP-REQ-VLM
@@ -85,7 +87,9 @@ documentation:
     - docs/database-design.md
     - docs/api-and-external-integration-specification.md
     - docs/operations-and-maintenance-guide.md
-  reason: "The explicit SQLite decision changes the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration, backup, restore, and recovery design."
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+  reason: "The explicit SQLite decision changes the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration, backup, restore, and recovery design; later Worker, Outbox, Routing, and Plan slices require exact lease, retry, feature/plan canonicalization, persistence, event ordering, and replay contracts."
   status: complete
   updated_docs:
     - docs/requirements-specification.md
@@ -94,6 +98,8 @@ documentation:
     - docs/database-design.md
     - docs/api-and-external-integration-specification.md
     - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
 
 decisions_needed:
   - id: ADR-015-RAG-SCALE
@@ -121,6 +127,21 @@ phase_tasks:
     - id: SPEC-CAP-SQLITE-003
       status: complete
       description: "Replace PostgreSQL/pgvector design with application-managed SQLite, a single-writer persistence boundary, and a bundled/rebuildable vector index design"
+    - id: SPEC-CAP-WORKER-CONTRACT-004
+      status: complete
+      description: "Define the authenticated Worker acquisition, lease renewal/loss, retry, and accepted-to-routing persistence contract before production implementation"
+    - id: SPEC-CAP-OUTBOX-CONTRACT-005
+      status: complete
+      description: "Define Local Host Outbox delivery ordering, bounded retry/backoff, terminal failure, idempotency, cancellation, and restart recovery before production implementation"
+    - id: SPEC-CAP-ROUTING-DECISION-006
+      status: complete
+      description: "Define Worker-Lease-bound deterministic Routing fallback, active Policy resolution, Decision/Candidate persistence, Run transition, Event/Outbox ordering, replay, cancellation, and restart semantics"
+    - id: SPEC-CAP-PLAN-COMMIT-007
+      status: complete
+      description: "Define the Provider-independent Task Plan validation, canonicalization, atomic persistence, planning-to-executing transition, Event/Outbox ordering, replay, cancellation, and restart contract before Planner Runtime integration"
+    - id: SPEC-CAP-TASK-ATTEMPT-008
+      status: complete
+      description: "Record the Human-approved durable Workflow Engine and local Runtime Adapter ADRs and define Provider-independent ready-Task Attempt acquisition, terminal commit, dependency release, replay, cancellation, and restart behavior"
   implementation:
     - id: IMP-CAP-001
       status: in_progress
@@ -155,6 +176,24 @@ phase_tasks:
     - id: IMP-CAP-CLI-CHAT-010
       status: complete
       description: "Add versioned CLI interactive Chat through endpoint discovery and the typed Client with multi-turn Run start, resumable SSE, current-Run cancellation, and documented exit behavior"
+    - id: IMP-CAP-CLI-LOG-011
+      status: complete
+      description: "Add a redacted structured Log Store, authenticated Local Host query/follow endpoints, typed Client access, and versioned CLI logs output without direct file access"
+    - id: IMP-CAP-WORKER-LEASE-012
+      status: complete
+      description: "Implement authenticated deterministic Worker acquisition, active-owner lease renewal, and idempotent accepted-to-routing Run transition without Model or Tool execution"
+    - id: IMP-CAP-OUTBOX-013
+      status: complete
+      description: "Implement the Local Host Outbox dispatcher with deterministic due ordering, bounded retry, explicit terminal failure, at-least-once restart recovery, and in-process wake-up only"
+    - id: IMP-CAP-ROUTING-DECISION-014
+      status: complete
+      description: "Implement lease-bound deterministic Routing Decision execution, conservative Feature Schema v1 fallback, active Policy resolution, atomic SQLite Decision/Candidate/Run/Event/Outbox persistence, and restart-safe replay without Model or Tool side effects"
+    - id: IMP-CAP-PLAN-COMMIT-015
+      status: complete
+      description: "Implement Provider-independent Task Plan validation/canonicalization, SQLite Plan/Task/Dependency persistence, planning-to-executing Event/Outbox commit, and restart-safe exact replay without Planner Runtime, Model, or Tool side effects"
+    - id: IMP-CAP-TASK-ATTEMPT-016
+      status: complete
+      description: "Implement SQLite-backed Provider-independent ready-Task Attempt acquisition and terminal result commit with deterministic dependency release, exact replay, cancellation, and restart recovery without invoking Model or Tool adapters"
   review:
     - id: REV-CAP-001
       status: pending
@@ -172,14 +211,16 @@ findings: []
 defects: []
 
 loop_control:
-  phase_return_count: 1
+  phase_return_count: 6
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: "explicit human product decision changed the authoritative persistence technology from PostgreSQL/pgvector to SQLite"
+  last_root_cause: "Task execution cannot begin safely until the approved Workflow Engine and local Runtime Adapter decisions are recorded and the Provider-independent Task Attempt transaction/replay contract is exact; the Human explicitly approved this sixth phase return and the proposed architecture on 2026-08-27"
 
 specification_evidence:
   changed_files:
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
     - docs/requirements-specification.md
     - docs/basic-design.md
     - docs/detailed-design.md
@@ -194,6 +235,16 @@ specification_evidence:
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
   checks:
+    - "PASS: Human-approved ADR-002 fixes the MVP Workflow Engine as the existing SQLite Queue/Lease/Outbox-backed custom durable C# state machine with sequential canonical Task selection and same-Attempt lease recovery"
+    - "PASS: Human-approved ADR-003 fixes the Runtime boundary as a provider-independent Port plus Loopback-only OpenAI-compatible Adapter while leaving Built-in Runtime and Runtime-specific VLM/Reasoning mapping for later decisions"
+    - "PASS: Task Attempt contract defines deterministic Ready selection, one running Attempt per Run, work/attempt Lease coupling, terminal result canonical hash, bounded retry, dependency release, exact replay, cancellation, and restart recovery"
+    - "PASS: affected Markdown code fences are balanced, relative links including both ADRs resolve, and git diff --check reports no whitespace errors beyond existing line-ending conversion warnings"
+    - "PASS: Provider-independent Plan contract defines task-plan-v1 fields/bounds, Task count 12, dependency depth 5, canonical topological ordering, SHA-256 content identity, and explicit Capability/Safety rejection"
+    - "PASS: Plan commit contract defines Lease/state/version revalidation, Plan/Task/Dependency/Run/Event/Outbox atomicity, public payload redaction, exact replay, cancellation, and post-commit restart recovery without Planner Runtime, Model, or Tool side effects"
+    - "PASS: Routing Decision contract fixes conservative missing-feature normalization, Global active deterministic Policy resolution, abstract route candidates, and safe no-downgrade fallback"
+    - "PASS: Routing commit contract fixes Worker Lease revalidation, Decision/Candidate/Run/Event/Outbox atomicity, event sequence, idempotent replay, cancellation, and restart recovery without Model/Tool side effects"
+    - "PASS: Outbox transition matrix defines deterministic due ordering, success-only processed state, 1-second/5-second bounded retry, third/permanent terminal failure, cancellation replay, and restart recovery"
+    - "PASS: Outbox dispatcher scope is restricted to a coalescing in-process wake-up and explicitly excludes Model, Tool, Cloud, and external-process side effects"
     - "PASS: all requested capability groups were found across their applicable normative documents and profiles by rg coverage scan"
     - "PASS: Markdown code fences are balanced and contiguous table rows have consistent pipe counts in all six docs"
     - "PASS: numbered top-level headings have no duplicates in all six docs"
@@ -223,24 +274,39 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatFolder.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatConversation.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/TaskPlan.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Routing/DeterministicRoutingPolicy.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Api/ApiContracts.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Security/CurrentUserFileAccess.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Routing/RoutingContracts.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Operations/LogContracts.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Common/ApplicationAbstractions.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IConversationRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IIdempotencyStore.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IPlanRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IOutboxRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRoutingDecisionRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ITaskAttemptRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/WorkerQueueService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/OutboxDispatcher.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlanCommitService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/TaskAttemptService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingDecisionService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/AiOrchestration.Infrastructure.Persistence.csproj
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/001_sqlite_conversation_routing_foundation.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/002_local_api_idempotency.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/003_run_queue_outbox.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/004_chat_folders.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/005_outbox_dispatch.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/006_routing_decision_execution.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/007_task_plan_commit.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/008_task_attempt_execution.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteSchema.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqlitePersistenceException.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
@@ -252,6 +318,10 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/IdempotencyExecutor.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ConversationEndpoints.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RunEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/OperationsEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/OutboxDispatchBackgroundService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Telemetry/RedactedLogStore.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalHostDiscovery.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/Program.cs
@@ -259,6 +329,9 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/CliCommandLine.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/CliConsole.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Cli/Properties/AssemblyInfo.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AiOrchestration.Presentation.csproj
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AsyncCommand.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
@@ -272,12 +345,16 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/ConversationTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RoutingPolicyTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/TaskPlanTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/ConversationServiceTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostConversationApiTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostEndpointDiscoveryTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RunPersistenceApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LogApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OutboxDispatcherTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
@@ -356,6 +433,36 @@ implementation_evidence:
     - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore completed with 0 warnings and 0 errors, including x64 WinUI XAML compilation"
     - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore passed all 51 tests"
     - "PASS: final git diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on correction attempt 1: the first Worker Queue integration run used a newly documented work-type example that did not match the existing durable run.execute.v1 producer; the contract and acquisition filter were aligned to the existing queue type and all integration tests passed"
+    - "PASS: scoped dotnet format completed for the thirteen Worker contract, Domain, Application, persistence, Host, Client, Worker, and integration-test C# files"
+    - "PASS: dotnet test .\tests\AiOrchestration.Integration.Tests\AiOrchestration.Integration.Tests.csproj --configuration Debug --no-restore passed all 33 integration tests"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 76 tests"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors, Worker has no Persistence/SQLite reference, and all four affected Markdown documents retain balanced code fences"
+    - "FAIL then PASS on correction attempt 1: the first Outbox build required an explicit nullable DateTimeOffset for terminal retry scheduling; the type was corrected and the next build passed"
+    - "PASS: scoped dotnet format completed for the nine Outbox contract, Domain, persistence, Host, and integration-test C# files"
+    - "PASS: Outbox/SQLite targeted integration selection passed all 15 tests covering Schema v5 and dispatcher behavior"
+    - "FAIL then PASS on correction attempt 1: the first full-suite run exposed a Host-disposal race between the new background loop and an existing temporary SQLite database; asynchronous loop disposal and logging-provider isolation corrected the lifecycle defect"
+    - "PASS: dotnet test .\tests\AiOrchestration.Integration.Tests\AiOrchestration.Integration.Tests.csproj --configuration Debug --no-build --no-restore passed all 40 integration tests"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 83 tests"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on correction attempt 1: the first Task Plan domain run exposed one test-only collection-equality assertion and duplicate-key validation escaping as ArgumentException; the assertion and validation boundary were corrected and all Domain tests passed"
+    - "PASS: targeted Worker Queue and SQLite integration selection passed all 18 tests, including Schema v7, canonical Plan persistence, concurrent exact replay, cancellation rollback, fail-closed Capability/Safety rejection, and Host-restart recovery"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Provider-independent Plan integration"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 98 tests with 0 failures: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 46"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors after Plan integration; existing repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on test correction attempt 1: the first Task Attempt integration run exposed two obsolete migration index names, one collection reference-equality assertion, and one corrected one-task event-count expectation; the tests were aligned to the approved persisted behavior and rerun successfully"
+    - "PASS: targeted Worker Queue and SQLite integration selection passed all 21 tests, including Schema v8 migration, canonical Task selection, concurrent acquisition convergence, exact terminal replay, dependency release, bounded retry, cancellation, and Host-restart Attempt reassignment"
+    - "PASS: scoped dotnet format style --verify-no-changes completed for the Task Attempt implementation and test C# files after correcting one import-order finding"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Task Attempt integration"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 101 tests with 0 failures: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 49"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors after Task Attempt integration; existing repository line-ending conversion warnings remain unchanged"
+    - "PASS: dotnet test .\tests\AiOrchestration.Domain.Tests\AiOrchestration.Domain.Tests.csproj --configuration Debug --no-restore passed all 14 deterministic Routing and Run-state tests"
+    - "PASS: targeted Worker Queue and SQLite integration selection passed all 15 tests, including conservative complex selection, concurrent exactly-once convergence, active-Policy failure rollback, Schema v1-to-v6 migration, and post-decision Host restart replay"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Routing Decision integration"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 90 tests with 0 failures: Domain 14, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 43"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
   test_results:
     - "PASS: solution build completed with 0 warnings and 0 errors, including the x64 WinUI Desktop project"
     - "PASS: 24 automated tests passed: Domain 7, Application 2, Contract 1, Desktop 1, Security 1, Integration 12"
@@ -411,6 +518,35 @@ implementation_evidence:
     - "PASS: 65 automated tests passed: Domain 10, Application 4, Contract 1, CLI 8, Desktop 15, Security 1, Integration 26"
     - "PASS: CLI invalid input is rejected before discovery; successful sessions use the typed Client only, maintain authoritative Chat versions across turns, resume SSE after the last sequence without duplicate output, and produce Schema v1 NDJSON when requested"
     - "PASS: first interrupt during an active Run issues one durable Host cancellation and returns to the prompt; idle interrupt exits 130 without mutation; unavailable discovery, authorization failure, and failed Run map to exits 5, 3, and 4"
+    - "PASS: authenticated Worker acquisition selects exactly one deterministic queued/expired item through the Local Host singleton writer; a competing Worker receives no Lease"
+    - "PASS: active-owner renewal never shortens a Lease, while wrong owner, cancellation, expiry, and terminal state return WORK_LEASE_LOST without overwriting ownership"
+    - "PASS: accepted-to-routing updates Run version/start time and appends the next public event plus matching Outbox in one transaction; valid replay and expired-Lease reacquisition do not duplicate Event/Outbox"
+    - "PASS: Host restart after acquisition preserves the accepted Run and permits the same expired work item to be reacquired with an incremented attempt; max-attempt exhaustion returns no work"
+    - "PASS: 76 automated tests passed: Domain 10, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 33"
+    - "PASS: Schema v5 adds explicit Outbox failed_at state and a deterministic pending index without requiring a separately installed database service"
+    - "PASS: Outbox success sets processed_at only after delivery; retryable failures persist 1-second and 5-second scheduling, while third or permanent failure sets failed_at without false success"
+    - "PASS: due ordering is available_at, created_at, id; cancellation before delivery leaves the row unchanged; interruption after notification before acknowledgement replays the same Message ID after repository restart"
+    - "PASS: the Local Host singleton background dispatcher recovers pending SQLite Outbox rows on startup, uses a capacity-one coalescing wake-up Channel, and drains safely before async Host disposal"
+    - "PASS: 83 automated tests passed: Domain 10, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 40"
+    - "PASS: Schema v6 seeds exactly one supported Global active deterministic Policy and Feature Schema, adds live-slot and one-active-decision constraints, and upgrades a simulated Schema v1 database idempotently"
+    - "PASS: a leased routing Run conservatively records six unobserved maximum-safe features, three abstract candidates, one complex Decision, planning state/version 2, routing.decision.recorded.v1 then run.route.selected.v1, and matching Outbox rows in one SQLite transaction"
+    - "PASS: concurrent identical decision requests converge on one persisted active Decision; replay accepts prior or current expected version without duplicate Decision, Candidate, Event, or Outbox rows"
+    - "PASS: expired post-decision work reacquires after Host restart in planning state and replays the persisted Decision; unavailable active Policy returns ROUTING_POLICY_UNAVAILABLE without partial writes"
+    - "PASS: 90 automated tests passed: Domain 14, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 43"
+    - "PASS: Schema v7 adds Plan, Task, and Task Dependency persistence with deterministic task positions, Project/Run scope constraints, and idempotent Schema v1-to-v7 migration"
+    - "PASS: task-plan-v1 rejects invalid fields, duplicate/missing/self/cyclic dependencies, excessive depth/count, unavailable Capabilities, and high/critical Risk before persistence"
+    - "PASS: equivalent request ordering produces one canonical SHA-256 content hash, one Plan ID, deterministic topological task order, ready root tasks, pending dependent tasks, ordered public Events, and matching Outbox payloads"
+    - "PASS: two concurrent identical Plan commits and later current/prior-version retries converge on exact replay without duplicate Plan, Task, Dependency, Event, or Outbox rows; a changed hash returns conflict"
+    - "PASS: cancellation before Plan commit leaves no partial rows, and a committed executing Plan is reacquired and replayed exactly after Local Host repository restart"
+    - "PASS: 98 automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 46"
+    - "PASS: Schema v8 adds strict Task Attempt persistence, Project/Run/Task/Work scope enforcement, one-running-Attempt-per-Run uniqueness, terminal response/hash storage, and idempotent Schema v1-to-v8 migration"
+    - "PASS: deterministic acquisition selects the first ready Task by canonical plan position and converges concurrent same-Worker requests on one Attempt without duplicate Event/Outbox rows"
+    - "PASS: task-result-v1 success commits Attempt/Task state, exact response/hash, dependent release, ordered public task.state.changed.v1 Events, and matching Outbox rows atomically; identical replay returns the stored response and changed replay conflicts"
+    - "PASS: failed first Attempt returns the Task to ready, the second acquisition creates Attempt 2, and successful retry completes the Task; no third Attempt is available"
+    - "PASS: expired work and Attempt Leases after Host restart reassign the existing running Attempt to the reacquiring Worker without creating another Attempt or Event/Outbox row"
+    - "PASS: cancelling an executing Run cancels its nonterminal Tasks and running Attempt, and a late completion is rejected with WORK_LEASE_LOST"
+    - "PASS: 101 automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 49"
+    - "NOT RUN: actual Planner/Agent/Model/Tool execution, Artifact production, Run terminal transition, work-item completion/failure, separately launched Worker-process recovery, and Human verification"
     - "NOT RUN: interactive WinUI runtime, keyboard-only flow, high contrast, 200 percent scaling, narrow-width pane behavior, screen-reader announcements, CLI against a separately launched packaged Host, CLI image/system-prompt/log/auto-start features, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
     - "NOT RUN: disk-full, corrupt-database recovery, interrupted migration, Online Backup/Restore, clean-machine installation, and database/data/backup current-user ACL verification"
   transition_matrix:
@@ -467,15 +603,51 @@ implementation_evidence:
     - "CLI first interrupt during Run: stop the local stream, send one Host Run cancellation, retain durable Chat history, and return to the interactive prompt when cancellation succeeds"
     - "CLI repeated interrupt during cancellation or interrupt while idle: exit 130 without deleting or rewriting Host Chat/Run state"
     - "CLI normal exit: /exit or EOF with no active Run -> exit 0; authorization/permission -> exit 3; Run/API execution failure -> exit 4"
+    - "Log append: structured safe fields -> defensive Redaction then monotonic sequence append to the Host-owned bounded Store and protected JSONL file when configured; prohibited raw content -> placeholder only"
+    - "Log query: valid level/since/correlation/component/after-sequence/limit -> authenticated filtered sequence-ordered page; invalid filter/bounds -> exit/HTTP validation failure with no unredacted data"
+    - "Log follow: authenticated filters plus after_sequence -> application.log.v1 SSE records strictly above cursor; duplicate/older record -> ignore; disconnect -> bounded reconnect from last applied sequence"
+    - "Log CLI output: finite query -> human text or Schema v1 NDJSON and exit 0; --follow -> initial page then resumable stream; Ctrl+C -> exit 130; Host/auth/API failures retain documented 5/3/4 mapping"
+    - "Log restart: protected Host JSONL exists -> rebuild the bounded read model and continue sequence above the prior maximum; absent test-only file configuration -> in-memory Store with the same query/follow semantics"
+    - "Worker acquisition: authenticated valid request -> Local Host selects one available queued or expired-running orchestration item by priority desc, available_at, id, increments attempt, and commits running owner/expiry atomically; no eligible item -> 200 with null"
+    - "Worker acquisition competition: two Workers race for one item -> at most one receives the valid Lease; the loser receives no item and cannot mutate Run state"
+    - "Worker lease renewal: unexpired running Lease plus matching Owner -> expiry extends without shortening; missing, expired, cancelled, terminal, or different Owner -> 409 WORK_LEASE_LOST with no overwrite"
+    - "Worker routing start: valid Lease plus matching work item/Run, accepted state, and expected version -> routing/version/start timestamp plus next run.phase.changed.v1 and matching Outbox commit atomically"
+    - "Worker routing replay: the same leased work item retries after routing commit -> current Run snapshot with no duplicate event/outbox; different state/version -> 409 RUN_TRANSITION_CONFLICT"
+    - "Worker restart recovery: acquisition committed but routing not committed -> accepted remains durable and expired Lease is reacquired; routing committed before loss -> reacquisition preserves one routing event/outbox"
+    - "Routing decision commit: valid active Lease plus routing Run/version and exactly one supported Global active Policy -> conservative Feature Schema v1 snapshot, three Candidates, selected Decision, planning/simple_execution Run version, routing.decision.recorded.v1, run.route.selected.v1, and two matching Outbox rows commit atomically"
+    - "Routing decision replay: leased planning/simple_execution Run plus prior or current expected version and matching persisted active Decision -> identical response with no duplicate Decision, Candidate, Event, or Outbox row"
+    - "Routing decision failure: lost Lease, changed Run/version, unavailable Policy/Schema, or no safe same/higher-complexity Candidate -> visible normalized conflict and transaction rollback with no partial routing state"
+    - "Routing restart recovery: decision committed before Host loss -> expired work reacquires in planning/simple_execution and replays the same Decision ID; no Model, Tool, Planner, or external side effect is started by this slice"
+    - "Plan commit: valid active Lease plus planning Run/current version and canonical task-plan-v1 -> one Plan, ordered Tasks, Dependencies, executing Run version, task.created.v1 Events, final run.phase.changed.v1 Event, and matching Outbox rows commit atomically"
+    - "Plan replay: leased executing Run plus prior or current expected version and matching canonical content hash -> identical Plan/task response with no duplicate Plan, Task, Dependency, Event, or Outbox row"
+    - "Plan failure: invalid DAG/limits, unavailable required Capability, high/critical Risk without Safety policy, lost Lease, changed state/version, or changed replay hash -> normalized failure and transaction rollback with no partial Plan state"
+    - "Plan restart recovery: Plan committed before Host loss -> expired work reacquires in executing and exact-replays the same Plan ID/content hash; no Planner Runtime, Model, Tool, Task attempt, or external side effect is started by this slice"
+    - "Task Attempt acquisition: valid work Lease plus executing Run/current version -> replay or reassign the sole running Attempt, otherwise select the first ready Task by plan_position/task ID and atomically persist Task running, Attempt 1 or 2, public task.state.changed.v1 Event, and matching Outbox"
+    - "Task Attempt success: valid work Lease plus matching running Attempt/Task versions and canonical task-result-v1 -> atomically persist terminal Attempt hash/response, Task succeeded, newly unblocked Tasks ready, ordered Events, and matching Outbox rows"
+    - "Task Attempt failure/retry: failed Attempt below max_attempts -> terminal Attempt failed and Task ready; next acquisition creates the next numbered Attempt; exhausted failure leaves Task failed"
+    - "Task Attempt replay/conflict: identical terminal completion under a valid work Lease -> exact stored response; changed canonical result, stale Task, wrong scope/owner, or invalid Lease -> normalized conflict with no duplicate mutation"
+    - "Task Attempt cancellation/restart: Run cancellation cascades nonterminal Tasks/running Attempt to cancelled and rejects late completion; expired work and Attempt Leases after restart reassign the same Attempt ID/number without duplicate Event/Outbox"
+    - "Outbox due selection: unprocessed/unfailed due rows -> select one by available_at, created_at, id; future, processed, failed, or exhausted rows -> no delivery"
+    - "Outbox success: Channel wake-up accepted -> attempt increment plus processed_at and cleared last_error commit; failed_at remains null"
+    - "Outbox transient failure: retryable attempt 1 or 2 -> safe error code plus attempt increment and next available_at at 1 or 5 seconds; processed_at and failed_at remain null"
+    - "Outbox terminal failure: permanent error or third failure -> safe error code plus attempt increment and failed_at commit; processed_at remains null and automatic selection stops"
+    - "Outbox cancellation/restart: cancellation before notification -> no durable mutation; notification followed by acknowledgement interruption -> same Message ID may replay after restart and Consumer idempotency remains mandatory"
+    - "Outbox concurrency/shutdown: one Local Host dispatcher serializes calls; async Host disposal cancels and awaits the loop before the SQLite writer is released"
+    - "PASS: scoped dotnet format completed for the twelve Log contract, Host, Client, CLI, and test C# files"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 72 tests, including 12 CLI and 29 integration tests"
+    - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
   known_limitations:
     - "This is the first bounded implementation slice, not completion of AO-CAPABILITY-EXPANSION-003."
     - "The bounded Local Host conversation endpoints now enforce session authorization, Host/Origin validation, ETag, durable idempotency, atomic Run start, Run snapshot/cancellation, and resumable SSE, but the complete Chat execution workflow is not finished."
     - "Image support currently validates and persists trusted metadata contracts only; byte decoding, maximum-size policy, encryption, and artifact storage remain pending ADR-012 and ADR-005 boundaries."
-    - "Routing schemas and deterministic policy contracts exist, but runtime decision/outcome recording and policy lifecycle wiring remain pending ADR-013."
+    - "MVP runtime Routing Decision recording now uses the built-in Global deterministic Policy and conservative Feature Schema v1; learned/shadow Policy promotion, Routing Outcome evaluation, and broader Policy lifecycle remain pending ADR-013."
     - "The exact deterministic scoring weights remain a versioned policy concern; the implemented policy consumes hard-filtered eligible candidates and applies deterministic ordering."
     - "Endpoint discovery is verified with a real loopback Kestrel listener and Windows ACLs inside the integration-test process; separately launched packaged-Host and clean-Windows-user verification remain pending."
-    - "Message append/edit/regeneration create durable accepted Runs, events, outbox messages, and queued work with Run snapshot/cancellation/SSE access, but Worker acquisition, routing/model/tool execution, completion/failure transitions, and outbox dispatch are not implemented."
-    - "The typed Client is wired through endpoint discovery into both the UI-framework-independent WinUI Chat surface and the bounded text-only CLI interactive Chat; CLI image/system-prompt-file input, redacted log query/follow, and safe Host auto-start remain pending."
+    - "Message append/edit/regeneration create durable accepted Runs; authenticated Worker acquisition/renewal advances them through deterministic Routing Decision persistence and Provider-independent Plan/Task Attempt execution state, while the Local Host dispatches Outbox wake-ups with restart-safe at-least-once replay. Planner/Agent/Model/Tool invocation, Artifact production, Run terminal state, and work completion/failure transitions remain pending."
+    - "The MVP Outbox sink is intentionally limited to a coalescing in-process wake-up Channel; downstream routing/event consumers must still query SQLite by Message ID and are not implemented in this slice."
+    - "The typed Client is wired through endpoint discovery into the UI-framework-independent WinUI Chat surface, bounded text-only CLI interactive Chat, and redacted CLI Log query/follow; CLI image/system-prompt-file input and safe Host auto-start remain pending."
+    - "The Log read model is bounded to 10000 in-memory records and protected daily Host JSONL files currently have no retention/rotation deletion policy; cross-component Worker log ingestion remains pending."
     - "The current WinUI slice covers Project/Chat creation or load, Project-scoped Chat Folder create/list/rename/move/empty-delete, existing System Prompt Version selection, message/edit/regeneration Run start, immutable branch display, ordered event inspection/reconnect, cancellation, visible errors, and responsive shared-state pane switching; System Prompt authoring and image attachments remain pending."
     - "The WinUI surface compiles but was not interactively launched in this implementation environment; keyboard, high contrast, 200 percent scaling, narrow-width, screen-reader, and Human UX checks remain Not Run."
     - "Idempotency reservation and business mutation are separate short transactions; an interruption after business commit but before response completion intentionally leaves in_progress and requires reconciliation instead of automatic replay."
@@ -514,19 +686,51 @@ handoff:
     - docs/api-and-external-integration-specification.md
     - docs/database-design.md
     - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
     - .agents/profiles/sqlite-local-storage.md
   unresolved:
     - "Complete advanced WinUI Chat actions for System Prompt authoring and image attachments without direct persistence dependencies; Chat Folder organization, existing prompt selection, immutable edit/regeneration branches, and responsive pane switching are implemented."
-    - "Complete CLI image/system-prompt-file input and safe Host auto-start, then add redacted Log query/follow Host contracts and typed Client/CLI commands without direct file or database access; bounded text-only interactive Chat is implemented."
-    - "Implement authenticated Worker acquisition/lease, Run execution transitions, routing/model/tool execution, durable completion/failure events, and outbox dispatch."
+    - "Complete CLI image/system-prompt-file input and safe Host auto-start after ADR-012 and ADR-014 approve the corresponding security and lifecycle boundaries; bounded text Chat and redacted Log query/follow are implemented."
+    - "ADR-002/003 and the Provider-independent Task Attempt acquisition/completion/replay/recovery boundary are implemented; define the exact ILocalModelRuntime health/generation/cancellation/error contract before adding the OpenAI-compatible loopback Adapter, without enabling cloud or LAN fallback."
     - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
     - "Approve ADR-015 candidate limit/vector adapter before the large-corpus RAG implementation slice; bounded exact search may proceed earlier."
     - "Execute disk-full, corrupt-database, migration interruption, Online Backup/Restore, database/data/backup current-user ACL, and clean-machine packaging tests before approving persistence behavior."
-  first_next_action: "Specify and implement the redacted Local Host Log query/follow contract, typed Client methods, and versioned CLI logs command without direct file access or exposure of credentials, System Prompt content, raw images, or private reasoning."
+  first_next_action: "Define the exact provider-independent ILocalModelRuntime health, generation, cancellation, and normalized error contract for the OpenAI-compatible loopback Adapter before production Runtime integration."
 
 progress_reporting:
-  current: "The text-only CLI interactive Chat now uses protected endpoint discovery and ILocalApiClient for multi-turn Run start, cursor-resumable SSE, Host cancellation, authoritative Chat-version refresh, versioned NDJSON, and exit codes 0/2/3/4/5/130 without direct persistence access; the solution builds with 0 errors and all 65 tests pass, while NuGet audit connectivity, CLI image/system-prompt/log/auto-start work, interactive WinUI UX, Worker execution/outbox dispatch, recovery/packaging, Review, Test, and Human evidence remain pending"
+  current: "Implementation remains in progress: SQLite Schema v8 and the Provider-independent Task Attempt acquire/complete/retry/replay/cancellation/restart boundary are complete with 101 passing tests; Planner, Agent, Model, Tool, Artifact, Run-terminal, work-item-completion, Review, Test, and Human gates remain pending"
   history:
+    - phase: implementation
+      result: in_progress
+      summary: "Added SQLite Schema v8, deterministic one-at-a-time Task Attempt acquisition, canonical terminal result identity and exact replay, dependency release, bounded two-attempt retry, cancellation, work/Attempt Lease coupling, and Host-restart reassignment; the build has 0 warnings/errors and all 101 automated tests pass without Planner, Agent, Model, Tool, Artifact, Run-terminal, or work-item-completion side effects."
+    - phase: specification
+      result: pass
+      summary: "Recorded accepted ADR-002/003 and defined deterministic Ready Task selection, one running Attempt per Run, coupled Lease recovery, canonical terminal result identity, bounded retry, dependency release, exact replay, cancellation, and restart behavior; Markdown/link/whitespace checks passed."
+    - phase: implementation
+      result: returned_to_specification_with_human_approval
+      summary: "The Human approved phase return 6, ADR-002 custom durable state machine over the existing SQLite Queue/Lease/Outbox foundation, ADR-003 provider-independent OpenAI-compatible loopback Runtime Adapter, and the next Provider-independent Task Attempt contract/implementation slice."
+    - phase: implementation
+      result: in_progress
+      summary: "Added SQLite Schema v7, strict task-plan-v1 validation/canonicalization, atomic Plan/Task/Dependency and planning-to-executing Event/Outbox commit, typed Host/Client access, concurrent exact replay, fail-closed Capability/Safety checks, and restart recovery; the build has 0 warnings/errors and all 98 automated tests pass without Planner Runtime, Model, Tool, or Task-attempt side effects."
+    - phase: specification
+      result: pass
+      summary: "Defined task-plan-v1 field limits, DAG validation, deterministic canonicalization/hash, Capability/Safety fail-closed behavior, Lease-bound planning-to-executing atomic persistence, public Event redaction, exact replay, and restart recovery without selecting or invoking Planner Runtime, Model, or Tool adapters."
+    - phase: implementation
+      result: returned_to_specification
+      summary: "The next execution slice requires an exact durable Plan contract before production changes; Model Runtime, Tool sandbox, and Planner generation remain excluded while Specification defines the Provider-independent planning-to-executing persistence boundary."
+    - phase: implementation
+      result: in_progress
+      summary: "Added SQLite Schema v6, lease-bound deterministic Routing Decision execution, conservative missing-feature fallback to complex, active Policy resolution, atomic Decision/Candidate/Run/Event/Outbox persistence, typed Host/Client/Worker integration, and restart-safe exact replay; all 90 automated tests pass without starting Model or Tool side effects."
+    - phase: specification
+      result: pass
+      summary: "Returned briefly from implementation to define conservative missing-feature Routing, Global active deterministic Policy resolution, atomic Decision/Candidate/Run/Event/Outbox commit, exact public Event order, Lease-bound replay, cancellation, and restart behavior."
+    - phase: implementation
+      result: in_progress
+      summary: "Added Schema v5 terminal Outbox failure state, single-writer due/ack/failure persistence, a serialized at-least-once dispatcher, capacity-one in-process wake-up Channel, bounded 1-second/5-second retry, startup recovery, and async shutdown; the build has 0 warnings/errors and all 83 tests pass."
+    - phase: specification
+      result: pass
+      summary: "Returned briefly from implementation to define deterministic Outbox delivery ordering, at-least-once Message-ID idempotency, 1-second/5-second bounded retry, explicit terminal failure persistence, cancellation replay, and restart recovery without Model/Tool side effects."
     - phase: intake
       result: pass
       summary: "Recorded the explicit feature request, affected artifacts, acceptance boundaries, and major risks."
@@ -566,3 +770,12 @@ progress_reporting:
     - phase: implementation
       result: in_progress
       summary: "Added a text-only interactive CLI through protected endpoint discovery and ILocalApiClient with multi-turn optimistic versions, resumable SSE/duplicate suppression, first-interrupt Host cancellation, versioned NDJSON, documented exit mapping, and no direct persistence dependency; all 65 tests pass and the build has 0 errors with one environment-only NuGet audit warning."
+    - phase: implementation
+      result: in_progress
+      summary: "Added a defensively redacted bounded Host Log Store with current-user-protected JSONL recovery, authenticated level/time/correlation/component query, cursor-resumable SSE, typed Client access, and localai logs finite/follow Schema v1 output; the build has 0 warnings/errors and all 72 tests pass."
+    - phase: specification
+      result: pass
+      summary: "Returned briefly from implementation to define the previously missing authenticated Worker acquisition, lease ownership/loss, expired-work retry, and accepted-to-routing API/transaction contracts in the API, detailed design, database, and operations documents."
+    - phase: implementation
+      result: in_progress
+      summary: "Implemented deterministic authenticated Worker acquisition, non-shortening active-owner renewal, expired-Lease/restart reacquisition, and idempotent accepted-to-routing Run/Event/Outbox persistence through the Local Host singleton writer; removed the Worker persistence reference, added endpoint-discovered Worker polling/renewal, achieved a 0-warning build, and passed all 76 tests."

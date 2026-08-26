@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Operations;
 using AiOrchestration.Contracts.Runs;
 
 namespace AiOrchestration.Client;
@@ -109,6 +110,14 @@ public interface ILocalApiClient
     IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
         string runId,
         long afterSequence = 0,
+        CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ApplicationLogPageV1>> QueryLogsAsync(
+        ApplicationLogQueryV1 query,
+        CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<ApplicationLogRecordV1> WatchLogEventsAsync(
+        ApplicationLogQueryV1 query,
         CancellationToken cancellationToken = default);
 }
 
@@ -309,6 +318,90 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             cancellationToken);
 
+    public Task<LocalApiResponse<WorkerAcquireResponseV1>> AcquireWorkerWorkAsync(
+        WorkerLeaseRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerAcquireResponseV1>(
+            HttpMethod.Post,
+            "worker/work-items/acquire",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerWorkItemV1>> RenewWorkerLeaseAsync(
+        string workItemId,
+        WorkerLeaseRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerWorkItemV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/lease",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<RunSnapshotResponseV1>> StartWorkerRoutingAsync(
+        string workItemId,
+        WorkerRoutingRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunSnapshotResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/routing",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerRoutingDecisionResponseV1>> DecideWorkerRoutingAsync(
+        string workItemId,
+        WorkerRoutingDecisionRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerRoutingDecisionResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/routing/decision",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerPlanCommitResponseV1>> CommitWorkerPlanAsync(
+        string workItemId,
+        WorkerPlanCommitRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerPlanCommitResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/plan",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerTaskAcquireResponseV1>> AcquireWorkerTaskAsync(
+        string workItemId,
+        WorkerTaskAcquireRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerTaskAcquireResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/tasks/acquire",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerTaskCompleteResponseV1>> CompleteWorkerTaskAsync(
+        string workItemId,
+        string attemptId,
+        WorkerTaskCompleteRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerTaskCompleteResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/task-attempts/{Escape(attemptId)}/complete",
+            request,
+            null,
+            null,
+            cancellationToken);
+
     public async IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
         string runId,
         long afterSequence = 0,
@@ -347,6 +440,101 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
                 {
                     lastAppliedSequence = sequence.Value;
                     yield return new RunEventV1(sequence.Value, eventType, data.ToString());
+                }
+
+                sequence = null;
+                eventType = null;
+                data.Clear();
+                continue;
+            }
+
+            if (line[0] == ':')
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf(':');
+            var field = separator < 0 ? line : line[..separator];
+            var value = separator < 0 ? string.Empty : line[(separator + 1)..].TrimStart(' ');
+            switch (field)
+            {
+                case "id" when long.TryParse(value, out var parsed):
+                    sequence = parsed;
+                    break;
+                case "event":
+                    eventType = value;
+                    break;
+                case "data":
+                    if (data.Length > 0)
+                    {
+                        data.Append('\n');
+                    }
+
+                    data.Append(value);
+                    break;
+            }
+        }
+    }
+
+    public Task<LocalApiResponse<ApplicationLogPageV1>> QueryLogsAsync(
+        ApplicationLogQueryV1 query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return SendAsync<ApplicationLogPageV1>(
+            HttpMethod.Get,
+            BuildLogPath("logs", query),
+            null,
+            null,
+            null,
+            cancellationToken);
+    }
+
+    public async IAsyncEnumerable<ApplicationLogRecordV1> WatchLogEventsAsync(
+        ApplicationLogQueryV1 query,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri(_baseAddress, BuildLogPath("logs/events", query)));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _sessionToken);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        request.Headers.TryAddWithoutValidation("X-Correlation-Id", $"cor_{Guid.CreateVersion7():N}");
+        if (query.AfterSequence > 0)
+        {
+            request.Headers.TryAddWithoutValidation("Last-Event-ID", query.AfterSequence.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        using var response = await httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        await ThrowIfFailureAsync(response, cancellationToken);
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream);
+        long? sequence = null;
+        string? eventType = null;
+        var data = new StringBuilder();
+        var lastAppliedSequence = query.AfterSequence;
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.Length == 0)
+            {
+                if (sequence is not null
+                    && sequence.Value > lastAppliedSequence
+                    && string.Equals(eventType, "application.log.v1", StringComparison.Ordinal))
+                {
+                    var record = JsonSerializer.Deserialize<ApplicationLogRecordV1>(data.ToString(), JsonOptions)
+                        ?? throw new InvalidOperationException("The Local Host returned an empty log event.");
+                    if (record.Sequence != sequence.Value)
+                    {
+                        throw new InvalidOperationException("The Local Host returned a log event with a mismatched sequence.");
+                    }
+
+                    lastAppliedSequence = sequence.Value;
+                    yield return record;
                 }
 
                 sequence = null;
@@ -466,5 +654,31 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
         return Uri.EscapeDataString(value);
+    }
+
+    private static string BuildLogPath(string route, ApplicationLogQueryV1 query)
+    {
+        var values = new List<string>
+        {
+            $"level={Uri.EscapeDataString(query.Level)}",
+            $"after_sequence={query.AfterSequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+            $"limit={query.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+        };
+        if (query.Since is not null)
+        {
+            values.Add($"since={Uri.EscapeDataString(query.Since.Value.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture))}");
+        }
+
+        if (query.CorrelationId is not null)
+        {
+            values.Add($"correlation_id={Uri.EscapeDataString(query.CorrelationId)}");
+        }
+
+        if (query.Component is not null)
+        {
+            values.Add($"component={Uri.EscapeDataString(query.Component)}");
+        }
+
+        return $"{route}?{string.Join('&', values)}";
     }
 }

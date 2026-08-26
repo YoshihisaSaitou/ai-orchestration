@@ -1,4 +1,5 @@
 using AiOrchestration.Domain.Common;
+using AiOrchestration.Domain.Routing;
 
 namespace AiOrchestration.Domain.Orchestration;
 
@@ -33,6 +34,8 @@ public sealed class RunExecution
         string configSnapshotId,
         string executionProfile,
         RunState state,
+        RouteKind? route,
+        string? routingDecisionId,
         string? completionReason,
         int revisionCount,
         int maxRevisions,
@@ -55,6 +58,10 @@ public sealed class RunExecution
         ConfigSnapshotId = EntityIds.Require(configSnapshotId, "cfg", nameof(configSnapshotId));
         ExecutionProfile = ValidateExecutionProfile(executionProfile);
         State = state;
+        Route = route;
+        RoutingDecisionId = routingDecisionId is null
+            ? null
+            : EntityIds.Require(routingDecisionId, "rtd", nameof(routingDecisionId));
         CompletionReason = completionReason;
         RevisionCount = revisionCount >= 0 ? revisionCount : throw new ArgumentOutOfRangeException(nameof(revisionCount));
         MaxRevisions = maxRevisions >= 0 ? maxRevisions : throw new ArgumentOutOfRangeException(nameof(maxRevisions));
@@ -86,6 +93,10 @@ public sealed class RunExecution
 
     public RunState State { get; private set; }
 
+    public RouteKind? Route { get; private set; }
+
+    public string? RoutingDecisionId { get; private set; }
+
     public string? CompletionReason { get; private set; }
 
     public int RevisionCount { get; }
@@ -94,7 +105,7 @@ public sealed class RunExecution
 
     public DateTimeOffset? DeadlineAt { get; }
 
-    public DateTimeOffset? StartedAt { get; }
+    public DateTimeOffset? StartedAt { get; private set; }
 
     public DateTimeOffset? CompletedAt { get; private set; }
 
@@ -129,6 +140,8 @@ public sealed class RunExecution
             executionProfile,
             RunState.Accepted,
             null,
+            null,
+            null,
             0,
             maxRevisions,
             null,
@@ -149,6 +162,8 @@ public sealed class RunExecution
         string configSnapshotId,
         string executionProfile,
         RunState state,
+        RouteKind? route,
+        string? routingDecisionId,
         string? completionReason,
         int revisionCount,
         int maxRevisions,
@@ -168,6 +183,8 @@ public sealed class RunExecution
             configSnapshotId,
             executionProfile,
             state,
+            route,
+            routingDecisionId,
             completionReason,
             revisionCount,
             maxRevisions,
@@ -189,6 +206,46 @@ public sealed class RunExecution
         CompletionReason = "user_requested";
         CompletedAt = cancelledAt.ToUniversalTime();
         UpdatedAt = cancelledAt.ToUniversalTime();
+        Version++;
+    }
+
+    public void StartRouting(DateTimeOffset startedAt)
+    {
+        if (State != RunState.Accepted)
+        {
+            throw new InvalidOperationException("Only an accepted Run can start routing.");
+        }
+
+        var timestamp = startedAt.ToUniversalTime();
+        State = RunState.Routing;
+        StartedAt = timestamp;
+        UpdatedAt = timestamp;
+        Version++;
+    }
+
+    public void ApplyRoutingDecision(string decisionId, RouteKind route, DateTimeOffset decidedAt)
+    {
+        if (State != RunState.Routing)
+        {
+            throw new InvalidOperationException("Only a routing Run can apply a Routing Decision.");
+        }
+
+        RoutingDecisionId = EntityIds.Require(decisionId, "rtd", nameof(decisionId));
+        Route = route;
+        State = route == RouteKind.Simple ? RunState.SimpleExecution : RunState.Planning;
+        UpdatedAt = decidedAt.ToUniversalTime();
+        Version++;
+    }
+
+    public void AcceptPlan(DateTimeOffset acceptedAt)
+    {
+        if (State != RunState.Planning)
+        {
+            throw new InvalidOperationException("Only a planning Run can accept a Task Plan.");
+        }
+
+        State = RunState.Executing;
+        UpdatedAt = acceptedAt.ToUniversalTime();
         Version++;
     }
 
@@ -234,6 +291,17 @@ public sealed record OutboxMessage(
     DateTimeOffset CreatedAt,
     DateTimeOffset AvailableAt);
 
+public sealed record OutboxDispatchMessage(
+    string Id,
+    string AggregateType,
+    string AggregateId,
+    string EventType,
+    int EventVersion,
+    string PayloadJson,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset AvailableAt,
+    int AttemptCount);
+
 public sealed record WorkItem(
     string Id,
     string WorkType,
@@ -245,6 +313,18 @@ public sealed record WorkItem(
     int MaxAttempts,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
+
+public sealed record RunWorkLease(
+    string WorkItemId,
+    string WorkType,
+    string RunId,
+    string PayloadJson,
+    int AttemptCount,
+    int MaxAttempts,
+    string WorkerId,
+    DateTimeOffset LeaseExpiresAt,
+    RunState RunState,
+    long RunVersion);
 
 public sealed record RunStartTransaction(
     ConfigSnapshot ConfigSnapshot,

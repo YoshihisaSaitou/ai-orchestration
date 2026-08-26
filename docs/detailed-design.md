@@ -343,6 +343,8 @@ stateDiagram-v2
 
 状態更新とOutbox Event追加は同一DB Transactionで行う。Workerは`run_id + expected_version`による楽観ロックを使用し、二重遷移を防止する。
 
+`RUN_STARTED`はOrchestrator Workerが有効Leaseを取得した後、認証済みQueue portへ`work_item_id`, `worker_id`, `run_id`, `expected_run_version`を送ったときだけ適用する。Local HostはLease ownership/expiry、work itemとRunの一致、`accepted`とVersionを短いsingle-writer transaction内で再検査し、Run更新、次Sequenceの`run.phase.changed.v1`、同PayloadのOutboxを同時Commitする。同じLeaseによるCommit済み`routing`要求の再送はSnapshot replayとし、Event/Outboxを増やさない。Lease喪失後のWorkerは遷移または更新を継続できない。この境界の後にだけRouting/Model/Tool等の長時間処理をTransaction外で開始する。
+
 ### 10.3 Task DAG
 
 PlannerはTask一覧を有向非巡回グラフとして返す。Taskは以下を持つ。
@@ -363,6 +365,32 @@ PlannerはTask一覧を有向非巡回グラフとして返す。Taskは以下�
 ```
 
 Planner出力はJSON Schemaで検証し、存在しないTaskへの依存、循環、上限超過、未許可能力を拒否する。MVPのTask数は既定最大12、依存深度は最大5とする。
+
+#### 10.3.1 MVP Provider-independent Plan commit contract
+
+このbounded SliceはPlanner Runtime、Model Adapter、Tool Adapterを選定または起動せず、将来のPlannerが生成した構造化PlanをLocal Hostが検証・保存する境界だけを実装する。Production Orchestrator WorkerはPlanner Runtimeが承認・実装されるまでこのEndpointを自動呼出しせず、`planning`でLeaseを更新する。Test用Fake Plannerの成功を実Model品質Evidenceとして扱わない。
+
+認証済みWorkerは有効なRun work Leaseを保持するときだけ`plan_schema_version=task-plan-v1`、`run_id`、`expected_run_version`と1..12件のTaskを提出できる。各Taskは`task_key`, `type`, `title`, `objective`, `dependencies`, `required_capabilities`, `acceptance_criteria`, `risk_level`, `max_attempts`を持つ。`task_key`はPlan内で一意な1..100文字のASCII英数字、`.`、`-`、`_`、`type`は同じ文字集合の1..40文字、`title`は1..300文字、`objective`は1..4000文字とする。Dependencyは0..11件かつTask key制約、Capabilityは0..16件かつ各1..100文字の同じASCII key制約、Acceptance Criteriaは1..16件かつ各1..500文字とする。List要素は空白不可かつ重複不可、`risk_level`は`low/medium/high/critical`、`max_attempts`は1..2とする。
+
+Local HostはTask keyの重複、自己依存、存在しない依存、循環、Task数12超過、依存深度5超過を拒否する。依存深度は依存なしTaskを1として最長経路のTask数で数える。Capability RegistryとApproval Policyが未実装のこのSliceでは、`required_capabilities`が空でないPlanを`PLAN_CAPABILITY_UNAVAILABLE`、`high/critical` Taskを含むPlanを`PLAN_SAFETY_POLICY_UNAVAILABLE`として拒否し、低権限化やRiskの書換えをしない。
+
+受理PlanはTask key昇順でTie-breakする決定論的Topological orderへCanonicalizeする。Dependency、Capability、Acceptance CriteriaはOrdinal昇順へCanonicalizeし、Version付きCanonical JSONのSHA-256をPlan content hashとする。入力Task順だけが異なる同じPlanは同一Hashとなる。Local Hostが`pln_` Plan IDと`tsk_` Task IDを生成し、依存なしTaskは`ready`、それ以外は`pending`として保存する。
+
+Plan commitは有効Lease、work item/Run一致、`planning`、expected Run version、既存Plan不在を短いsingle-writer transaction内で再検査する。`app_run_plans`、全Task、全Dependencyを追加し、Runを`executing`へversion incrementする。Canonical Topological orderで各Taskの`task.created.v1`と同PayloadのOutboxを追加し、最後に`run.phase.changed.v1`（`phase=executing`, `plan_id`）と対応Outboxを追加して一括Commitする。公開EventはPlan/Task ID、Task key、type、risk、state、Dependency Task IDだけを含み、title、objective、acceptance criteria、Capability値、Prompt/画像本文、Path、Secret、内部Reasoningを含めない。
+
+同じwork item/LeaseによるCommit済み要求の再送は、Runが`executing`、expected versionが現在versionまたは直前version、Canonical content hashと永続Plan/Task/Dependencyが一致する場合だけSnapshot replayとし、行/Event/Outboxを増やさない。異なるPlan、Lease喪失、Run取消、version/state競合、Process停止前の未Commit変更は既存Planで上書きせず全変更をRollbackする。Commit後Response前の停止は、失効Lease再取得後に同じPlanをReplayできる。このSliceはTask attempt、Agent execution、Model/Tool call、work item完了、Run完了/失敗を開始しない。
+
+#### 10.3.2 MVP Provider-independent Task Attempt contract
+
+[ADR-002](adr/adr-002-durable-workflow-engine.md)に従い、認証済みWorkerは有効なRun work Leaseを保持し、Runが`executing`かつexpected Run versionが一致するときだけ次のReady Taskを取得できる。Local Hostは同じRunでrunning Attemptがあれば新規Taskを開始せず、そのAttemptが同じOwnerかLease失効済みの場合に限り同じAttemptを返す。新規選択は`state=ready`を`plan_position`, Task ID順で1件選び、`atm_` Attemptを作成し、Taskを`running`、`attempt_count + 1`、Task version incrementとする。Attempt Leaseは現在のRun work Lease期限を超えない。
+
+Task取得はTask/Attempt更新、次Sequenceの`task.state.changed.v1(state=running)`、同PayloadのOutboxを短いsingle-writer transactionでCommitする。同じ有効/再取得Leaseによるrunning Attempt replayはAttempt/Event/Outbox/attempt_countを増やさない。別Run/Task、未失効の別Owner、Run取消/Terminal、version不一致は拒否する。Ready/running Taskがない場合は`task_attempt=null`を返す。
+
+WorkerはAttempt外で将来のAgent/Model/Tool処理を行い、terminal結果だけをLocal Hostへ提出する。`task-result-v1`は`outcome=succeeded|failed`、成功時の任意`result_code`、失敗時の必須`error_code`からCanonical JSON/SHA-256 completion hashを作る。このSliceは本文、Prompt、画像、Tool引数、内部Reasoning、Artifactを受け付けない。`result_code`/`error_code`は1..100文字のASCII英数字、`.`、`-`、`_`だけを許可し、成功時`error_code`、失敗時`result_code`を拒否する。
+
+Terminal commitは有効Run work Lease、Attempt Owner/未失効Lease、Run/Task/Attempt scope、`executing`、expected Run/Task version、Task/Attempt=`running`を再検査する。成功はAttempt/Taskを`succeeded`にし、すべてのDependencyが`succeeded`になった`pending` TaskをCanonical順で`ready`へ解放する。失敗はAttemptを`failed`にし、`attempt_count < max_attempts`ならTaskを`ready`、上限到達なら`failed`にする。完了Task Eventを先に、解放Task Eventを後に`plan_position`, Task ID順で追加し、各Eventと同PayloadのOutboxを同一TransactionでCommitする。Run state/versionとwork itemはこのSliceでは変更しない。
+
+Terminal再送はexpected Task versionが現在または直前、永続completion hashが一致するときだけ同じResponseを返し、Event/OutboxやDependency解放を重複しない。Hash違いは競合とする。Run cancellationはrunning Attemptとすべてのnonterminal Taskを`cancelled`にし、以後の取得/完了を拒否する。Host/Worker停止後は、Run work LeaseとAttempt Leaseの失効後に別Workerが同じrunning Attemptを再取得できる。このSliceはPlanner生成、Agent/Model/Tool呼出し、Artifact保存、Task失敗からのRun失敗、全Task成功からのCritic/Verifier/Judge遷移、work item完了を開始しない。
 
 ### 10.4 Proposal/Critic/Revision/Judge loop
 
@@ -484,6 +512,18 @@ Routingは次の順序で実行する。`IRoutingPolicy`は3の採点だけを�
 6. Run完了後に品質、Latency、Resource、Error、Human feedbackをOutcomeとして関連付ける。
 
 MVPの`DeterministicRoutingPolicyV1`は同一Snapshotと同一候補集合に対して同じDecisionを返す。Tie-break順を固定し、Policy設定変更は新Versionとして登録する。Active Versionは即時Rollback可能にする。
+
+#### 12.3.1 MVP routing-decision execution contract
+
+このbounded Sliceでは、認証済みOrchestrator Workerが有効なRun work Leaseを保持している場合だけLocal HostへRouting Decision実行を要求できる。Local HostはGlobal `active` deploymentからFeature Schemaと決定論的Policy Versionを解決し、Feature生成、Policy実行、Decision/Candidate、Run遷移、Event/Outbox確定を所有する。WorkerはFeature値、Candidate Score、Policy Versionを指定できず、Model/Toolを起動しない。
+
+Built-in Feature Schema v1は12.2の6 score componentを固定する。承認済みExtractorが値を観測できないcomponentはSnapshotへ`observed=false`と欠損理由を保存し、安全側の最大値（順に3, 2, 2, 2, 4, 2）へ正規化する。現在のbounded Extractorは6 componentを未観測として扱うため合計15となり、`missing_features_conservative_complex`理由で`complex`を選ぶ。未観測を0として過小Routingしない。Feature SnapshotにはPrompt/画像本文、Path、Secret、内部Reasoningを含めない。
+
+Built-in Candidate setは`route.simple.v1`, `route.standard.v1`, `route.complex.v1`の3 abstract routeとする。これはModel/Workflowの利用可能性を主張するCandidateではなく、後続Hard Filter/Model assignment実装前のRoute選択境界である。Policyは合計0..3で`simple`、4..7で`standard`、8以上で`complex`をTarget routeとし、Target route内をBase score降順、Candidate key昇順で決める。Target routeが除外されている場合はより安全側の高Complexity routeだけへFallbackでき、低Complexity routeへはFallbackしない。全候補除外は明示失敗としDecision/Run/Event/OutboxをCommitしない。
+
+Decision commitは有効Lease、work item/Run一致、`routing`、expected Run version、Global active deterministic Policy/Feature Schemaを短いsingle-writer transaction内で再検査する。`routing_decisions`と全Candidateを追加し、選択Candidateを確定してRunへDecision/Policy/routeを参照させる。`simple`は`simple_execution`、`standard/complex`は`planning`へRun versionを1進め、次Sequenceで`routing.decision.recorded.v1`、続くSequenceで`run.route.selected.v1`を追加し、それぞれ同PayloadのOutboxを追加して一括Commitする。Feature/Policy計算中とModel/Tool処理中にDB Transactionを保持しない。
+
+同じwork item/LeaseによるCommit済み要求の再送は、expected versionが現在versionまたは直前versionで、RunのDecision参照とactive Decisionが一致する場合だけSnapshot replayとし、Decision/Candidate/Event/Outboxを増やさない。Commit前のCancellation、Lease喪失、Run取消、Policy不在/重複、Process停止は全変更をRollbackする。Commit後Response前の停止は同じDecisionをReplayする。別入力や状態/version不一致を既存Decisionで上書きしない。
 
 ### 12.4 Learned routing lifecycle (Post-MVP)
 
@@ -1183,7 +1223,15 @@ API prefixは`/api/v1`とする。変更系Requestは`Idempotency-Key`を受け�
 
 主要Eventは`RunAccepted`, `RouteSelected`, `PlanCreated`, `TaskStarted`, `TaskCompleted`, `CritiqueCreated`, `VerificationCompleted`, `ApprovalRequested`, `JudgeDecided`, `RunCompleted`, `RunFailed`とする。
 
-MVPはSQLiteの`ops_work_items`、Lease、OutboxをQueue正本にし、Local Host内の単一WriterとProcess内`Channel<T>`で更新/Wake-upを行う。Workerは認証済みLocal Queue portを介し、SQLite fileを直接開かない。Redis-compatible Adapterは高並列性が必要な場合だけ有効化し、消失してもSQLiteから再構築できるようにする。SSE切断時、GUIは最後の`sequence`を指定して再接続し欠落Eventを取得する。
+MVPはSQLiteの`ops_work_items`、Lease、OutboxをQueue正本にし、Local Host内の単一WriterとProcess内`Channel<T>`で更新/Wake-upを行う。Workerは認証済みLocal Queue portを介し、SQLite fileを直接開かない。取得は`queued`または失効済み`running`、`available_at <= now`、試行上限未満を決定順で1件選び、Owner/期限/attempt incrementを1 Transactionで確定する。Lease更新は未失効の現在Ownerだけに許可し、失効/Owner不一致は`WORK_LEASE_LOST`として別Workerの再取得を妨げない。Redis-compatible Adapterは高並列性が必要な場合だけ有効化し、消失してもSQLiteから再構築できるようにする。SSE切断時、GUIは最後の`sequence`を指定して再接続し欠落Eventを取得する。
+
+### 21.1 Outbox dispatcher contract
+
+Local HostはProcess内にOutbox dispatcherを1つだけ持つ。Dispatcherは`processed_at is null and failed_at is null and available_at <= now`を満たすMessageを`available_at`, `created_at`, `id`の昇順で1件ずつ取得する。配信先はMVPでは容量1のcoalescing `Channel<T>`によるProcess内Wake-upだけとし、Model、Tool、Cloud、外部ProcessへのSide effectは行わない。Channel通知は加速手段であり、ConsumerはSQLiteのDurable Event/Queueを正本としてMessage ID単位で冪等に再取得する。
+
+配信はat-least-onceとする。DB Transactionは候補取得、成功確定、失敗確定の短い境界に限定し、Channel通知中には保持しない。成功時は`attempt_count`を1増やして`processed_at`を設定し、`last_error`を消去する。一時失敗は`attempt_count`を1増やし、安全なError codeだけを`last_error`へ保存して、1回目は1秒後、2回目は5秒後へ`available_at`を更新する。3回目の失敗またはRetry不能失敗は`failed_at`を設定し、`processed_at`を設定しない。失敗Messageを成功扱いしたり無制限に自動再試行したりしない。
+
+Process停止、Cancellation、またはChannel通知後から成功確定前までのCrashでは、未確定Messageは同じMessage IDで再配送され得る。Dispatcher自身の同時呼び出しは直列化し、Cancellationが通知前なら永続状態を変更せず、通知後ならat-least-once replayを許容する。起動時は特別なMemory stateを必要とせず、SQLiteの未処理かつ未最終失敗Messageから再開する。最終失敗Messageの再開は自動で行わず、原因確認後の明示的なReconciliation対象とする。
 
 MVPはProject単位1、Model Endpoint単位設定値、Run単位1の並列制御を基本にする。Post-MVPの複数WorkerではTask DAGの依存が解決済みのTaskだけをQueueへ投入し、`max_parallel_workers`を超えない。
 
@@ -1305,7 +1353,7 @@ localai models remove <installed-model>
 localai models assign <role> --model <installed-model>|--auto
 localai tools list
 localai eval run --dataset <dataset> --config <config>
-localai logs [--level <level>] [--since <time>] [--correlation <id>] [--follow]
+localai logs [--level <level>] [--since <time>] [--correlation <id>] [--component <component>] [--limit <1..200>] [--follow] [--json] [--no-color]
 ```
 
 - 対話表示は人間向け、`--json`は1行1RecordのNDJSONとし、各Recordを`{"schema_version":1,"type":"<event-type>","data":{...}}`で包む。`type=error`の`data`は少なくとも`code`、安全な`message`、`exit_code`を持ち、非公開Reasoningを含めない。
@@ -1314,6 +1362,7 @@ localai logs [--level <level>] [--since <time>] [--correlation <id>] [--follow]
 - PromptをCommand historyへ残したくない場合に`--prompt-file -`で標準入力を使用できるようにする。
 - `chat interactive`はPrompt入力、Streaming表示、会話継続、`Ctrl+C`による現在RunのCancel、画像Pathの事前検証を行う。CLIを終了してもHost上の確定済み履歴は保持する。
 - `logs`はHostのLog query APIだけを利用し、既定で直近のRedaction済みApplication Logを表示する。`--follow`はSSE/NDJSONで追跡し、Credential、System Prompt本文、未加工画像、非公開Reasoningを表示しない。
+- CLIの`--since`はUTC ISO 8601または`<正整数>s|m|h|d`を受け付け、HostへUTC ISO 8601として渡す。`--level`は指定Level以上、`--correlation`と`--component`は完全一致、`--limit`は初回Query件数とする。Follow再接続は最後に適用したLog Sequenceから上限付きで再開する。
 
 ## 24. Conversation and memory
 
@@ -1658,8 +1707,8 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 実装開始前または該当Phase開始時に以下のADRを作成する。
 
 - ADR-001: WinUI 3、Windows App SDK、.NET、MSIXのVersion/配布方針
-- ADR-002: C# Workflow Engine（独自永続State Machine/Framework Adapter）の選定
-- ADR-003: Local Model RuntimeとOpenAI互換API範囲
+- [ADR-002](adr/adr-002-durable-workflow-engine.md): SQLite Queue/Lease/Outboxを正本とするC#独自永続State Machine（Accepted）
+- [ADR-003](adr/adr-003-local-model-runtime-adapter.md): Provider非依存PortとLoopback限定OpenAI互換Local Runtime Adapter（Accepted）
 - ADR-004: Local sandbox/process isolation方式
 - ADR-005: Artifact Storeと暗号化方式
 - ADR-006: RAG chunking、Embedding、Hybrid Search方式
@@ -1681,10 +1730,10 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 |---|---|
 | Windows App SDK pin | 採用Stable version、更新周期、self-contained package size |
 | WinUI 3 MVVM libraries | Built-in implementationまたは承認済みToolkit、依存範囲 |
-| Workflow Engine | C#永続State Machineの実装、Checkpoint形式、Framework lock-in |
+| Workflow Engine expansion | ADR-002のMVP逐次State Machineを越えるFramework Adapter、並列Worker、Checkpoint形式拡張 |
 | Local Host transport | Loopback HTTP/SSEの固定方式、将来Named Pipeを追加するか |
 | SQLite vector search scale | MVP完全検索のCorpus上限、同梱Vector Index Adapterの採否と昇格Gate |
-| Local model runtime | Windows Nativeまたは同一PCのWSL2、Runtime実装、GPU/量子化要件 |
+| Local model runtime expansion | ADR-003の外部Loopback Adapterを越えるBuilt-in Runtime、WSL2 bridge、Runtime別GPU/量子化要件 |
 | Hugging Face access | Organization proxy/mirror、許可Redirect Domain、Gated/Private token運用 |
 | Web search provider | API利用条件、Citation品質、Network policy |
 | Python sandbox | Windows Job Object、Container/VM、WSL分離の安全性 |

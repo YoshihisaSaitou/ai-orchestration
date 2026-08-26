@@ -37,3 +37,9 @@ public sealed class ResourceConflictException(string code, string message) : Exc
 public sealed class PreconditionFailedException(string message) : Exception(message);
 
 public sealed class RunTerminalException(string message) : Exception(message);
+
+public sealed class WorkLeaseLostException(string message) : Exception(message);
+
+public sealed class RunTransitionConflictException(string message) : Exception(message);
+
+public sealed class TaskAttemptConflictException(string message) : Exception(message);

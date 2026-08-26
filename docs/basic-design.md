@@ -33,6 +33,10 @@
 | AD-012 | Hard Filter、Feature Extractor、交換可能なRouting Policy、Outcome Recorderを分離する | MVPの決定論的RoutingからPost-MVPの学習済みPolicyへ安全に差し替える |
 | AD-013 | Message編集と途中再生成は既存履歴を上書きせず、新しいBranchとして保存する | 監査、再現、比較、学習データの整合性を保つ |
 | AD-014 | OSログイン時自動起動はMSIXのユーザー単位Startup Taskを使い、既定OFFとする | 管理者権限を要求せず、ユーザーがWindows/App設定から制御できるようにする |
+| AD-015 | MVP Workflow EngineはSQLite Queue/Lease/Outboxを正本とする独自C#永続State Machineとする | 既存の単一Writer、Version、Event順序、再送/再起動契約を唯一のAuthorityとして維持する |
+| AD-016 | MVP Model Runtime境界はProvider非依存PortとLoopback限定OpenAI互換Adapterとし、Runtime自体は外部Install/明示設定とする | Domain/ApplicationをRuntime製品から分離し、Cloud/LAN fallbackを禁止する |
+
+AD-015/016の詳細は[ADR-002](adr/adr-002-durable-workflow-engine.md)と[ADR-003](adr/adr-003-local-model-runtime-adapter.md)を参照する。
 
 WinUI 3はWindows App SDKに含まれる新規Windows Desktop App向けUI frameworkである。[Microsoft Windows app documentation](https://learn.microsoft.com/windows/apps/)
 
@@ -578,6 +582,8 @@ Mock ModelだけのPassを実Modelの品質Passとして扱わない。Device/GP
 
 ## 22. Open architecture decisions
 
+- Workflow EngineのFramework Adapter、複数Worker並列化、Checkpoint形式拡張は[ADR-002](adr/adr-002-durable-workflow-engine.md)のMVP逐次State Machineを越えるため後続判断とする。
+- Built-in Runtime、WSL2 bridge、Runtime別GPU/量子化要件は[ADR-003](adr/adr-003-local-model-runtime-adapter.md)の外部Loopback Adapterを越えるため後続判断とする。
 - SQLite Vector Index: MVP完全検索のCorpus上限、将来の同梱Index Adapter、性能/安全性Gate
 - Built-in Model Runtime: include or require an external local runtime
 - Hugging Face organization proxy/mirror supportと許可Domain policy

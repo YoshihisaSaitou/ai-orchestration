@@ -329,12 +329,27 @@ Indexes:
 
 `unique(run_id, sequence)`。Eventは更新せず追記する。SSE再接続は`sequence`をCursorとして使用する。
 
+### 9.2.1 `app.run_plans`
+
+| Column | Type | Description |
+|---|---|---|
+| `id` | varchar(40) | Plan ID |
+| `run_id` | varchar(40) | Run。MVPはUniqueで1 Run 1 accepted Plan |
+| `schema_version` | varchar(100) | `task-plan-v1` |
+| `content_hash` | varchar(80) | Canonical Plan JSONのSHA-256 |
+| `task_count` | integer | 1..12 |
+| `created_at` | text | UTC timestamp |
+
+`unique(run_id)`と`unique(run_id, content_hash)`を持つ。Planは更新せず、異なるHashでの再送は競合とする。
+
 ### 9.3 `app.tasks`
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | varchar(40) | Task ID |
 | `run_id`, `project_id` | varchar(40) | Scope |
+| `plan_id` | varchar(40) | Accepted Plan |
+| `task_key` | varchar(100) | Plan内の安定Key |
 | `parent_task_id` | varchar(40) null | Hierarchy |
 | `type` | varchar(40) | research/code/review/etc. |
 | `title` | varchar(300) | Task title |
@@ -343,9 +358,12 @@ Indexes:
 | `required_capabilities` | text | Versioned JSON capability list |
 | `risk_level` | varchar(20) | low/medium/high/critical |
 | `state` | varchar(30) | pending/ready/running/etc. |
+| `plan_position` | integer | Canonical Topological orderの1-based位置 |
 | `attempt_count`, `max_attempts` | integer | Retry |
 | `created_at`, `updated_at` | text | UTC audit timestamps |
 | `version` | bigint | Lock |
+
+`unique(run_id, task_key)`。このbounded Sliceの初期状態は依存なしが`ready`、依存ありが`pending`で、Task実行開始は後続Sliceとする。Title、Objective、Acceptance Criteria、CapabilityはSQLite内部契約であり、公開Eventへ複製しない。
 
 ### 9.4 `app.task_dependencies`
 
@@ -361,10 +379,18 @@ Composite primary key `(task_id, depends_on_task_id)`。自己依存をCHECKで�
 | `state` | varchar(30) | queued/running/succeeded/failed/cancelled |
 | `lease_owner` | varchar(100) null | Worker instance |
 | `lease_expires_at` | text null | UTC recovery lease |
+| `work_item_id` | varchar(40) | Authoritative Run work item |
+| `completion_schema_version` | varchar(50) null | Terminal result schema |
+| `completion_hash` | varchar(80) null | Canonical terminal result SHA-256 |
+| `result_code` | varchar(100) null | Safe successful result classification |
 | `error_code` | varchar(100) null | Standard error |
 | `started_at`, `finished_at` | text null | UTC timing |
+| `created_at`, `updated_at` | text | UTC audit timestamps |
+| `version` | bigint | Optimistic lock |
 
-`unique(task_id, attempt_number)`。
+`unique(task_id, attempt_number)`。1 Runにrunning Attemptは最大1件とし、Partial unique indexで固定する。新規AttemptはReady Taskを`plan_position`, Task ID順で取得し、Taskの`attempt_count`とversionを同じTransactionで増やす。Attempt LeaseはRun work Lease期限以下とし、失効後はAttempt ID/attempt numberを変えず別Workerへ再割当できる。
+
+Terminal commitは`completion_schema_version='task-result-v1'`とCanonical completion hashを保存する。同じHashの現在/直前Task version再送だけをReplayする。成功時はTask/Attemptを`succeeded`にして全Dependency成功済みTaskを`ready`へ解放する。失敗時はAttemptを`failed`にし、残AttemptがあればTaskを`ready`、なければ`failed`にする。Task/Attempt/Dependency解放/Event/Outboxは同一Transactionで更新し、Run/work itemは後続Workflow Sliceまで`executing/running`を維持する。
 
 ### 9.6 `app.checkpoints`
 
@@ -678,6 +704,8 @@ Unique `(policy_key, version)`。`active`/`shadow`切替はVersion Rowを変更�
 
 `id`, `scope_type`, `scope_id`, `slot`, `policy_version_id`, `activated_at`, `deactivated_at`, `approved_by_ref`, `reason`, `metrics_snapshot_id`。`slot`は`active`または`shadow`。Scope/slotごとにActive期間が重複しないExclude/Transaction検証を行う。
 
+MVP Schema v6はBuilt-in `complexity-routing-v1` Feature Schema、`deterministic-routing-v1` Policy Version、Global `active` DeploymentをidempotentにSeedする。`scope_type='global'`, `scope_id='global'`, `slot='active'`, `deactivated_at is null`はUnique partial indexで1件だけにする。Decision開始時にLocal HostがこのDeployment、Policy status/type、Feature Schema statusを再検査し、0件、複数、非決定論的、非Active/非Approved互換状態では書き込みを行わない。
+
 ### 14.4 `routing.decisions`
 
 | Column | Type | Description |
@@ -693,6 +721,8 @@ Unique `(policy_key, version)`。`active`/`shadow`切替はVersion Rowを変更�
 | `created_at` | text | UTC decision time |
 
 Active DecisionはRun/Decision stageごとに1つとする。Feature SnapshotにPrompt/画像本文、Secret、内部Reasoningを保存しない。
+
+MVPでは`decision_kind='active'`の`run_id`をUnique partial indexで1件にする。`app_runs.routing_decision_id`と`routing_decisions.run_id`の一致、選択Candidateが同じDecisionに属すること、Run routeとCandidate routeが一致することをLocal Host transactionとConstraint/triggerで検査する。
 
 ### 14.5 `routing.candidates`
 
@@ -734,9 +764,11 @@ Post-MVP用。`id`, `name`, `version`, `selection_query_hash`, `source_window`, 
 
 ### 16.1 `ops.outbox_messages`
 
-`id`, `aggregate_type`, `aggregate_id`, `event_type`, `event_version`, `payload`, `created_at`, `available_at`, `processed_at`, `attempt_count`, `last_error`。
+`id`, `aggregate_type`, `aggregate_id`, `event_type`, `event_version`, `payload`, `created_at`, `available_at`, `processed_at`, `failed_at`, `attempt_count`, `last_error`。
 
-`processed_at is null`のPartial indexを作成する。Consumerは冪等に処理する。Outbox追加とAggregate更新はLocal Hostの同一Write transactionで確定する。
+`processed_at is null and failed_at is null`のPartial indexを作成する。`processed_at`と`failed_at`は同時に設定しない。ConsumerはMessage ID単位で冪等に処理する。Outbox追加とAggregate更新はLocal Hostの同一Write transactionで確定する。
+
+Local Hostの単一Dispatcherは`available_at`, `created_at`, `id`の昇順でDue Messageを取得する。成功では`attempt_count + 1`, `processed_at=now`, `last_error=null`を短いTransactionで確定する。一時失敗では`attempt_count + 1`, 安全な`last_error`, 1秒または5秒の次回`available_at`を確定する。3回目またはRetry不能の失敗では`attempt_count + 1`, `failed_at=now`, 安全な`last_error`を確定し、`processed_at`はnullのまま残す。配信中にTransactionを保持せず、通知後Commit前のCrashでは同じIDの再配送を許容する。
 
 ### 16.2 `ops.work_items`
 
@@ -763,6 +795,10 @@ returning id;
 ```
 
 `BEGIN IMMEDIATE`の短い取得Transaction内で`running`とLeaseを設定してCommitする。Local Host以外はこのQueryを実行せず、長時間処理中にTransactionを保持しない。Busy timeout超過は競合として記録し、無制限Retryしない。
+
+実際の取得候補は`queued`だけでなく`lease_expires_at <= now`の`running`も含め、`available_at <= now`、`attempt_count < max_attempts`、関連Runが`accepted`, `routing`, `simple_execution`, `planning`, `executing`のいずれかであることを同一Transaction内で検査する。`simple_execution/planning`はDecision commit後、`executing`はPlan commit後のResponse断または後続未実装境界から同じ内容をReplayするために再取得可能とする。取得ごとに`attempt_count`を1増やす。未失効Leaseは同じOwnerを含めて再取得せず、更新Portだけを使用する。更新は`state='running'`, Owner一致, `lease_expires_at > now`を条件とし、新期限で現在期限を短縮しない。条件不一致は0 row updateを成功扱いせず`WORK_LEASE_LOST`へ変換する。
+
+Workerの`accepted -> routing`要求は有効Leaseを再検査した同じ短いWrite transaction内で、`app_runs`のVersion付き更新、`app_run_events`への次Sequence追記、`ops_outbox_messages`追記をCommitする。取得TransactionとRun遷移Transactionの間でProcessが停止した場合、Runは`accepted`のまま残り、Lease失効後に同じwork itemを再取得できる。Run遷移Commit後の同一要求再送または失効後再取得では、既存`routing`を認識してEvent/Outboxを重複作成しない。
 
 ### 16.3 `ops.instance_heartbeats`
 
@@ -828,6 +864,10 @@ Approvalの`pending -> approved/rejected/expired`はOptimistic lockで一度だ�
 
 - 編集/再生成ではChat Branch、置換Message、Attachment参照、Run、System Prompt/Config Snapshotを1 Transactionで追加し、元Messageを更新しない。
 - Active RoutingではDecision、Candidate、選択ID、RunへのPolicy Version参照、Outbox Eventを1 Transactionで確定する。
+- Worker Lease配下のRouting Decisionでは、純粋なFeature/Policy計算をTransaction外で行い、Commit時にLease ownership/expiry、work item/Run、`routing`、expected version、Global active Deploymentを再検査する。Decisionと全Candidateを追加し、Runを`simple_execution`または`planning`へversion incrementして、`routing.decision.recorded.v1`、`run.route.selected.v1`と対応OutboxをSequence順に同一Transactionで確定する。
+- Worker Lease配下のPlan commitでは、Schema/DAG/上限/Capability/Safety検証とCanonical hash計算をTransaction外で行い、Commit時にLease ownership/expiry、work item/Run、`planning`、expected version、既存Plan不在を再検査する。Plan、全Task/Dependency、Run `executing` version、Canonical Topological orderの`task.created.v1`、最後の`run.phase.changed.v1`と全対応Outboxを同一Transactionで確定する。
+- Commit済みPlan replayはRunが`executing`、expected versionが現在または直前、Canonical hashと永続Plan内容が一致する場合だけ許可する。異なるHash、取消、Lease喪失、競合は既存Planを変更せず、部分Task/Eventを残さない。
+- Decision commit済みの同一再送はRun/Decision参照とversionを照合してSnapshot replayし、Decision/Candidate/Event/Outboxを重複追加しない。Lease喪失、取消、Policy不在/重複、候補なし、Constraint失敗は部分Commitまたは偽成功にしない。
 - Model/Tool実行後のOutcomeは別Transactionで冪等Upsertし、DecisionがないOutcomeを作らない。
 - Policy Promotion/Rollbackは新Deployment Rowの追加と旧Deploymentの終了を1 Transactionで行い、同一ScopeのActive slotを二重化しない。
 

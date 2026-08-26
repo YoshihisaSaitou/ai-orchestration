@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Operations;
 using AiOrchestration.Contracts.Runs;
 
 namespace AiOrchestration.Cli.Tests;
@@ -168,6 +169,101 @@ public sealed class CliApplicationTests
             default));
     }
 
+    [Fact]
+    public async Task LogArgumentsAreValidatedBeforeEndpointDiscovery()
+    {
+        var connectionCalls = 0;
+        var console = new FakeConsole();
+        var application = new CliApplication(
+            _ =>
+            {
+                connectionCalls++;
+                throw new InvalidOperationException();
+            },
+            console,
+            utcNow: () => new DateTimeOffset(2026, 8, 26, 0, 0, 0, TimeSpan.Zero));
+
+        var exitCode = await application.RunAsync(["logs", "--limit", "201"], default);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal(0, connectionCalls);
+        Assert.Contains("--limit", console.ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OversizedRelativeLogWindowIsRejectedBeforeEndpointDiscovery()
+    {
+        var console = new FakeConsole();
+        var application = new CliApplication(
+            _ => throw new InvalidOperationException(),
+            console,
+            utcNow: () => new DateTimeOffset(2026, 8, 26, 0, 0, 0, TimeSpan.Zero));
+
+        var exitCode = await application.RunAsync(["logs", "--since", $"{long.MaxValue}d"], default);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("--since", console.ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LogsUsesTypedQueryAndWritesVersionedNdjson()
+    {
+        var now = new DateTimeOffset(2026, 8, 26, 0, 0, 0, TimeSpan.Zero);
+        var console = new FakeConsole();
+        var record = new ApplicationLogRecordV1(
+            7,
+            now.AddMinutes(-5),
+            "warning",
+            "worker",
+            "tool.failed",
+            "cor_test",
+            "run_test",
+            null,
+            null,
+            null,
+            null,
+            "Safe failure.",
+            "TOOL_FAILED",
+            12);
+        var client = new FakeLocalApiClient { LogPage = new([record], 7, false) };
+        var application = new CliApplication(
+            _ => Task.FromResult<ILocalApiClient>(client),
+            console,
+            (_, _) => Task.CompletedTask,
+            () => now);
+
+        var exitCode = await application.RunAsync(
+            ["logs", "--level", "warning", "--since", "30m", "--correlation", "cor_test", "--component", "worker", "--limit", "20", "--json"],
+            default);
+
+        Assert.Equal(0, exitCode);
+        Assert.NotNull(client.LastLogQuery);
+        Assert.Equal(now.AddMinutes(-30), client.LastLogQuery.Since);
+        Assert.Equal("cor_test", client.LastLogQuery.CorrelationId);
+        Assert.Equal("worker", client.LastLogQuery.Component);
+        Assert.Equal(20, client.LastLogQuery.Limit);
+        using var document = System.Text.Json.JsonDocument.Parse(Assert.Single(console.OutputLines));
+        Assert.Equal(1, document.RootElement.GetProperty("schema_version").GetInt32());
+        Assert.Equal("log.record", document.RootElement.GetProperty("type").GetString());
+        Assert.Equal(7, document.RootElement.GetProperty("data").GetProperty("sequence").GetInt64());
+    }
+
+    [Fact]
+    public async Task InterruptCancelsLogFollowWithOneHundredThirty()
+    {
+        var console = new FakeConsole();
+        var client = new FakeLocalApiClient { WaitForLogCancellation = true };
+        var application = CreateApplication(client, console);
+        var execution = application.RunAsync(["logs", "--follow"], default);
+        await client.StreamStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        console.RaiseCancel();
+        var exitCode = await execution.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(130, exitCode);
+        Assert.Contains("Log follow cancelled", console.OutputText, StringComparison.Ordinal);
+    }
+
     private static CliApplication CreateApplication(FakeLocalApiClient client, FakeConsole console) =>
         new(_ => Task.FromResult<ILocalApiClient>(client), console, (_, _) => Task.CompletedTask);
 
@@ -239,6 +335,14 @@ public sealed class CliApplicationTests
         public string? LastReasoningMode { get; private set; }
 
         public TaskCompletionSource StreamStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ApplicationLogPageV1 LogPage { get; set; } = new([], 0, false);
+
+        public ApplicationLogQueryV1? LastLogQuery { get; private set; }
+
+        public List<long> LogStreamCursors { get; } = [];
+
+        public bool WaitForLogCancellation { get; set; }
 
         public Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
             CreateProjectRequestV1 request,
@@ -385,6 +489,28 @@ public sealed class CliApplicationTests
 
             yield return new RunEventV1(2, "agent.output.delta.v1", "{\"delta\":\"answer\"}");
             yield return new RunEventV1(3, "run.completed.v1", "{\"phase\":\"completed\"}");
+        }
+
+        public Task<LocalApiResponse<ApplicationLogPageV1>> QueryLogsAsync(
+            ApplicationLogQueryV1 query,
+            CancellationToken cancellationToken = default)
+        {
+            LastLogQuery = query;
+            return Task.FromResult(Response(LogPage));
+        }
+
+        public async IAsyncEnumerable<ApplicationLogRecordV1> WatchLogEventsAsync(
+            ApplicationLogQueryV1 query,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            LogStreamCursors.Add(query.AfterSequence);
+            StreamStarted.TrySetResult();
+            if (WaitForLogCancellation)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            yield break;
         }
 
         private ChatResponseV1 CreateChat(string projectId) => new(

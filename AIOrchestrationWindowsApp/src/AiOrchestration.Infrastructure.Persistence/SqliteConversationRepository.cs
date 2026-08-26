@@ -1,15 +1,24 @@
 using System.Globalization;
+using System.Text.Json;
 using AiOrchestration.Application.Common;
 using AiOrchestration.Application.Ports;
 using AiOrchestration.Domain.Conversations;
 using AiOrchestration.Domain.Orchestration;
 using AiOrchestration.Domain.Projects;
+using AiOrchestration.Domain.Routing;
 using Microsoft.Data.Sqlite;
 
 namespace AiOrchestration.Infrastructure.Persistence;
 
-public sealed class SqliteConversationRepository(string connectionString) : IConversationRepository, IIdempotencyStore, IRunRepository, IDisposable
+public sealed class SqliteConversationRepository(string connectionString) : IConversationRepository, IIdempotencyStore, IRunRepository, IRoutingDecisionRepository, IPlanRepository, ITaskAttemptRepository, IOutboxRepository, IDisposable
 {
+    private const string AttemptSelectSql = """
+        select id, work_item_id, task_id, run_id, project_id, attempt_number,
+               state, lease_owner, lease_expires_at, completion_schema_version,
+               completion_hash, completion_response, result_code, error_code,
+               started_at, finished_at, created_at, updated_at, version
+        from app_task_attempts
+        """;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     public async Task AddProjectAsync(Project project, CancellationToken cancellationToken)
@@ -347,6 +356,7 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
                 select r.id, r.project_id, r.chat_id, r.chat_branch_id, r.request_message_id,
                        r.system_prompt_version_id, r.reasoning_mode, r.config_snapshot_id,
                        json_extract(s.config_json, '$.executionProfile'), r.state,
+                       r.route, r.routing_decision_id,
                        r.completion_reason, r.revision_count, r.max_revisions,
                        r.deadline_at, r.started_at, r.completed_at,
                        r.created_at, r.updated_at, r.version
@@ -373,15 +383,17 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
                 reader.GetString(7),
                 reader.GetString(8),
                 ParseRunState(reader.GetString(9)),
-                reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.GetInt32(11),
-                reader.GetInt32(12),
-                reader.IsDBNull(13) ? null : ParseDate(reader.GetString(13)),
-                reader.IsDBNull(14) ? null : ParseDate(reader.GetString(14)),
+                reader.IsDBNull(10) ? null : ParseRoute(reader.GetString(10)),
+                reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.IsDBNull(12) ? null : reader.GetString(12),
+                reader.GetInt32(13),
+                reader.GetInt32(14),
                 reader.IsDBNull(15) ? null : ParseDate(reader.GetString(15)),
-                ParseDate(reader.GetString(16)),
-                ParseDate(reader.GetString(17)),
-                reader.GetInt64(18));
+                reader.IsDBNull(16) ? null : ParseDate(reader.GetString(16)),
+                reader.IsDBNull(17) ? null : ParseDate(reader.GetString(17)),
+                ParseDate(reader.GetString(18)),
+                ParseDate(reader.GetString(19)),
+                reader.GetInt64(20));
         }
         catch (SqliteException exception)
         {
@@ -480,6 +492,47 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            const string cancelAttemptsSql = """
+                update app_task_attempts
+                set state = 'cancelled',
+                    lease_owner = null,
+                    lease_expires_at = null,
+                    completion_schema_version = 'task-result-v1',
+                    completion_hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+                    completion_response = json_object(
+                        'attempt_id', id,
+                        'attempt_number', attempt_number,
+                        'attempt_state', 'cancelled',
+                        'task_id', task_id,
+                        'task_state', 'cancelled',
+                        'task_version', (select version + 1 from app_tasks where id = task_id),
+                        'completion_hash', 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+                        'newly_ready_task_ids', json('[]')),
+                    error_code = 'RUN_CANCELLED',
+                    finished_at = @updated_at,
+                    updated_at = @updated_at,
+                    version = version + 1
+                where run_id = @run_id and state = 'running'
+                """;
+            await using (var command = CreateCommand(connection, transaction, cancelAttemptsSql))
+            {
+                Add(command, "@updated_at", FormatDate(run.UpdatedAt));
+                Add(command, "@run_id", run.Id);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string cancelTasksSql = """
+                update app_tasks
+                set state = 'cancelled', updated_at = @updated_at, version = version + 1
+                where run_id = @run_id and state in ('pending', 'ready', 'running')
+                """;
+            await using (var command = CreateCommand(connection, transaction, cancelTasksSql))
+            {
+                Add(command, "@updated_at", FormatDate(run.UpdatedAt));
+                Add(command, "@run_id", run.Id);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
             var nextSequence = await GetNextRunEventSequenceAsync(
                 connection,
                 transaction,
@@ -490,6 +543,280 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
                 transaction,
                 cancelledEvent with { Sequence = nextSequence },
                 cancellationToken);
+            await InsertOutboxMessageAsync(connection, transaction, outboxMessage, cancellationToken);
+        }, cancellationToken);
+
+    public async Task<RunWorkLease?> TryAcquireRunWorkAsync(
+        string workerId,
+        DateTimeOffset acquiredAt,
+        DateTimeOffset leaseExpiresAt,
+        CancellationToken cancellationToken)
+    {
+        RunWorkLease? lease = null;
+        await ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            const string selectSql = """
+                select w.id, w.work_type, w.run_id, w.payload, w.attempt_count, w.max_attempts,
+                       r.state, r.version
+                from ops_work_items w
+                join app_runs r on r.id = w.run_id
+                where w.work_type = 'run.execute.v1'
+                  and w.available_at <= @now
+                  and w.attempt_count < w.max_attempts
+                  and r.state in ('accepted', 'routing', 'simple_execution', 'planning', 'executing')
+                  and (
+                    w.state = 'queued'
+                    or (w.state = 'running' and w.lease_expires_at <= @now)
+                  )
+                order by w.priority desc, w.available_at, w.id
+                limit 1
+                """;
+            string? workItemId = null;
+            string? workType = null;
+            string? runId = null;
+            string? payload = null;
+            var attemptCount = 0;
+            var maxAttempts = 0;
+            var runState = RunState.Accepted;
+            long runVersion = 0;
+            await using (var select = CreateCommand(connection, transaction, selectSql))
+            {
+                Add(select, "@now", FormatDate(acquiredAt));
+                await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return;
+                }
+
+                workItemId = reader.GetString(0);
+                workType = reader.GetString(1);
+                runId = reader.GetString(2);
+                payload = reader.GetString(3);
+                attemptCount = reader.GetInt32(4) + 1;
+                maxAttempts = reader.GetInt32(5);
+                runState = ParseRunState(reader.GetString(6));
+                runVersion = reader.GetInt64(7);
+            }
+
+            const string updateSql = """
+                update ops_work_items
+                set state = 'running',
+                    lease_owner = @worker_id,
+                    lease_expires_at = @lease_expires_at,
+                    attempt_count = @attempt_count,
+                    updated_at = @updated_at
+                where id = @work_item_id
+                """;
+            await using (var update = CreateCommand(connection, transaction, updateSql))
+            {
+                Add(update, "@worker_id", workerId);
+                Add(update, "@lease_expires_at", FormatDate(leaseExpiresAt));
+                Add(update, "@attempt_count", attemptCount);
+                Add(update, "@updated_at", FormatDate(acquiredAt));
+                Add(update, "@work_item_id", workItemId);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new ConcurrencyConflictException("The work item changed during acquisition.");
+                }
+            }
+
+            lease = new RunWorkLease(
+                workItemId!,
+                workType!,
+                runId!,
+                payload!,
+                attemptCount,
+                maxAttempts,
+                workerId,
+                leaseExpiresAt,
+                runState,
+                runVersion);
+        }, cancellationToken);
+        return lease;
+    }
+
+    public async Task<RunWorkLease> RenewRunWorkLeaseAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset renewedAt,
+        DateTimeOffset requestedLeaseExpiresAt,
+        CancellationToken cancellationToken)
+    {
+        RunWorkLease? lease = null;
+        await ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            const string selectSql = """
+                select w.work_type, w.run_id, w.payload, w.attempt_count, w.max_attempts,
+                       w.lease_expires_at, r.state, r.version
+                from ops_work_items w
+                join app_runs r on r.id = w.run_id
+                where w.id = @work_item_id
+                  and w.state = 'running'
+                  and w.lease_owner = @worker_id
+                  and w.lease_expires_at > @now
+                  and r.state in ('accepted', 'routing', 'simple_execution', 'planning', 'executing')
+                """;
+            string? workType = null;
+            string? runId = null;
+            string? payload = null;
+            var attemptCount = 0;
+            var maxAttempts = 0;
+            var currentLeaseExpiresAt = renewedAt;
+            var runState = RunState.Accepted;
+            long runVersion = 0;
+            await using (var select = CreateCommand(connection, transaction, selectSql))
+            {
+                Add(select, "@work_item_id", workItemId);
+                Add(select, "@worker_id", workerId);
+                Add(select, "@now", FormatDate(renewedAt));
+                await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    throw new WorkLeaseLostException("The work lease is missing, expired, cancelled, terminal, or owned by another Worker.");
+                }
+
+                workType = reader.GetString(0);
+                runId = reader.GetString(1);
+                payload = reader.GetString(2);
+                attemptCount = reader.GetInt32(3);
+                maxAttempts = reader.GetInt32(4);
+                currentLeaseExpiresAt = ParseDate(reader.GetString(5));
+                runState = ParseRunState(reader.GetString(6));
+                runVersion = reader.GetInt64(7);
+            }
+
+            var newLeaseExpiresAt = requestedLeaseExpiresAt > currentLeaseExpiresAt
+                ? requestedLeaseExpiresAt
+                : currentLeaseExpiresAt;
+            const string updateSql = """
+                update ops_work_items
+                set lease_expires_at = @lease_expires_at,
+                    updated_at = @updated_at
+                where id = @work_item_id
+                  and state = 'running'
+                  and lease_owner = @worker_id
+                  and lease_expires_at > @now
+                """;
+            await using (var update = CreateCommand(connection, transaction, updateSql))
+            {
+                Add(update, "@lease_expires_at", FormatDate(newLeaseExpiresAt));
+                Add(update, "@updated_at", FormatDate(renewedAt));
+                Add(update, "@work_item_id", workItemId);
+                Add(update, "@worker_id", workerId);
+                Add(update, "@now", FormatDate(renewedAt));
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new WorkLeaseLostException("The work lease was lost before renewal committed.");
+                }
+            }
+
+            const string renewActiveAttemptSql = """
+                update app_task_attempts
+                set lease_expires_at = @lease_expires_at,
+                    updated_at = @updated_at,
+                    version = version + 1
+                where work_item_id = @work_item_id
+                  and state = 'running'
+                  and lease_owner = @worker_id
+                  and lease_expires_at > @now
+                """;
+            await using (var renewAttempt = CreateCommand(connection, transaction, renewActiveAttemptSql))
+            {
+                Add(renewAttempt, "@lease_expires_at", FormatDate(newLeaseExpiresAt));
+                Add(renewAttempt, "@updated_at", FormatDate(renewedAt));
+                Add(renewAttempt, "@work_item_id", workItemId);
+                Add(renewAttempt, "@worker_id", workerId);
+                Add(renewAttempt, "@now", FormatDate(renewedAt));
+                await renewAttempt.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            lease = new RunWorkLease(
+                workItemId,
+                workType!,
+                runId!,
+                payload!,
+                attemptCount,
+                maxAttempts,
+                workerId,
+                newLeaseExpiresAt,
+                runState,
+                runVersion);
+        }, cancellationToken);
+        return lease!;
+    }
+
+    public async Task ValidateRunWorkLeaseAsync(
+        string workItemId,
+        string workerId,
+        string runId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string sql = """
+                select count(*)
+                from ops_work_items
+                where id = @work_item_id
+                  and run_id = @run_id
+                  and state = 'running'
+                  and lease_owner = @worker_id
+                  and lease_expires_at > @now
+                """;
+            await using var command = CreateCommand(connection, null, sql);
+            Add(command, "@work_item_id", workItemId);
+            Add(command, "@run_id", runId);
+            Add(command, "@worker_id", workerId);
+            Add(command, "@now", FormatDate(now));
+            if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 1)
+            {
+                throw new WorkLeaseLostException("The work lease is missing, expired, cancelled, or owned by another Worker.");
+            }
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task StartRunRoutingAsync(
+        string workItemId,
+        string workerId,
+        RunExecution run,
+        long expectedVersion,
+        DateTimeOffset now,
+        RunEventRecord routingEvent,
+        OutboxMessage outboxMessage,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(connection, transaction, workItemId, workerId, run.Id, now, cancellationToken);
+            const string updateSql = """
+                update app_runs
+                set state = 'routing',
+                    started_at = @started_at,
+                    updated_at = @updated_at,
+                    version = @new_version
+                where id = @run_id
+                  and state = 'accepted'
+                  and version = @expected_version
+                """;
+            await using (var update = CreateCommand(connection, transaction, updateSql))
+            {
+                Add(update, "@started_at", run.StartedAt is null ? null : FormatDate(run.StartedAt.Value));
+                Add(update, "@updated_at", FormatDate(run.UpdatedAt));
+                Add(update, "@new_version", run.Version);
+                Add(update, "@run_id", run.Id);
+                Add(update, "@expected_version", expectedVersion);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new RunTransitionConflictException("The Run changed before routing could start.");
+                }
+            }
+
+            var nextSequence = await GetNextRunEventSequenceAsync(connection, transaction, run.Id, cancellationToken);
+            await InsertRunEventAsync(connection, transaction, routingEvent with { Sequence = nextSequence }, cancellationToken);
             await InsertOutboxMessageAsync(connection, transaction, outboxMessage, cancellationToken);
         }, cancellationToken);
 
@@ -625,6 +952,930 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
             Add(command, "@request_hash", requestHash);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }, cancellationToken);
+
+    public async Task<ActiveRoutingPolicy> GetActiveRoutingPolicyAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string sql = """
+                select d.id, p.id, p.version, p.policy_type, s.id, s.version
+                from routing_policy_deployments d
+                join routing_policy_versions p on p.id = d.policy_version_id
+                join routing_feature_schemas s on s.id = p.feature_schema_id
+                where d.scope_type = 'global'
+                  and d.scope_id = 'global'
+                  and d.slot = 'active'
+                  and d.deactivated_at is null
+                  and p.status = 'active'
+                  and s.status = 'active'
+                limit 2
+                """;
+            await using var command = CreateCommand(connection, null, sql);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var policies = new List<ActiveRoutingPolicy>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                policies.Add(new ActiveRoutingPolicy(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetString(4),
+                    reader.GetString(5)));
+            }
+
+            return policies.Count == 1
+                ? policies[0]
+                : throw new ResourceConflictException(
+                    "ROUTING_POLICY_UNAVAILABLE",
+                    "Exactly one supported Global active Routing Policy is required.");
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public async Task<RoutingDecisionData?> GetActiveRoutingDecisionAsync(
+        string runId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string sql = """
+                select d.id, d.run_id, d.policy_version_id, p.version,
+                       d.feature_schema_id, s.version, d.feature_snapshot,
+                       d.selected_candidate_id, c.candidate_key, c.route,
+                       d.decision_reasons, d.created_at
+                from routing_decisions d
+                join routing_policy_versions p on p.id = d.policy_version_id
+                join routing_feature_schemas s on s.id = d.feature_schema_id
+                join routing_candidates c on c.id = d.selected_candidate_id
+                where d.run_id = @run_id and d.decision_kind = 'active'
+                """;
+            await using var command = CreateCommand(connection, null, sql);
+            Add(command, "@run_id", runId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            return new RoutingDecisionData(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.GetString(7),
+                reader.GetString(8),
+                ParseRoute(reader.GetString(9)),
+                JsonSerializer.Deserialize<string[]>(reader.GetString(10)) ?? [],
+                ParseDate(reader.GetString(11)));
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task CommitRoutingDecisionAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset now,
+        RoutingDecisionCommit commit,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(
+                connection,
+                transaction,
+                workItemId,
+                workerId,
+                commit.Run.Id,
+                now,
+                cancellationToken);
+            await EnsureActiveRoutingPolicyAsync(
+                connection,
+                transaction,
+                commit.ActivePolicy,
+                cancellationToken);
+            if (commit.Events.Count != 2
+                || commit.OutboxMessages.Count != 2
+                || commit.Candidates.Count == 0
+                || commit.Candidates.Count(item => item.Id == commit.Decision.SelectedCandidateId) != 1)
+            {
+                throw new ArgumentException("The Routing Decision commit is incomplete.", nameof(commit));
+            }
+
+            const string existingSql = """
+                select count(*) from routing_decisions
+                where run_id = @run_id and decision_kind = 'active'
+                """;
+            await using (var existing = CreateCommand(connection, transaction, existingSql))
+            {
+                Add(existing, "@run_id", commit.Run.Id);
+                if (Convert.ToInt64(await existing.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 0)
+                {
+                    throw new RunTransitionConflictException("The Run already has an active Routing Decision.");
+                }
+            }
+
+            const string decisionSql = """
+                insert into routing_decisions(
+                    id, run_id, policy_version_id, feature_schema_id, feature_snapshot,
+                    selected_candidate_id, decision_reasons, decision_kind, created_at)
+                values (
+                    @id, @run_id, @policy_version_id, @feature_schema_id, @feature_snapshot,
+                    null, @decision_reasons, 'active', @created_at)
+                """;
+            await using (var decision = CreateCommand(connection, transaction, decisionSql))
+            {
+                Add(decision, "@id", commit.Decision.Id);
+                Add(decision, "@run_id", commit.Decision.RunId);
+                Add(decision, "@policy_version_id", commit.Decision.PolicyVersionId);
+                Add(decision, "@feature_schema_id", commit.Decision.FeatureSchemaId);
+                Add(decision, "@feature_snapshot", commit.Decision.FeatureSnapshotJson);
+                Add(decision, "@decision_reasons", JsonSerializer.Serialize(commit.Decision.ReasonCodes));
+                Add(decision, "@created_at", FormatDate(commit.Decision.CreatedAt));
+                await decision.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string candidateSql = """
+                insert into routing_candidates(
+                    id, decision_id, candidate_key, route, hard_filter_status,
+                    hard_filter_reasons, score, rank, created_at)
+                values (
+                    @id, @decision_id, @candidate_key, @route, @hard_filter_status,
+                    @hard_filter_reasons, @score, @rank, @created_at)
+                """;
+            foreach (var item in commit.Candidates)
+            {
+                await using var candidate = CreateCommand(connection, transaction, candidateSql);
+                Add(candidate, "@id", item.Id);
+                Add(candidate, "@decision_id", item.DecisionId);
+                Add(candidate, "@candidate_key", item.CandidateKey);
+                Add(candidate, "@route", FormatRoute(item.Route));
+                Add(candidate, "@hard_filter_status", item.HardFilterStatus);
+                Add(candidate, "@hard_filter_reasons", item.HardFilterReasonsJson);
+                Add(candidate, "@score", item.ScoreJson);
+                Add(candidate, "@rank", item.Rank);
+                Add(candidate, "@created_at", FormatDate(item.CreatedAt));
+                await candidate.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string selectCandidateSql = """
+                update routing_decisions
+                set selected_candidate_id = @selected_candidate_id
+                where id = @decision_id and selected_candidate_id is null
+                """;
+            await using (var selectCandidate = CreateCommand(connection, transaction, selectCandidateSql))
+            {
+                Add(selectCandidate, "@selected_candidate_id", commit.Decision.SelectedCandidateId);
+                Add(selectCandidate, "@decision_id", commit.Decision.Id);
+                if (await selectCandidate.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new RunTransitionConflictException("The selected Routing Candidate could not be committed.");
+                }
+            }
+
+            const string runSql = """
+                update app_runs
+                set state = @state,
+                    route = @route,
+                    routing_decision_id = @decision_id,
+                    updated_at = @updated_at,
+                    version = @new_version
+                where id = @run_id
+                  and state = 'routing'
+                  and version = @expected_version
+                  and routing_decision_id is null
+                """;
+            await using (var run = CreateCommand(connection, transaction, runSql))
+            {
+                Add(run, "@state", FormatRunState(commit.Run.State));
+                Add(run, "@route", commit.Run.Route is null ? null : FormatRoute(commit.Run.Route.Value));
+                Add(run, "@decision_id", commit.Decision.Id);
+                Add(run, "@updated_at", FormatDate(commit.Run.UpdatedAt));
+                Add(run, "@new_version", commit.Run.Version);
+                Add(run, "@run_id", commit.Run.Id);
+                Add(run, "@expected_version", commit.ExpectedRunVersion);
+                if (await run.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new RunTransitionConflictException("The Run changed before the Routing Decision committed.");
+                }
+            }
+
+            var nextSequence = await GetNextRunEventSequenceAsync(
+                connection,
+                transaction,
+                commit.Run.Id,
+                cancellationToken);
+            for (var index = 0; index < commit.Events.Count; index++)
+            {
+                var runEvent = commit.Events[index] with { Sequence = nextSequence + index };
+                var outbox = commit.OutboxMessages[index];
+                if (!string.Equals(runEvent.EventType, outbox.EventType, StringComparison.Ordinal)
+                    || !string.Equals(runEvent.PayloadJson, outbox.PayloadJson, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("Routing Event and Outbox payloads must match.", nameof(commit));
+                }
+
+                await InsertRunEventAsync(connection, transaction, runEvent, cancellationToken);
+                await InsertOutboxMessageAsync(connection, transaction, outbox, cancellationToken);
+            }
+        }, cancellationToken);
+
+    public async Task<PersistedPlan?> GetPlanAsync(string runId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string planSql = """
+                select id, run_id, schema_version, content_hash, task_count, created_at
+                from app_run_plans
+                where run_id = @run_id
+                """;
+            PlanData plan;
+            await using (var command = CreateCommand(connection, null, planSql))
+            {
+                Add(command, "@run_id", runId);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return null;
+                }
+
+                plan = new PlanData(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetInt32(4),
+                    ParseDate(reader.GetString(5)));
+            }
+
+            const string taskSql = """
+                select id, plan_id, run_id, project_id, task_key, type, title, objective,
+                       acceptance_criteria, required_capabilities, risk_level, state,
+                       plan_position, attempt_count, max_attempts, created_at, updated_at, version
+                from app_tasks
+                where plan_id = @plan_id
+                order by plan_position
+                """;
+            var tasks = new List<PlanTaskData>();
+            await using (var command = CreateCommand(connection, null, taskSql))
+            {
+                Add(command, "@plan_id", plan.Id);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    tasks.Add(new PlanTaskData(
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetString(2),
+                        reader.GetString(3),
+                        reader.GetString(4),
+                        reader.GetString(5),
+                        reader.GetString(6),
+                        reader.GetString(7),
+                        reader.GetString(8),
+                        reader.GetString(9),
+                        reader.GetString(10),
+                        reader.GetString(11),
+                        reader.GetInt32(12),
+                        reader.GetInt32(13),
+                        reader.GetInt32(14),
+                        ParseDate(reader.GetString(15)),
+                        ParseDate(reader.GetString(16)),
+                        reader.GetInt64(17)));
+                }
+            }
+
+            const string dependencySql = """
+                select d.plan_id, d.task_id, d.depends_on_task_id
+                from app_task_dependencies d
+                join app_tasks t on t.id = d.task_id
+                where d.plan_id = @plan_id
+                order by t.plan_position, d.depends_on_task_id
+                """;
+            var dependencies = new List<PlanDependencyData>();
+            await using (var command = CreateCommand(connection, null, dependencySql))
+            {
+                Add(command, "@plan_id", plan.Id);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    dependencies.Add(new PlanDependencyData(
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetString(2)));
+                }
+            }
+
+            if (tasks.Count != plan.TaskCount)
+            {
+                throw new RunTransitionConflictException("The persisted Plan task count is inconsistent.");
+            }
+
+            return new PersistedPlan(plan, tasks, dependencies);
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task CommitPlanAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset now,
+        PlanCommit commit,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(
+                connection,
+                transaction,
+                workItemId,
+                workerId,
+                commit.Run.Id,
+                now,
+                cancellationToken);
+            if (commit.Tasks.Count != commit.Plan.TaskCount
+                || commit.Events.Count != commit.Tasks.Count + 1
+                || commit.OutboxMessages.Count != commit.Events.Count
+                || commit.Tasks.Any(task => task.PlanId != commit.Plan.Id || task.RunId != commit.Run.Id)
+                || commit.Dependencies.Any(item => item.PlanId != commit.Plan.Id))
+            {
+                throw new ArgumentException("The Plan commit is incomplete or inconsistent.", nameof(commit));
+            }
+
+            const string existingSql = "select count(*) from app_run_plans where run_id = @run_id";
+            await using (var existing = CreateCommand(connection, transaction, existingSql))
+            {
+                Add(existing, "@run_id", commit.Run.Id);
+                if (Convert.ToInt64(await existing.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 0)
+                {
+                    throw new RunTransitionConflictException("The Run already has an accepted Plan.");
+                }
+            }
+
+            const string planSql = """
+                insert into app_run_plans(id, run_id, schema_version, content_hash, task_count, created_at)
+                values (@id, @run_id, @schema_version, @content_hash, @task_count, @created_at)
+                """;
+            await using (var plan = CreateCommand(connection, transaction, planSql))
+            {
+                Add(plan, "@id", commit.Plan.Id);
+                Add(plan, "@run_id", commit.Plan.RunId);
+                Add(plan, "@schema_version", commit.Plan.SchemaVersion);
+                Add(plan, "@content_hash", commit.Plan.ContentHash);
+                Add(plan, "@task_count", commit.Plan.TaskCount);
+                Add(plan, "@created_at", FormatDate(commit.Plan.CreatedAt));
+                await plan.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string taskSql = """
+                insert into app_tasks(
+                    id, plan_id, run_id, project_id, task_key, type, title, objective,
+                    acceptance_criteria, required_capabilities, risk_level, state,
+                    plan_position, attempt_count, max_attempts, created_at, updated_at, version)
+                values (
+                    @id, @plan_id, @run_id, @project_id, @task_key, @type, @title, @objective,
+                    @acceptance_criteria, @required_capabilities, @risk_level, @state,
+                    @plan_position, @attempt_count, @max_attempts, @created_at, @updated_at, @version)
+                """;
+            foreach (var item in commit.Tasks)
+            {
+                await using var task = CreateCommand(connection, transaction, taskSql);
+                Add(task, "@id", item.Id);
+                Add(task, "@plan_id", item.PlanId);
+                Add(task, "@run_id", item.RunId);
+                Add(task, "@project_id", item.ProjectId);
+                Add(task, "@task_key", item.TaskKey);
+                Add(task, "@type", item.Type);
+                Add(task, "@title", item.Title);
+                Add(task, "@objective", item.Objective);
+                Add(task, "@acceptance_criteria", item.AcceptanceCriteriaJson);
+                Add(task, "@required_capabilities", item.RequiredCapabilitiesJson);
+                Add(task, "@risk_level", item.RiskLevel);
+                Add(task, "@state", item.State);
+                Add(task, "@plan_position", item.PlanPosition);
+                Add(task, "@attempt_count", item.AttemptCount);
+                Add(task, "@max_attempts", item.MaxAttempts);
+                Add(task, "@created_at", FormatDate(item.CreatedAt));
+                Add(task, "@updated_at", FormatDate(item.UpdatedAt));
+                Add(task, "@version", item.Version);
+                await task.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string dependencySql = """
+                insert into app_task_dependencies(plan_id, task_id, depends_on_task_id)
+                values (@plan_id, @task_id, @depends_on_task_id)
+                """;
+            foreach (var item in commit.Dependencies)
+            {
+                await using var dependency = CreateCommand(connection, transaction, dependencySql);
+                Add(dependency, "@plan_id", item.PlanId);
+                Add(dependency, "@task_id", item.TaskId);
+                Add(dependency, "@depends_on_task_id", item.DependsOnTaskId);
+                await dependency.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            const string runSql = """
+                update app_runs
+                set state = 'executing', updated_at = @updated_at, version = @new_version
+                where id = @run_id
+                  and state = 'planning'
+                  and version = @expected_version
+                """;
+            await using (var run = CreateCommand(connection, transaction, runSql))
+            {
+                Add(run, "@updated_at", FormatDate(commit.Run.UpdatedAt));
+                Add(run, "@new_version", commit.Run.Version);
+                Add(run, "@run_id", commit.Run.Id);
+                Add(run, "@expected_version", commit.ExpectedRunVersion);
+                if (await run.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new RunTransitionConflictException("The Run changed before the Plan committed.");
+                }
+            }
+
+            var nextSequence = await GetNextRunEventSequenceAsync(
+                connection,
+                transaction,
+                commit.Run.Id,
+                cancellationToken);
+            for (var index = 0; index < commit.Events.Count; index++)
+            {
+                var runEvent = commit.Events[index] with { Sequence = nextSequence + index };
+                var outbox = commit.OutboxMessages[index];
+                if (!string.Equals(runEvent.EventType, outbox.EventType, StringComparison.Ordinal)
+                    || !string.Equals(runEvent.PayloadJson, outbox.PayloadJson, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("Plan Event and Outbox payloads must match.", nameof(commit));
+                }
+
+                await InsertRunEventAsync(connection, transaction, runEvent, cancellationToken);
+                await InsertOutboxMessageAsync(connection, transaction, outbox, cancellationToken);
+            }
+        }, cancellationToken);
+
+    public async Task<TaskAttemptAcquisitionSnapshot> GetAcquisitionSnapshotAsync(
+        string workItemId,
+        string workerId,
+        string runId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var run = await GetRunAsync(runId, cancellationToken)
+            ?? throw new ResourceNotFoundException("RUN_NOT_FOUND", "The Run was not found.");
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string leaseSql = """
+                select lease_expires_at
+                from ops_work_items
+                where id = @work_item_id and run_id = @run_id and state = 'running'
+                  and lease_owner = @worker_id and lease_expires_at > @now
+                """;
+            DateTimeOffset leaseExpiresAt;
+            await using (var lease = CreateCommand(connection, null, leaseSql))
+            {
+                Add(lease, "@work_item_id", workItemId);
+                Add(lease, "@run_id", runId);
+                Add(lease, "@worker_id", workerId);
+                Add(lease, "@now", FormatDate(now));
+                var value = await lease.ExecuteScalarAsync(cancellationToken);
+                if (value is null)
+                {
+                    throw new WorkLeaseLostException("The work lease is missing, expired, cancelled, or owned by another Worker.");
+                }
+                leaseExpiresAt = ParseDate(Convert.ToString(value, CultureInfo.InvariantCulture)!);
+            }
+
+            const string runningSql = """
+                select a.id, a.work_item_id, a.task_id, a.run_id, a.project_id, a.attempt_number,
+                       a.state, a.lease_owner, a.lease_expires_at, a.completion_schema_version,
+                       a.completion_hash, a.completion_response, a.result_code, a.error_code,
+                       a.started_at, a.finished_at, a.created_at, a.updated_at, a.version,
+                       t.id, t.plan_id, t.run_id, t.project_id, t.task_key, t.type, t.title, t.objective,
+                       t.acceptance_criteria, t.required_capabilities, t.risk_level, t.state,
+                       t.plan_position, t.attempt_count, t.max_attempts, t.created_at, t.updated_at, t.version
+                from app_task_attempts a
+                join app_tasks t on t.id = a.task_id
+                where a.run_id = @run_id and a.state = 'running'
+                limit 1
+                """;
+            TaskAttemptData? runningAttempt = null;
+            PlanTaskData? runningTask = null;
+            await using (var running = CreateCommand(connection, null, runningSql))
+            {
+                Add(running, "@run_id", runId);
+                await using var reader = await running.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    runningAttempt = ReadAttempt(reader, 0);
+                    runningTask = ReadTask(reader, 19);
+                }
+            }
+
+            PlanTaskData? readyTask = null;
+            if (runningAttempt is null)
+            {
+                const string readySql = """
+                    select id, plan_id, run_id, project_id, task_key, type, title, objective,
+                           acceptance_criteria, required_capabilities, risk_level, state,
+                           plan_position, attempt_count, max_attempts, created_at, updated_at, version
+                    from app_tasks
+                    where run_id = @run_id and state = 'ready' and attempt_count < max_attempts
+                    order by plan_position, id
+                    limit 1
+                    """;
+                await using var ready = CreateCommand(connection, null, readySql);
+                Add(ready, "@run_id", runId);
+                await using var reader = await ready.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    readyTask = ReadTask(reader, 0);
+                }
+            }
+
+            return new TaskAttemptAcquisitionSnapshot(run, leaseExpiresAt, runningAttempt, runningTask, readyTask);
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task AcquireTaskAttemptAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset now,
+        TaskAttemptAcquireCommit commit,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(connection, transaction, workItemId, workerId, commit.Task.RunId, now, cancellationToken);
+            await EnsureExecutingRunVersionAsync(connection, transaction, commit.Task.RunId, commit.ExpectedRunVersion, cancellationToken);
+            const string noRunningSql = "select count(*) from app_task_attempts where run_id = @run_id and state = 'running'";
+            await using (var noRunning = CreateCommand(connection, transaction, noRunningSql))
+            {
+                Add(noRunning, "@run_id", commit.Task.RunId);
+                if (Convert.ToInt64(await noRunning.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 0)
+                {
+                    throw new TaskAttemptConflictException("The Run already has a running Task Attempt.");
+                }
+            }
+
+            const string updateTaskSql = """
+                update app_tasks
+                set state = 'running', attempt_count = @attempt_count, updated_at = @updated_at, version = @new_version
+                where id = @task_id and run_id = @run_id and state = 'ready'
+                  and attempt_count < max_attempts and version = @expected_version
+                """;
+            await using (var update = CreateCommand(connection, transaction, updateTaskSql))
+            {
+                Add(update, "@attempt_count", commit.Task.AttemptCount);
+                Add(update, "@updated_at", FormatDate(commit.Task.UpdatedAt));
+                Add(update, "@new_version", commit.Task.Version);
+                Add(update, "@task_id", commit.Task.Id);
+                Add(update, "@run_id", commit.Task.RunId);
+                Add(update, "@expected_version", commit.ExpectedTaskVersion);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new TaskAttemptConflictException("The ready Task changed before acquisition.");
+                }
+            }
+
+            const string insertAttemptSql = """
+                insert into app_task_attempts(
+                    id, work_item_id, task_id, run_id, project_id, attempt_number, state,
+                    lease_owner, lease_expires_at, completion_schema_version, completion_hash,
+                    completion_response, result_code, error_code, started_at, finished_at,
+                    created_at, updated_at, version)
+                values (@id, @work_item_id, @task_id, @run_id, @project_id, @attempt_number, 'running',
+                    @lease_owner, @lease_expires_at, null, null, null, null, null, @started_at, null,
+                    @created_at, @updated_at, @version)
+                """;
+            await using (var insert = CreateCommand(connection, transaction, insertAttemptSql))
+            {
+                AddAttemptParameters(insert, commit.Attempt);
+                await insert.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await InsertMatchingEventsAsync(
+                connection,
+                transaction,
+                commit.Task.RunId,
+                [commit.Event],
+                [commit.OutboxMessage],
+                cancellationToken);
+        }, cancellationToken);
+
+    public async Task<TaskAttemptData> ReassignTaskAttemptAsync(
+        string workItemId,
+        string workerId,
+        string runId,
+        string attemptId,
+        long expectedAttemptVersion,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        TaskAttemptData? result = null;
+        await ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(connection, transaction, workItemId, workerId, runId, now, cancellationToken);
+            const string updateSql = """
+                update app_task_attempts
+                set lease_owner = @worker_id,
+                    lease_expires_at = (select lease_expires_at from ops_work_items where id = @work_item_id),
+                    updated_at = @updated_at,
+                    version = version + 1
+                where id = @attempt_id and work_item_id = @work_item_id and run_id = @run_id
+                  and state = 'running' and lease_expires_at <= @now and version = @expected_version
+                """;
+            await using (var update = CreateCommand(connection, transaction, updateSql))
+            {
+                Add(update, "@worker_id", workerId);
+                Add(update, "@work_item_id", workItemId);
+                Add(update, "@updated_at", FormatDate(now));
+                Add(update, "@attempt_id", attemptId);
+                Add(update, "@run_id", runId);
+                Add(update, "@now", FormatDate(now));
+                Add(update, "@expected_version", expectedAttemptVersion);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new TaskAttemptConflictException("The Task Attempt could not be reassigned.");
+                }
+            }
+
+            await using var read = CreateCommand(connection, transaction, AttemptSelectSql + " where id = @attempt_id");
+            Add(read, "@attempt_id", attemptId);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                throw new TaskAttemptConflictException("The reassigned Task Attempt is missing.");
+            }
+            result = ReadAttempt(reader, 0);
+        }, cancellationToken);
+        return result!;
+    }
+
+    public async Task<TaskAttemptCompletionSnapshot?> GetCompletionSnapshotAsync(
+        string attemptId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string sql = """
+                select a.id, a.work_item_id, a.task_id, a.run_id, a.project_id, a.attempt_number,
+                       a.state, a.lease_owner, a.lease_expires_at, a.completion_schema_version,
+                       a.completion_hash, a.completion_response, a.result_code, a.error_code,
+                       a.started_at, a.finished_at, a.created_at, a.updated_at, a.version,
+                       t.id, t.plan_id, t.run_id, t.project_id, t.task_key, t.type, t.title, t.objective,
+                       t.acceptance_criteria, t.required_capabilities, t.risk_level, t.state,
+                       t.plan_position, t.attempt_count, t.max_attempts, t.created_at, t.updated_at, t.version
+                from app_task_attempts a join app_tasks t on t.id = a.task_id
+                where a.id = @attempt_id
+                """;
+            TaskAttemptData attempt;
+            PlanTaskData task;
+            await using (var command = CreateCommand(connection, null, sql))
+            {
+                Add(command, "@attempt_id", attemptId);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return null;
+                }
+                attempt = ReadAttempt(reader, 0);
+                task = ReadTask(reader, 19);
+            }
+
+            var run = await GetRunAsync(attempt.RunId, cancellationToken)
+                ?? throw new ResourceNotFoundException("RUN_NOT_FOUND", "The Run was not found.");
+            const string dependentsSql = """
+                select t.id, t.plan_id, t.run_id, t.project_id, t.task_key, t.type, t.title, t.objective,
+                       t.acceptance_criteria, t.required_capabilities, t.risk_level, t.state,
+                       t.plan_position, t.attempt_count, t.max_attempts, t.created_at, t.updated_at, t.version
+                from app_task_dependencies direct
+                join app_tasks t on t.id = direct.task_id
+                where direct.depends_on_task_id = @task_id and t.state = 'pending'
+                  and not exists (
+                    select 1 from app_task_dependencies d
+                    join app_tasks prerequisite on prerequisite.id = d.depends_on_task_id
+                    where d.task_id = t.id and d.depends_on_task_id <> @task_id
+                      and prerequisite.state <> 'succeeded')
+                order by t.plan_position, t.id
+                """;
+            var dependents = new List<PlanTaskData>();
+            await using (var command = CreateCommand(connection, null, dependentsSql))
+            {
+                Add(command, "@task_id", task.Id);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    dependents.Add(ReadTask(reader, 0));
+                }
+            }
+            return new TaskAttemptCompletionSnapshot(run, attempt, task, dependents);
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task CompleteTaskAttemptAsync(
+        string workItemId,
+        string workerId,
+        DateTimeOffset now,
+        TaskAttemptCompleteCommit commit,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await EnsureRunWorkLeaseAsync(connection, transaction, workItemId, workerId, commit.Task.RunId, now, cancellationToken);
+            await EnsureExecutingRunVersionAsync(connection, transaction, commit.Task.RunId, commit.ExpectedRunVersion, cancellationToken);
+            const string attemptSql = """
+                update app_task_attempts
+                set state = @state, lease_owner = null, lease_expires_at = null,
+                    completion_schema_version = @completion_schema_version,
+                    completion_hash = @completion_hash, completion_response = @completion_response,
+                    result_code = @result_code, error_code = @error_code, finished_at = @finished_at,
+                    updated_at = @updated_at, version = @new_version
+                where id = @id and work_item_id = @work_item_id and task_id = @task_id and run_id = @run_id
+                  and state = 'running' and lease_owner = @worker_id and lease_expires_at > @now
+                  and version = @expected_version
+                """;
+            await using (var update = CreateCommand(connection, transaction, attemptSql))
+            {
+                Add(update, "@state", commit.Attempt.State);
+                Add(update, "@completion_schema_version", commit.Attempt.CompletionSchemaVersion);
+                Add(update, "@completion_hash", commit.Attempt.CompletionHash);
+                Add(update, "@completion_response", commit.Attempt.CompletionResponseJson);
+                Add(update, "@result_code", commit.Attempt.ResultCode);
+                Add(update, "@error_code", commit.Attempt.ErrorCode);
+                Add(update, "@finished_at", commit.Attempt.FinishedAt is null ? null : FormatDate(commit.Attempt.FinishedAt.Value));
+                Add(update, "@updated_at", FormatDate(commit.Attempt.UpdatedAt));
+                Add(update, "@new_version", commit.Attempt.Version);
+                Add(update, "@id", commit.Attempt.Id);
+                Add(update, "@work_item_id", workItemId);
+                Add(update, "@task_id", commit.Task.Id);
+                Add(update, "@run_id", commit.Task.RunId);
+                Add(update, "@worker_id", workerId);
+                Add(update, "@now", FormatDate(now));
+                Add(update, "@expected_version", commit.ExpectedAttemptVersion);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new TaskAttemptConflictException("The Task Attempt changed before completion.");
+                }
+            }
+
+            await UpdateTaskStateAsync(connection, transaction, commit.Task, commit.ExpectedTaskVersion, "running", cancellationToken);
+            foreach (var task in commit.NewlyReadyTasks)
+            {
+                const string dependencyCheckSql = """
+                    select count(*) from app_task_dependencies d
+                    join app_tasks prerequisite on prerequisite.id = d.depends_on_task_id
+                    where d.task_id = @task_id and prerequisite.state <> 'succeeded'
+                    """;
+                await using (var check = CreateCommand(connection, transaction, dependencyCheckSql))
+                {
+                    Add(check, "@task_id", task.Id);
+                    if (Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 0)
+                    {
+                        throw new TaskAttemptConflictException("A dependent Task is not ready to be released.");
+                    }
+                }
+                await UpdateTaskStateAsync(connection, transaction, task, task.Version - 1, "pending", cancellationToken);
+            }
+
+            await InsertMatchingEventsAsync(
+                connection,
+                transaction,
+                commit.Task.RunId,
+                commit.Events,
+                commit.OutboxMessages,
+                cancellationToken);
+        }, cancellationToken);
+
+    public async Task<OutboxDispatchMessage?> GetNextDueOutboxMessageAsync(
+        DateTimeOffset now,
+        int maxAttempts,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            const string sql = """
+                select id, aggregate_type, aggregate_id, event_type, event_version, payload,
+                       created_at, available_at, attempt_count
+                from ops_outbox_messages
+                where processed_at is null
+                  and failed_at is null
+                  and available_at <= @now
+                  and attempt_count < @max_attempts
+                order by available_at, created_at, id
+                limit 1
+                """;
+            await using var command = CreateCommand(connection, null, sql);
+            Add(command, "@now", FormatDate(now));
+            Add(command, "@max_attempts", maxAttempts);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken)
+                ? new OutboxDispatchMessage(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetInt32(4),
+                    reader.GetString(5),
+                    ParseDate(reader.GetString(6)),
+                    ParseDate(reader.GetString(7)),
+                    reader.GetInt32(8))
+                : null;
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
+    public Task MarkOutboxMessageProcessedAsync(
+        string messageId,
+        int expectedAttemptCount,
+        DateTimeOffset processedAt,
+        CancellationToken cancellationToken) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            const string sql = """
+                update ops_outbox_messages
+                set processed_at = @processed_at,
+                    attempt_count = attempt_count + 1,
+                    last_error = null
+                where id = @id
+                  and processed_at is null
+                  and failed_at is null
+                  and attempt_count = @expected_attempt_count
+                """;
+            await using var command = CreateCommand(connection, transaction, sql);
+            Add(command, "@processed_at", FormatDate(processedAt));
+            Add(command, "@id", messageId);
+            Add(command, "@expected_attempt_count", expectedAttemptCount);
+            if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+            {
+                throw new ConcurrencyConflictException("The Outbox message changed after it was selected.");
+            }
+        }, cancellationToken);
+
+    public Task RecordOutboxMessageFailureAsync(
+        string messageId,
+        int expectedAttemptCount,
+        DateTimeOffset failedAt,
+        DateTimeOffset? nextAvailableAt,
+        string errorCode,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
+        if (errorCode.Length > 100 || errorCode.Any(character => character is not (>= 'A' and <= 'Z') and not (>= '0' and <= '9') and not '_'))
+        {
+            throw new ArgumentException("An Outbox error code must use uppercase ASCII letters, digits, or underscores.", nameof(errorCode));
+        }
+
+        return ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            const string sql = """
+                update ops_outbox_messages
+                set available_at = coalesce(@next_available_at, available_at),
+                    failed_at = case when @next_available_at is null then @failed_at else null end,
+                    attempt_count = attempt_count + 1,
+                    last_error = @last_error
+                where id = @id
+                  and processed_at is null
+                  and failed_at is null
+                  and attempt_count = @expected_attempt_count
+                """;
+            await using var command = CreateCommand(connection, transaction, sql);
+            Add(command, "@next_available_at", nextAvailableAt is null ? null : FormatDate(nextAvailableAt.Value));
+            Add(command, "@failed_at", FormatDate(failedAt));
+            Add(command, "@last_error", errorCode);
+            Add(command, "@id", messageId);
+            Add(command, "@expected_attempt_count", expectedAttemptCount);
+            if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+            {
+                throw new ConcurrencyConflictException("The Outbox message changed after it was selected.");
+            }
+        }, cancellationToken);
+    }
 
     public void Dispose() => _writeGate.Dispose();
 
@@ -826,6 +2077,73 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
+    private static async Task EnsureRunWorkLeaseAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string workItemId,
+        string workerId,
+        string runId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            select count(*)
+            from ops_work_items
+            where id = @work_item_id
+              and run_id = @run_id
+              and state = 'running'
+              and lease_owner = @worker_id
+              and lease_expires_at > @now
+            """;
+        await using var command = CreateCommand(connection, transaction, sql);
+        Add(command, "@work_item_id", workItemId);
+        Add(command, "@run_id", runId);
+        Add(command, "@worker_id", workerId);
+        Add(command, "@now", FormatDate(now));
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 1)
+        {
+            throw new WorkLeaseLostException("The work lease is missing, expired, cancelled, or owned by another Worker.");
+        }
+    }
+
+    private static async Task EnsureActiveRoutingPolicyAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        ActiveRoutingPolicy activePolicy,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            select count(*)
+            from routing_policy_deployments d
+            join routing_policy_versions p on p.id = d.policy_version_id
+            join routing_feature_schemas s on s.id = p.feature_schema_id
+            where d.id = @deployment_id
+              and d.scope_type = 'global'
+              and d.scope_id = 'global'
+              and d.slot = 'active'
+              and d.deactivated_at is null
+              and p.id = @policy_version_id
+              and p.version = @policy_version
+              and p.policy_type = 'deterministic'
+              and p.status = 'active'
+              and s.id = @feature_schema_id
+              and s.version = @feature_schema_version
+              and s.status = 'active'
+            """;
+        await using var command = CreateCommand(connection, transaction, sql);
+        Add(command, "@deployment_id", activePolicy.DeploymentId);
+        Add(command, "@policy_version_id", activePolicy.PolicyVersionId);
+        Add(command, "@policy_version", activePolicy.PolicyVersion);
+        Add(command, "@feature_schema_id", activePolicy.FeatureSchemaId);
+        Add(command, "@feature_schema_version", activePolicy.FeatureSchemaVersion);
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 1)
+        {
+            throw new ResourceConflictException(
+                "ROUTING_POLICY_UNAVAILABLE",
+                "The active Routing Policy changed before the Decision committed.");
+        }
+    }
+
     private static async Task InsertOutboxMessageAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
@@ -835,10 +2153,10 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
         const string sql = """
             insert into ops_outbox_messages(
                 id, aggregate_type, aggregate_id, event_type, event_version, payload,
-                created_at, available_at, processed_at, attempt_count, last_error)
+                created_at, available_at, processed_at, failed_at, attempt_count, last_error)
             values (
                 @id, @aggregate_type, @aggregate_id, @event_type, @event_version, @payload,
-                @created_at, @available_at, null, 0, null)
+                @created_at, @available_at, null, null, 0, null)
             """;
         await using var command = CreateCommand(connection, transaction, sql);
         Add(command, "@id", outbox.Id);
@@ -1124,6 +2442,133 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
         return command;
     }
 
+    private static PlanTaskData ReadTask(SqliteDataReader reader, int offset) => new(
+        reader.GetString(offset),
+        reader.GetString(offset + 1),
+        reader.GetString(offset + 2),
+        reader.GetString(offset + 3),
+        reader.GetString(offset + 4),
+        reader.GetString(offset + 5),
+        reader.GetString(offset + 6),
+        reader.GetString(offset + 7),
+        reader.GetString(offset + 8),
+        reader.GetString(offset + 9),
+        reader.GetString(offset + 10),
+        reader.GetString(offset + 11),
+        reader.GetInt32(offset + 12),
+        reader.GetInt32(offset + 13),
+        reader.GetInt32(offset + 14),
+        ParseDate(reader.GetString(offset + 15)),
+        ParseDate(reader.GetString(offset + 16)),
+        reader.GetInt64(offset + 17));
+
+    private static TaskAttemptData ReadAttempt(SqliteDataReader reader, int offset) => new(
+        reader.GetString(offset),
+        reader.GetString(offset + 1),
+        reader.GetString(offset + 2),
+        reader.GetString(offset + 3),
+        reader.GetString(offset + 4),
+        reader.GetInt32(offset + 5),
+        reader.GetString(offset + 6),
+        reader.IsDBNull(offset + 7) ? null : reader.GetString(offset + 7),
+        reader.IsDBNull(offset + 8) ? null : ParseDate(reader.GetString(offset + 8)),
+        reader.IsDBNull(offset + 9) ? null : reader.GetString(offset + 9),
+        reader.IsDBNull(offset + 10) ? null : reader.GetString(offset + 10),
+        reader.IsDBNull(offset + 11) ? null : reader.GetString(offset + 11),
+        reader.IsDBNull(offset + 12) ? null : reader.GetString(offset + 12),
+        reader.IsDBNull(offset + 13) ? null : reader.GetString(offset + 13),
+        ParseDate(reader.GetString(offset + 14)),
+        reader.IsDBNull(offset + 15) ? null : ParseDate(reader.GetString(offset + 15)),
+        ParseDate(reader.GetString(offset + 16)),
+        ParseDate(reader.GetString(offset + 17)),
+        reader.GetInt64(offset + 18));
+
+    private static void AddAttemptParameters(SqliteCommand command, TaskAttemptData attempt)
+    {
+        Add(command, "@id", attempt.Id);
+        Add(command, "@work_item_id", attempt.WorkItemId);
+        Add(command, "@task_id", attempt.TaskId);
+        Add(command, "@run_id", attempt.RunId);
+        Add(command, "@project_id", attempt.ProjectId);
+        Add(command, "@attempt_number", attempt.AttemptNumber);
+        Add(command, "@lease_owner", attempt.LeaseOwner);
+        Add(command, "@lease_expires_at", attempt.LeaseExpiresAt is null ? null : FormatDate(attempt.LeaseExpiresAt.Value));
+        Add(command, "@started_at", FormatDate(attempt.StartedAt));
+        Add(command, "@created_at", FormatDate(attempt.CreatedAt));
+        Add(command, "@updated_at", FormatDate(attempt.UpdatedAt));
+        Add(command, "@version", attempt.Version);
+    }
+
+    private static async Task EnsureExecutingRunVersionAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string runId,
+        long expectedVersion,
+        CancellationToken cancellationToken)
+    {
+        const string sql = "select count(*) from app_runs where id = @run_id and state = 'executing' and version = @version";
+        await using var command = CreateCommand(connection, transaction, sql);
+        Add(command, "@run_id", runId);
+        Add(command, "@version", expectedVersion);
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 1)
+        {
+            throw new RunTransitionConflictException("The Run changed before the Task transition committed.");
+        }
+    }
+
+    private static async Task UpdateTaskStateAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        PlanTaskData task,
+        long expectedVersion,
+        string expectedState,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            update app_tasks
+            set state = @state, updated_at = @updated_at, version = @new_version
+            where id = @id and run_id = @run_id and state = @expected_state and version = @expected_version
+            """;
+        await using var command = CreateCommand(connection, transaction, sql);
+        Add(command, "@state", task.State);
+        Add(command, "@updated_at", FormatDate(task.UpdatedAt));
+        Add(command, "@new_version", task.Version);
+        Add(command, "@id", task.Id);
+        Add(command, "@run_id", task.RunId);
+        Add(command, "@expected_state", expectedState);
+        Add(command, "@expected_version", expectedVersion);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            throw new TaskAttemptConflictException("A Task changed before its state transition committed.");
+        }
+    }
+
+    private static async Task InsertMatchingEventsAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string runId,
+        IReadOnlyList<RunEventRecord> events,
+        IReadOnlyList<OutboxMessage> outboxMessages,
+        CancellationToken cancellationToken)
+    {
+        if (events.Count != outboxMessages.Count)
+        {
+            throw new ArgumentException("Task Events and Outbox messages must have the same count.");
+        }
+        var nextSequence = await GetNextRunEventSequenceAsync(connection, transaction, runId, cancellationToken);
+        for (var index = 0; index < events.Count; index++)
+        {
+            var runEvent = events[index] with { Sequence = nextSequence + index };
+            var outbox = outboxMessages[index];
+            if (runEvent.EventType != outbox.EventType || runEvent.PayloadJson != outbox.PayloadJson)
+            {
+                throw new ArgumentException("Task Event and Outbox payloads must match.");
+            }
+            await InsertRunEventAsync(connection, transaction, runEvent, cancellationToken);
+            await InsertOutboxMessageAsync(connection, transaction, outbox, cancellationToken);
+        }
+    }
+
     private static ChatFolder ReadChatFolder(SqliteDataReader reader) =>
         ChatFolder.Restore(
             reader.GetString(0),
@@ -1198,6 +2643,16 @@ public sealed class SqliteConversationRepository(string connectionString) : ICon
         "simple_execution" => RunState.SimpleExecution,
         "awaiting_approval" => RunState.AwaitingApproval,
         _ => Enum.Parse<RunState>(state, true),
+    };
+
+    private static string FormatRoute(RouteKind route) => route.ToString().ToLowerInvariant();
+
+    private static RouteKind ParseRoute(string route) => route switch
+    {
+        "simple" => RouteKind.Simple,
+        "standard" => RouteKind.Standard,
+        "complex" => RouteKind.Complex,
+        _ => throw new InvalidOperationException("The stored Route is invalid."),
     };
 
     private static Exception Map(SqliteException exception) => exception.SqliteErrorCode switch

@@ -14,7 +14,9 @@ public sealed class LocalHostOptions
         int port = 0,
         string? endpointFilePath = null,
         TimeSpan? sseHeartbeatInterval = null,
-        TimeSpan? ssePollInterval = null)
+        TimeSpan? ssePollInterval = null,
+        string? logDirectoryPath = null,
+        TimeSpan? outboxPollInterval = null)
     {
         ConnectionString = connectionString;
         SessionToken = sessionToken;
@@ -22,6 +24,10 @@ public sealed class LocalHostOptions
         EndpointFilePath = endpointFilePath ?? CreateDefaultEndpointFilePath();
         SseHeartbeatInterval = sseHeartbeatInterval ?? TimeSpan.FromSeconds(15);
         SsePollInterval = ssePollInterval ?? TimeSpan.FromMilliseconds(250);
+        OutboxPollInterval = outboxPollInterval ?? TimeSpan.FromMilliseconds(250);
+        LogDirectoryPath = string.IsNullOrWhiteSpace(logDirectoryPath)
+            ? null
+            : Path.GetFullPath(logDirectoryPath);
     }
 
     public string ConnectionString { get; }
@@ -36,9 +42,14 @@ public sealed class LocalHostOptions
 
     public TimeSpan SsePollInterval { get; }
 
+    public TimeSpan OutboxPollInterval { get; }
+
+    public string? LogDirectoryPath { get; }
+
     public static LocalHostOptions CreateProduction() => new(
         SqliteSchema.CreateDefaultConnectionString(),
-        Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+        logDirectoryPath: CreateDefaultLogDirectoryPath());
 
     public void Validate()
     {
@@ -71,6 +82,12 @@ public sealed class LocalHostOptions
         {
             throw new ArgumentOutOfRangeException(nameof(SsePollInterval));
         }
+
+        if (OutboxPollInterval < TimeSpan.FromMilliseconds(10)
+            || OutboxPollInterval > TimeSpan.FromSeconds(1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(OutboxPollInterval));
+        }
     }
 
     public override string ToString() =>
@@ -81,4 +98,9 @@ public sealed class LocalHostOptions
         "AiOrchestration",
         "config",
         "endpoint.json");
+
+    private static string CreateDefaultLogDirectoryPath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AiOrchestration",
+        "logs");
 }

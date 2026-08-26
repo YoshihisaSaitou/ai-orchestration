@@ -9,10 +9,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Client\AiOrchestration.Client.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
     <ProjectReference Include="..\AiOrchestration.Infrastructure.Models\AiOrchestration.Infrastructure.Models.csproj" />
-    <ProjectReference Include="..\AiOrchestration.Infrastructure.Persistence\AiOrchestration.Infrastructure.Persistence.csproj" />
     <ProjectReference Include="..\AiOrchestration.Infrastructure.Telemetry\AiOrchestration.Infrastructure.Telemetry.csproj" />
   </ItemGroup>
 </Project>

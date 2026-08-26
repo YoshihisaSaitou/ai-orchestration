@@ -2,6 +2,7 @@ using System.Net;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Operations;
 using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Presentation;
 
@@ -724,6 +725,18 @@ public sealed class ChatViewModelTests
             }
 
             yield return new RunEventV1(2, "run.phase.changed.v1", "{\"phase\":\"cancelled\"}");
+        }
+
+        public Task<LocalApiResponse<ApplicationLogPageV1>> QueryLogsAsync(
+            ApplicationLogQueryV1 query,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ApplicationLogRecordV1> WatchLogEventsAsync(
+            ApplicationLogQueryV1 query,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
         }
 
         private ChatResponseV1 CreateChat() => new(
