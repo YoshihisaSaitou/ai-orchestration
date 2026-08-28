@@ -1,13 +1,13 @@
 work_item_id: AO-CAPABILITY-EXPANSION-003
 summary: "Specify VLM, reasoning controls, auto-start, advanced chat, Hugging Face, CLI enhancements, and learned orchestration foundations"
-status: in_implementation
+status: in_progress
 current_phase: implementation
 current_role: implementation
 
 initiated_by:
   type: explicit_human_decision
   decision: "Add the requested capability groups to the project documentation, with learned routing foundations in MVP and learned optimization in Post-MVP."
-  latest_decision: "Approve ADR-002 as the existing SQLite Queue/Lease/Outbox-backed custom durable state machine and ADR-003 as a provider-independent OpenAI-compatible local loopback Runtime Adapter, then define and implement the durable Task Attempt boundary without starting Model or Tool side effects."
+  latest_decision: "On 2026-08-28 the Human explicitly approved returning from Implementation to Specification for the bounded post-Task Run outcome/work-completion contract and explicitly directed phase_return_count to be reset to 0. The prior seven returns remain preserved in progress history; Critic/Judge behavior remains excluded until separately specified."
 
 profiles:
   - .agents/profiles/dotnet-winui.md
@@ -37,6 +37,8 @@ requirements:
   - AO-CAP-REQ-CLI
   - AO-CAP-REQ-LEARNED-ROUTING
   - AO-CAP-REQ-SQLITE-LOCAL
+  - AO-CAP-REQ-WORKER-GENERATION
+  - AO-CAP-REQ-RUN-OUTCOME
 
 acceptance_criteria:
   - AO-CAP-AC-001
@@ -50,6 +52,8 @@ acceptance_criteria:
   - AO-CAP-AC-009
   - AO-CAP-AC-010
   - AO-CAP-AC-011
+  - AO-CAP-AC-012
+  - AO-CAP-AC-013
 
 acceptance_criteria_details:
   AO-CAP-AC-001: "JPEG, PNG, and WebP image inputs are validated, stored locally, accepted only by verified VLM-capable models, and never sent to a cloud inference endpoint."
@@ -63,6 +67,8 @@ acceptance_criteria_details:
   AO-CAP-AC-009: "A clean Windows user can install and first-run the application without PostgreSQL, a database service, administrator rights, a database port, or database credentials; the application creates and migrates its current-user SQLite store."
   AO-CAP-AC-010: "SQLite writes are serialized through the Local Host single-writer boundary, preserve aggregate/outbox atomicity, and surface optimistic conflicts, busy/locked, disk-full, migration, I/O, and corruption outcomes without false success."
   AO-CAP-AC-011: "RAG source, chunk, embedding profile, vector bytes, and hashes remain authoritative in SQLite while FTS/vector indexes are rebuildable derived data whose absence produces a visible Degraded state."
+  AO-CAP-AC-012: "An executing Ready Task can be generated through an explicitly configured authenticated local Runtime while its Lease is renewed, then exactly one bounded public Text result or normalized safe error is committed; lease loss, cancellation, and restart never allow a stale Worker to overwrite the Attempt."
+  AO-CAP-AC-013: "Post-Task folding atomically creates one answer-candidate reference and advances an all-succeeded Run to criticizing, or atomically fails the Run/work after exhausted Task attempts; replay, cancellation, restart, and ambiguous sink outputs never duplicate or invent terminal state."
 
 test_ids:
   - AO-CAP-TC-001
@@ -76,6 +82,8 @@ test_ids:
   - AO-CAP-TC-009
   - AO-CAP-TC-010
   - AO-CAP-TC-011
+  - AO-CAP-TC-012
+  - AO-CAP-TC-013
 
 documentation:
   action: update
@@ -89,7 +97,8 @@ documentation:
     - docs/operations-and-maintenance-guide.md
     - docs/adr/adr-002-durable-workflow-engine.md
     - docs/adr/adr-003-local-model-runtime-adapter.md
-  reason: "The explicit SQLite decision changes the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration, backup, restore, and recovery design; later Worker, Outbox, Routing, and Plan slices require exact lease, retry, feature/plan canonicalization, persistence, event ordering, and replay contracts."
+    - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
+  reason: "The explicit SQLite and accepted local-Runtime decisions change the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration/recovery design, and local inference boundary; Worker, Outbox, Routing, Plan, Task Attempt, and Runtime slices require exact lease, replay, loopback, streaming, cancellation, and safe-error contracts."
   status: complete
   updated_docs:
     - docs/requirements-specification.md
@@ -100,6 +109,7 @@ documentation:
     - docs/operations-and-maintenance-guide.md
     - docs/adr/adr-002-durable-workflow-engine.md
     - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
 
 decisions_needed:
   - id: ADR-015-RAG-SCALE
@@ -115,6 +125,7 @@ risks:
   - "SQLite permits only one pending write transaction; bypassing the Local Host writer or retaining long transactions can cause lock contention."
   - "SQLite has no row-level security, so Project isolation depends on repository scope checks, file ACLs, and integration tests."
   - "Bounded exact vector search may not meet large-corpus latency targets; the derived index adapter remains gated by ADR-015."
+  - "Arbitrary operator-owned llama.cpp processes may still use permissive CORS or no API key; only the application-owned authenticated Supervisor configuration has passed. Worker generation wiring, packaged lifecycle, crash recovery, and other Runtime builds require their own evidence."
 
 phase_tasks:
   specification:
@@ -142,6 +153,12 @@ phase_tasks:
     - id: SPEC-CAP-TASK-ATTEMPT-008
       status: complete
       description: "Record the Human-approved durable Workflow Engine and local Runtime Adapter ADRs and define Provider-independent ready-Task Attempt acquisition, terminal commit, dependency release, replay, cancellation, and restart behavior"
+    - id: SPEC-CAP-WORKER-GENERATION-009
+      status: complete
+      description: "Define the bounded Provider-independent Worker text-generation input, authenticated Runtime invocation, public-output persistence, Lease/cancellation, normalized failure, exact replay, and result-commit contract"
+    - id: SPEC-CAP-RUN-OUTCOME-010
+      status: complete
+      description: "Define deterministic post-Task Run success/failure, work-item completion, answer-candidate selection, Event/Outbox ordering, replay, cancellation, and restart behavior without inventing Critic/Judge semantics"
   implementation:
     - id: IMP-CAP-001
       status: in_progress
@@ -194,6 +211,24 @@ phase_tasks:
     - id: IMP-CAP-TASK-ATTEMPT-016
       status: complete
       description: "Implement SQLite-backed Provider-independent ready-Task Attempt acquisition and terminal result commit with deterministic dependency release, exact replay, cancellation, and restart recovery without invoking Model or Tool adapters"
+    - id: IMP-CAP-LOCAL-RUNTIME-017
+      status: complete
+      description: "Implement the accepted ADR-003 provider-independent health/generation Port and OpenAI-compatible loopback-only HTTP Adapter with bounded streaming, cancellation/deadline handling, private-reasoning suppression, and normalized errors without Worker or real-model wiring"
+    - id: IMP-CAP-RUNTIME-COMPAT-018
+      status: complete
+      description: "Add a safe operator-run compatibility CLI that probes and streams through the accepted Adapter, emits a bounded redacted JSON report, and never installs, downloads, starts, or wires a Runtime automatically"
+    - id: IMP-CAP-RUNTIME-COMPAT-REAL-019
+      status: complete
+      description: "Install hash-verified pinned llama.cpp b10620 CPU x64 and Qwen2.5-0.5B-Instruct Q4_K_M in a current-user location, run and record basic loopback Probe/Streaming compatibility, then stop the validation process without claiming persistent support or wiring Worker execution"
+    - id: IMP-CAP-RUNTIME-AUTH-020
+      status: complete
+      description: "Implement the Human-approved per-launch protected API-key file, Adapter Bearer authorization, restrictive CORS, Host-owned llama.cpp child-process lifecycle, rotation, redaction, bounded shutdown, and authenticated compatibility evidence before Worker generation wiring"
+    - id: IMP-CAP-WORKER-GENERATION-021
+      status: complete
+      description: "Implement the approved task-generation-result-v1 Task input, text-generation coordinator, Lease-coupled cancellation, bounded public-output persistence, exact replay, and explicitly configured authenticated local Runtime composition"
+    - id: IMP-CAP-RUN-OUTCOME-022
+      status: complete
+      description: "Implement the approved deterministic post-Task Run outcome, work-item terminal state, bounded answer-candidate projection, exact replay, cancellation, and restart contract"
   review:
     - id: REV-CAP-001
       status: pending
@@ -211,11 +246,11 @@ findings: []
 defects: []
 
 loop_control:
-  phase_return_count: 6
+  phase_return_count: 0
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: "Task execution cannot begin safely until the approved Workflow Engine and local Runtime Adapter decisions are recorded and the Provider-independent Task Attempt transaction/replay contract is exact; the Human explicitly approved this sixth phase return and the proposed architecture on 2026-08-27"
+  last_root_cause: "The completed Worker generation slice can terminate individual Task Attempts but the approved documents do not yet define the authoritative all-Tasks terminal fold into Run/work-item state or the bounded answer-candidate projection. The Human approved Specification return and an audited counter reset on 2026-08-28."
 
 specification_evidence:
   changed_files:
@@ -235,6 +270,13 @@ specification_evidence:
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
   checks:
+    - "PASS: SPEC-CAP-RUN-OUTCOME-010 defines run-task-outcome-v1, all-Task terminal folding, unique DAG sink answer-candidate referencing, Task-attempt-exhaustion failure, work completion/failure, review-work creation, ordered Event/Outbox, exact replay, cancellation, and restart without bypassing Critic/Judge"
+    - "PASS: FR-AGT-013 and AC-033 align across requirements, Basic/Detailed Design, API, database, operations, and ADR-002"
+    - "PASS: affected Markdown code fences are balanced and git diff --check reports no whitespace errors beyond existing line-ending conversion warnings"
+    - "PASS: SPEC-CAP-WORKER-GENERATION-009 defines task-generation-result-v1 without changing task-result-v1 semantics, including protected Task input, fixed worker-task-text-v1 construction, explicit Model configuration, 2048/120-second defaults, 32768-character public output, canonical replay, and exclusions"
+    - "PASS: Worker generation transition matrix covers acquire, success, normalized Runtime failure, Lease loss, Run cancellation, shutdown, duplicate replay, and conflict while keeping Model calls outside SQLite transactions"
+    - "PASS: requirements FR-AGT-012/FR-MDL-025 and AC-032 align with API, detailed design, database, operations, ADR-002, and ADR-003 updates"
+    - "PASS: git diff --check reported no whitespace errors beyond existing CRLF conversion warnings, and affected Markdown code fences are balanced"
     - "PASS: Human-approved ADR-002 fixes the MVP Workflow Engine as the existing SQLite Queue/Lease/Outbox-backed custom durable C# state machine with sequential canonical Task selection and same-Attempt lease recovery"
     - "PASS: Human-approved ADR-003 fixes the Runtime boundary as a provider-independent Port plus Loopback-only OpenAI-compatible Adapter while leaving Built-in Runtime and Runtime-specific VLM/Reasoning mapping for later decisions"
     - "PASS: Task Attempt contract defines deterministic Ready selection, one running Attempt per Run, work/attempt Lease coupling, terminal result canonical hash, bounded retry, dependency release, exact replay, cancellation, and restart recovery"
@@ -265,6 +307,7 @@ specification_evidence:
 
 implementation_evidence:
   changed_files:
+    - .agents/work-items/ao-capability-expansion-003/state.yaml
     - AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx
     - AIOrchestrationWindowsApp/Directory.Packages.props
     - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Common/DomainException.cs
@@ -290,12 +333,15 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IOutboxRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRoutingDecisionRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ITaskAttemptRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunTaskOutcomeRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ILocalModelRuntime.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/WorkerQueueService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/OutboxDispatcher.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlanCommitService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/TaskAttemptService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunTaskOutcomeService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingDecisionService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/AiOrchestration.Infrastructure.Persistence.csproj
@@ -307,9 +353,20 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/006_routing_decision_execution.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/007_task_plan_commit.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/008_task_attempt_execution.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/009_worker_generation_result.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/010_run_task_outcome.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteSchema.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqlitePersistenceException.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/RuntimeRequestAuthorization.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/Properties/AssemblyInfo.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Runtime.Compatibility/AiOrchestration.Runtime.Compatibility.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Runtime.Compatibility/CompatibilityApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Runtime.Compatibility/CompatibilityCommandLine.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Runtime.Compatibility/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Runtime.Compatibility/Properties/AssemblyInfo.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/Program.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostOptions.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
@@ -332,6 +389,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj
     - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AiOrchestration.Presentation.csproj
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AsyncCommand.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
@@ -354,17 +412,26 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RunPersistenceApiTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LogApiTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OutboxDispatcherTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OpenAiCompatibleLocalModelRuntimeTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RuntimeCompatibilityApplicationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LlamaCppRuntimeSupervisorTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/AiOrchestration.Cli.Tests.csproj
     - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/CliApplicationTests.cs
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/requirements-specification.md
     - docs/basic-design.md
     - docs/detailed-design.md
     - docs/database-design.md
     - docs/api-and-external-integration-specification.md
     - docs/operations-and-maintenance-guide.md
+    - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
   removed_files:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/001_conversation_routing_foundation.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/PostgresSchema.cs
@@ -458,6 +525,38 @@ implementation_evidence:
     - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Task Attempt integration"
     - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 101 tests with 0 failures: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 49"
     - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors after Task Attempt integration; existing repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS on correction attempt 1: the first Runtime Adapter build exposed two char/string overload mismatches in endpoint normalization; the overloads were corrected and the next scoped build passed with 0 warnings and 0 errors"
+    - "PASS: dotnet test .\tests\AiOrchestration.Integration.Tests\AiOrchestration.Integration.Tests.csproj --configuration Debug --no-restore --filter FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests passed all 13 mock-transport Runtime contract cases"
+    - "PASS: scoped dotnet format style --verify-no-changes completed for the Runtime Port, Adapter, assembly metadata, and tests"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Runtime Adapter integration"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 114 tests with 0 failures: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 62"
+    - "PASS: affected Runtime Markdown code fences are balanced and git -c core.whitespace=cr-at-eol diff --check reports no whitespace errors; repository line-ending conversion warnings remain unchanged"
+    - "FAIL then PASS, setup-only: the first Runtime compatibility CLI --no-restore build found no project.assets.json for the new project; scoped dotnet restore generated the asset file without adding a package, then the build passed"
+    - "PASS: dotnet build .\AIOrchestrationWindowsApp\tests\AiOrchestration.Integration.Tests\AiOrchestration.Integration.Tests.csproj --no-restore --disable-build-servers --maxcpucount:1 completed with 0 warnings and 0 errors"
+    - "PASS: initial targeted RuntimeCompatibilityApplicationTests passed all 6 argument, invalid-endpoint reflection, redaction, health, streaming, usage, and safe-error cases"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp\AIOrchestrationWindowsApp.slnx --no-restore --disable-build-servers --maxcpucount:1 completed with 0 warnings and 0 errors"
+    - "PASS: final dotnet test .\AIOrchestrationWindowsApp\AIOrchestrationWindowsApp.slnx --no-build --no-restore --disable-build-servers --maxcpucount:1 passed all 121 tests with 0 failures after Ctrl+C propagation: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 69"
+    - "PASS: dotnet format .\AIOrchestrationWindowsApp\AIOrchestrationWindowsApp.slnx style --verify-no-changes --no-restore completed with no style changes required"
+    - "PASS: final scoped dotnet format style --verify-no-changes completed for Program.cs and RuntimeCompatibilityApplicationTests.cs after Ctrl+C propagation"
+    - "PASS: git diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
+    - "NOT RUN, environment blocker: Get-Command/common-install-path/process/standard-loopback-listener discovery found no llama.cpp llama-server, llama-cli, Ollama, LM Studio, or KoboldCpp Runtime available for the required real compatibility run; no Runtime/model was installed or downloaded"
+    - "PASS: hardware discovery recorded Intel i7-1185G7, 8 logical processors, 31.8 GiB RAM, 14.5 GiB available RAM, and 387.2 GiB free storage; NVIDIA CLI was not detected, so Windows CPU x64 was selected"
+    - "PASS: official llama.cpp b10620 Windows CPU x64 ZIP (18,068,074 bytes) downloaded to the current-user compatibility directory and matched SHA-256 f47d037afaceb5f6569eb048dabd2b272fd80a9003edf6819afc9f68160eec25 before extraction"
+    - "PASS: official Qwen2.5-0.5B-Instruct Q4_K_M GGUF (491,400,032 bytes) downloaded to the current-user compatibility directory and matched SHA-256 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db before execution; official license files were stored beside Runtime/model"
+    - "PASS: llama-server --version reported 0.2.0-dev build 10620 commit 81191affa, built with Clang 20.1.8 for Windows x86_64"
+    - "PASS: one-time llama-server started with 127.0.0.1:8080, context 2048, 4 threads, one slot, Web UI/MCP proxy disabled, and exposed the configured model alias through /v1/models"
+    - "PASS: the production Runtime compatibility CLI returned exit 0 and runtime-compatibility-v1 status=pass with healthy Probe, 146 public characters, usage 36/32/68 tokens, finish_reason=length, and no generated answer text in evidence"
+    - "PASS: the validation llama-server process was stopped after the run; process absence and no 127.0.0.1:8080 listener were verified"
+    - "RESOLVED for the application-owned Supervisor boundary: the initial llama-server run warned that CORS was permissive and no API key was configured; Human approved ADR-003-RUNTIME-AUTH and the authenticated/restrictive-CORS implementation plus real-Runtime rerun passed"
+    - "FAIL then PASS, test-runner-only correction: xUnit 2.9 dynamic SkipException was reported as Fail by the configured runner; the hardware-dependent case was changed to an explicit static Skip for the standard suite and enabled only for the approved real-Runtime evidence run"
+    - "PASS: scoped dotnet format style --verify-no-changes completed for the Runtime authorization, Supervisor, Adapter, compatibility CLI, and tests"
+    - "PASS: final dotnet build .\AIOrchestrationWindowsApp\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore --disable-build-servers --maxcpucount:1 completed with 0 warnings and 0 errors"
+    - "PASS: final deterministic dotnet test .\AIOrchestrationWindowsApp\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore --disable-build-servers --maxcpucount:1 passed 129 tests with 0 failures and reported the one explicit hardware-dependent Runtime case as Skipped"
+    - "PASS: explicitly enabled real LlamaCppRuntimeSupervisorTests hardware-dependent case passed once with pinned llama.cpp b10620/Qwen2.5; authenticated Probe/Streaming, unauthenticated 401, hostile-Origin CORS denial, owned-process shutdown, listener absence, and key cleanup all passed"
+    - "PASS: post-run Get-Process found zero llama-server processes"
+    - "PASS: final affected Markdown fence check found even balanced code-fence counts in ADR-003, Basic/Detailed/API/Operations, and Runtime evidence documents"
+    - "PASS: secret-test-marker scan found no test credential values in production source, state, or documents"
+    - "PASS: final git diff --check returned exit 0 with no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
     - "PASS: dotnet test .\tests\AiOrchestration.Domain.Tests\AiOrchestration.Domain.Tests.csproj --configuration Debug --no-restore passed all 14 deterministic Routing and Run-state tests"
     - "PASS: targeted Worker Queue and SQLite integration selection passed all 15 tests, including conservative complex selection, concurrent exactly-once convergence, active-Policy failure rollback, Schema v1-to-v6 migration, and post-decision Host restart replay"
     - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Routing Decision integration"
@@ -546,7 +645,22 @@ implementation_evidence:
     - "PASS: expired work and Attempt Leases after Host restart reassign the existing running Attempt to the reacquiring Worker without creating another Attempt or Event/Outbox row"
     - "PASS: cancelling an executing Run cancels its nonterminal Tasks and running Attempt, and a late completion is rejected with WORK_LEASE_LOST"
     - "PASS: 101 automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 49"
-    - "NOT RUN: actual Planner/Agent/Model/Tool execution, Artifact production, Run terminal transition, work-item completion/failure, separately launched Worker-process recovery, and Human verification"
+    - "PASS: the Application Runtime boundary exposes provider-independent Probe and streaming Generation contracts with bounded public messages, model_default Reasoning, deadline/cancellation, normalized usage, and safe typed errors"
+    - "PASS: the OpenAI-compatible Adapter accepts only explicit IPv4/IPv6 loopback HTTP(S) endpoints, disables proxy and automatic redirects, rechecks the connected remote address, and never implements cloud/LAN fallback"
+    - "PASS: mock-transport Probe verifies the requested model from the models resource and keeps structured output, image input, and Runtime-specific Reasoning unverified/disabled by default"
+    - "PASS: mock-transport streaming emits only choices[0].delta.content, discards provider reasoning/thinking fields, returns one normalized terminal usage event, and rejects malformed or nonterminated streams"
+    - "PASS: endpoint, bounds, redirect, HTTP 503 retryability, unsupported Reasoning/Schema, safe error, and caller cancellation behavior are covered without starting or claiming a real Model Runtime"
+    - "PASS: 114 automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 62"
+    - "PASS: the operator-run compatibility CLI accepts only bounded endpoint/model/timeout arguments, uses the same Probe/Generation Port and loopback Adapter, and performs no Runtime install/download/start/load/configuration or Worker mutation"
+    - "PASS: runtime-compatibility-v1 emits one bounded JSON report with validated loopback endpoint only, SHA-256 Model ID, public character count, optional normalized usage/finish reason, and safe error code; it excludes Prompt, generated text, invalid endpoint/userinfo, raw provider body, and exception detail"
+    - "PASS: compatibility exit codes are 0 pass, 2 argument/endpoint configuration, 3 Runtime/model unavailable or timeout, 4 API/stream incompatibility or safe execution failure, and 130 caller cancellation"
+    - "PASS: 121 automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 69, including caller cancellation returning 130 before generation"
+    - "PASS: pinned llama.cpp b10620 CPU x64 plus Qwen2.5-0.5B-Instruct Q4_K_M passed one basic real-Runtime model-list and public Text Streaming compatibility run; exact hashes, configuration, redacted report, single-run timing, warnings, and shutdown evidence are recorded"
+    - "PASS: Runtime API-key leases use unique 256-bit Base64url key files, current-user-only directory/file ACLs, per-request Bearer injection, rotation, exact-file cleanup, safe configuration errors, and no key value in arguments/body/report"
+    - "PASS: Supervisor fixed arguments enforce 127.0.0.1, protected --api-key-file, unreachable .invalid CORS origin, GET/POST, bounded headers, no CORS credentials, disabled Web UI/MCP proxy, redirected/discarded raw output, and exact owned-process-tree shutdown"
+    - "PASS: deterministic authorization/Supervisor/compatibility tests passed 28 cases with one real-Runtime case explicitly Skipped in the standard suite; the separately enabled pinned real-Runtime case passed"
+    - "PASS: 129 deterministic automated tests passed: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 77; the hardware-dependent real-Runtime test is reported separately rather than counted as deterministic"
+    - "NOT RUN: sustained local-Runtime quality/performance/concurrency/crash recovery, actual Planner/Agent/Model/Tool execution, Artifact production, Run terminal transition, work-item completion/failure, separately launched Worker-process recovery, and final Human support approval"
     - "NOT RUN: interactive WinUI runtime, keyboard-only flow, high contrast, 200 percent scaling, narrow-width pane behavior, screen-reader announcements, CLI against a separately launched packaged Host, CLI image/system-prompt/log/auto-start features, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
     - "NOT RUN: disk-full, corrupt-database recovery, interrupted migration, Online Backup/Restore, clean-machine installation, and database/data/backup current-user ACL verification"
   transition_matrix:
@@ -627,6 +741,16 @@ implementation_evidence:
     - "Task Attempt failure/retry: failed Attempt below max_attempts -> terminal Attempt failed and Task ready; next acquisition creates the next numbered Attempt; exhausted failure leaves Task failed"
     - "Task Attempt replay/conflict: identical terminal completion under a valid work Lease -> exact stored response; changed canonical result, stale Task, wrong scope/owner, or invalid Lease -> normalized conflict with no duplicate mutation"
     - "Task Attempt cancellation/restart: Run cancellation cascades nonterminal Tasks/running Attempt to cancelled and rejects late completion; expired work and Attempt Leases after restart reassign the same Attempt ID/number without duplicate Event/Outbox"
+    - "Runtime endpoint validation: configuration or request start -> accept only absolute HTTP(S) IP-literal 127.0.0.1/::1 endpoints without userinfo/query/fragment; reject DNS, wildcard, LAN/cloud, proxy, and redirects before consuming a response"
+    - "Runtime probe: valid loopback endpoint plus bounded model ID -> GET OpenAI-compatible models resource; normalize listed model, API/runtime version, and configured verified capability limits without treating provider metadata as verified quality"
+    - "Runtime generation: valid bounded public messages/model_default Reasoning/deadline -> POST streaming chat completion, emit only public answer deltas and one terminal usage event, and discard provider reasoning/thinking fields"
+    - "Runtime failure/cancellation: caller cancellation propagates unchanged; deadline, connection, HTTP status, redirect, unsupported mode/schema, and malformed/oversized stream map to stable safe codes with explicit retryability and no cloud/LAN fallback"
+    - "Runtime compatibility CLI: bounded explicit loopback endpoint/model/timeout -> Probe then short public Text stream through the production Adapter -> one redacted runtime-compatibility-v1 report and stable exit code; invalid endpoint -> null endpoint field and no connection; no Runtime/model lifecycle or Worker side effect"
+    - "Runtime credential start: stopped -> create unique 256-bit key in current-user protected directory/file -> start only the configured llama-server with --api-key-file and restrictive CORS; validation/start failure or cancellation -> stop the created process if any, delete only its key, return stopped"
+    - "Runtime readiness: starting plus owned live process -> authenticated Probe; healthy -> running and eligible for generation; unavailable/authentication failure -> remain non-eligible with safe normalized error and no Worker outcome mutation"
+    - "Runtime generation authorization: running -> protected key file revalidated and Bearer applied before Probe/Generation transport; missing/wrong ACL/oversized/multiline/invalid key -> MODEL_RUNTIME_AUTHENTICATION_FAILED or CLI MODEL_RUNTIME_CREDENTIAL_INVALID without transport or secret reflection"
+    - "Runtime browser isolation: hostile browser Origin preflight -> no matching Access-Control-Allow-Origin; backend Adapter sends no Origin and still requires Bearer authentication; CORS never authorizes a non-browser caller"
+    - "Runtime shutdown/rotation: running/starting -> stopping -> bounded graceful attempt then owned process-tree termination -> exit confirmation -> exact lifecycle key deletion -> stopped; repeated Dispose is idempotent and a later Start creates a different key/file"
     - "Outbox due selection: unprocessed/unfailed due rows -> select one by available_at, created_at, id; future, processed, failed, or exhausted rows -> no delivery"
     - "Outbox success: Channel wake-up accepted -> attempt increment plus processed_at and cleared last_error commit; failed_at remains null"
     - "Outbox transient failure: retryable attempt 1 or 2 -> safe error code plus attempt increment and next available_at at 1 or 5 seconds; processed_at and failed_at remain null"
@@ -636,6 +760,24 @@ implementation_evidence:
     - "PASS: scoped dotnet format completed for the twelve Log contract, Host, Client, CLI, and test C# files"
     - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
     - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 72 tests, including 12 CLI and 29 integration tests"
+    - "FAIL then PASS, style-only correction attempt 1: scoped dotnet format found one Worker Program using-order issue; the import order was corrected and the same scoped verification passed without additional changes"
+    - "PASS: task-generation-result-v1 integration coverage verifies bounded output/usage persistence, output hashing, exact replay, changed-output conflict, invalid mixed-field rejection, and absence of protected output in public Events"
+    - "PASS: Worker generation coverage verifies fixed prompt construction, unsupported Reasoning fail-closed behavior, normalized Runtime timeout, caller cancellation propagation, Lease-renewal loss cancellation, and no stale terminal commit"
+    - "PASS: final dotnet format AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx style --verify-no-changes --no-restore --include <Worker generation implementation/test files> completed with no style changes required"
+    - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore completed with 0 warnings and 0 errors after Worker generation integration"
+    - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build passed 136 tests with 0 failures and 1 explicit real-Runtime hardware test skipped: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 84"
+    - "PASS: final git diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
+    - "PASS: protected-field logging scan found no Log or Console emission of PublicOutput, Objective, AcceptanceCriteria, ModelPath, PromptTemplate, or RuntimeModelId in Worker, Application, or Host production sources"
+    - "NOT RUN, bounded environment evidence: the newly composed Worker generation loop was not exercised end-to-end against the installed real llama.cpp process; deterministic fake-Runtime Host integration passed and the earlier separately enabled authenticated real-Runtime Supervisor/Adapter test remains recorded"
+    - "PASS: run-task-outcome-v1 success atomically creates one answer-candidate reference without duplicating output, advances Run to criticizing, completes run.execute.v1, queues exactly one run.review.v1, and emits answer-candidate then phase Event/Outbox ordering"
+    - "PASS: run-task-outcome-v1 exhausted failure cancels remaining pending/ready Tasks in canonical order, fails Run/work with TASK_ATTEMPTS_EXHAUSTED, creates no Candidate/review work, and preserves terminal cancellation authority"
+    - "PASS: concurrent identical and later identical Outcome requests converge on one Candidate, Outcome replay row, review work, Event sequence, and Outbox sequence; multiple DAG sinks fail closed with RUN_ANSWER_CANDIDATE_AMBIGUOUS and no mutation"
+    - "PASS: SQLite fresh initialization and simulated Schema v1 migration reach Schema v10 with app_answer_candidates, app_run_task_outcomes, source-scope trigger, and one-review-work uniqueness"
+    - "PASS: targeted WorkerQueueApiTests and SqliteConversationRepositoryTests passed all 26 selected cases; targeted RunOutcome cases passed all 3 success/failure/ambiguity cases"
+    - "PASS: scoped dotnet format style --verify-no-changes completed for the Run outcome implementation and test files"
+    - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore completed with 0 warnings and 0 errors after Run outcome integration"
+    - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build passed 139 tests with 0 failures and 1 explicit real-Runtime hardware test skipped: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 87"
+    - "PASS: protected-field logging scan found no Log or Console emission of PublicOutput, AnswerCandidate content, Objective, Model ID, or Prompt in the new Application/Worker/Host path"
     - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
   known_limitations:
     - "This is the first bounded implementation slice, not completion of AO-CAPABILITY-EXPANSION-003."
@@ -644,7 +786,8 @@ implementation_evidence:
     - "MVP runtime Routing Decision recording now uses the built-in Global deterministic Policy and conservative Feature Schema v1; learned/shadow Policy promotion, Routing Outcome evaluation, and broader Policy lifecycle remain pending ADR-013."
     - "The exact deterministic scoring weights remain a versioned policy concern; the implemented policy consumes hard-filtered eligible candidates and applies deterministic ordering."
     - "Endpoint discovery is verified with a real loopback Kestrel listener and Windows ACLs inside the integration-test process; separately launched packaged-Host and clean-Windows-user verification remain pending."
-    - "Message append/edit/regeneration create durable accepted Runs; authenticated Worker acquisition/renewal advances them through deterministic Routing Decision persistence and Provider-independent Plan/Task Attempt execution state, while the Local Host dispatches Outbox wake-ups with restart-safe at-least-once replay. Planner/Agent/Model/Tool invocation, Artifact production, Run terminal state, and work completion/failure transitions remain pending."
+    - "Message append/edit/regeneration create durable accepted Runs; authenticated Worker acquisition/renewal advances them through deterministic Routing Decision, Provider-independent Plan/Task Attempt execution, explicitly enabled local Text generation, and deterministic post-Task folding. All-Task success now creates one bounded answer-candidate reference and queues review with Run=criticizing; exhausted Task failure terminates Run/work. Planner generation, Critic/Verifier/Judge execution, Artifact production, and final-answer publication remain pending."
+    - "The provider-independent local Runtime Port, loopback-only OpenAI-compatible Adapter, operator-run compatibility CLI, per-launch protected API-key Authorization, application-owned llama.cpp Supervisor, and explicitly configured Worker Text-generation/result-commit path are implemented. Pinned llama.cpp b10620 CPU x64 plus Qwen2.5-0.5B-Instruct Q4_K_M passed the separately enabled authenticated real Probe/Streaming boundary; the new Worker composition itself has deterministic fake-Runtime Host coverage but no real-Runtime end-to-end evidence. Packaged Host composition, Structured Output, VLM, Runtime-specific Reasoning, quality, sustained performance, concurrency, and crash recovery remain unapproved."
     - "The MVP Outbox sink is intentionally limited to a coalescing in-process wake-up Channel; downstream routing/event consumers must still query SQLite by Message ID and are not implemented in this slice."
     - "The typed Client is wired through endpoint discovery into the UI-framework-independent WinUI Chat surface, bounded text-only CLI interactive Chat, and redacted CLI Log query/follow; CLI image/system-prompt-file input and safe Host auto-start remain pending."
     - "The Log read model is bounded to 10000 in-memory records and protected daily Host JSONL files currently have no retention/rotation deletion policy; cross-component Worker log ingestion remains pending."
@@ -688,19 +831,62 @@ handoff:
     - docs/operations-and-maintenance-guide.md
     - docs/adr/adr-002-durable-workflow-engine.md
     - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
     - .agents/profiles/sqlite-local-storage.md
   unresolved:
     - "Complete advanced WinUI Chat actions for System Prompt authoring and image attachments without direct persistence dependencies; Chat Folder organization, existing prompt selection, immutable edit/regeneration branches, and responsive pane switching are implemented."
     - "Complete CLI image/system-prompt-file input and safe Host auto-start after ADR-012 and ADR-014 approve the corresponding security and lifecycle boundaries; bounded text Chat and redacted Log query/follow are implemented."
-    - "ADR-002/003 and the Provider-independent Task Attempt acquisition/completion/replay/recovery boundary are implemented; define the exact ILocalModelRuntime health/generation/cancellation/error contract before adding the OpenAI-compatible loopback Adapter, without enabling cloud or LAN fallback."
+    - "ADR-002/003, the Provider-independent Task Attempt boundary, loopback-only ILocalModelRuntime/OpenAI-compatible Adapter, redacted compatibility CLI, Human-approved authenticated llama.cpp Supervisor boundary, task-generation-result-v1 Worker Text generation, and run-task-outcome-v1 answer-candidate/failure folding are implemented; Planner generation and Critic/Verifier/Judge/final-answer orchestration remain separate slices."
     - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
     - "Approve ADR-015 candidate limit/vector adapter before the large-corpus RAG implementation slice; bounded exact search may proceed earlier."
     - "Execute disk-full, corrupt-database, migration interruption, Online Backup/Restore, database/data/backup current-user ACL, and clean-machine packaging tests before approving persistence behavior."
-  first_next_action: "Define the exact provider-independent ILocalModelRuntime health, generation, cancellation, and normalized error contract for the OpenAI-compatible loopback Adapter before production Runtime integration."
+  first_next_action: "Before production review-work consumption begins, Specification should define the bounded run.review.v1 Critic input/output, revision-budget, candidate rejection, Event/Outbox, cancellation, exact replay, and handoff boundary without granting Judge or final-answer authority."
 
 progress_reporting:
-  current: "Implementation remains in progress: SQLite Schema v8 and the Provider-independent Task Attempt acquire/complete/retry/replay/cancellation/restart boundary are complete with 101 passing tests; Planner, Agent, Model, Tool, Artifact, Run-terminal, work-item-completion, Review, Test, and Human gates remain pending"
+  current: "IMP-CAP-RUN-OUTCOME-022 is complete: Schema v10 and run-task-outcome-v1 atomically hand all-Task success to one answer candidate plus criticizing/review work, or fail Run/work after exhausted Task attempts; 139 tests pass with 0 failures, phase_return_count remains 0 after the Human-approved reset, and Planner/Critic/Verifier/Judge/final-answer work remains pending"
   history:
+    - phase: implementation
+      result: in_progress
+      summary: "Completed IMP-CAP-RUN-OUTCOME-022 with Schema v10 Candidate/Outcome replay authority, unique-sink public-result referencing, atomic criticizing/review-work handoff, exhausted-Task Run/work failure, ordered Event/Outbox, concurrent exact replay, cancellation authority, typed Client/Worker wiring, and fail-closed ambiguous candidates. Final build passed with 0 warnings/errors; 139 tests passed and one opt-in real-Runtime hardware case remained explicitly skipped."
+    - phase: specification
+      result: pass
+      summary: "Defined run-task-outcome-v1 with unique DAG sink answer-candidate referencing, all-Task success handoff to criticizing, Task-attempt-exhaustion Run/work failure, ordered Event/Outbox, exact replay, cancellation, and restart. FR-AGT-013/AC-033 and affected normative documents are synchronized; Markdown and whitespace checks passed."
+    - phase: specification
+      result: in_progress_with_human_approved_counter_reset
+      summary: "The Human explicitly approved returning from Implementation to Specification and resetting phase_return_count from 7 to 0. Prior return history remains intact. SPEC-CAP-RUN-OUTCOME-010 now owns deterministic post-Task Run/work-item terminal folding, answer-candidate projection, Event/Outbox ordering, replay, cancellation, and restart behavior without Critic/Judge invention."
+    - phase: implementation
+      result: in_progress
+      summary: "Completed IMP-CAP-WORKER-GENERATION-021 with additive protected Task input, fixed worker-task-text-v1 generation, explicitly enabled owned llama.cpp composition, Lease-renewal-coupled cancellation, SQLite Schema v9 bounded output/usage metadata, exact replay/conflict handling, and safe failures. Final build passed with 0 warnings/errors; 136 tests passed, one opt-in real-Runtime hardware case was explicitly skipped, and the new Worker path has deterministic fake-Runtime Host integration but no real-Runtime end-to-end run."
+    - phase: specification
+      result: pass
+      summary: "Defined task-generation-result-v1, protected Task execution fields, fixed worker-task-text-v1 construction, explicit authenticated Supervisor/Model configuration, bounded Text output/deadline/token limits, Lease-coupled cancellation, normalized failures, SQLite metadata, exact replay, and a transition matrix; static Markdown and whitespace checks passed."
+    - phase: implementation
+      result: returned_to_specification_with_human_approval
+      summary: "The Human approved phase return 7 after repository evidence showed that the existing Task Attempt DTO lacks execution content and Model assignment while the approved terminal contract excludes Prompt, public answer, Artifact, and Model calls; Specification now owns the bounded Worker generation/result-commit contract."
+    - phase: implementation
+      result: in_progress
+      summary: "Completed ADR-003-RUNTIME-AUTH with protected unique per-launch 256-bit key files, Bearer Probe/Generation, restrictive .invalid CORS policy, owned llama.cpp process-tree cleanup, safe credential errors, and optional compatibility key-file input. Full build passed with 0 warnings/errors, 129 deterministic tests passed with one explicit hardware case Skipped, and the separately enabled pinned real-Runtime case passed authentication, streaming, unauthenticated 401, hostile-Origin denial, shutdown, listener absence, and key cleanup. Worker generation wiring remains pending."
+    - phase: implementation
+      result: in_progress
+      summary: "The Human explicitly approved ADR-003-RUNTIME-AUTH on 2026-08-28; resumed blocked -> implementation and limited the slice to the authenticated/supervised Runtime boundary and its evidence before any Worker generation wiring."
+    - phase: implementation
+      result: blocked
+      summary: "Installed pinned hash-verified Runtime/model in the current-user compatibility directory, passed a real loopback model-list/Text Streaming run with exit 0, recorded redacted evidence and single-run timings, and stopped the server. The Runtime's permissive CORS/no-API-key warning exposed a material security boundary, so persistent support and Worker wiring are blocked pending ADR-003-RUNTIME-AUTH approval."
+    - phase: implementation
+      result: in_progress
+      summary: "The Human explicitly authorized installing llama.cpp llama-server and a validation model on this PC; transitioned blocked -> implementation and started hardware/disk discovery before selecting exact official artifacts."
+    - phase: implementation
+      result: blocked
+      summary: "Started the real llama.cpp compatibility evidence slice, repeated PATH/common-install-path/process/loopback-listener discovery, and found no Runtime or selected model. Classified this as an environment blocker and stopped before Runtime installation, model download, support claims, or Worker wiring."
+    - phase: implementation
+      result: in_progress
+      summary: "Completed the redacted operator-run Runtime compatibility CLI with bounded arguments, Ctrl+C propagation, stable exit codes, validated-loopback-only reporting, Model ID hashing, public-text suppression, 0-warning full build, and 121 passing tests; llama.cpp llama-server remains an unverified candidate until an exact Human-selected build/model is run."
+    - phase: implementation
+      result: in_progress
+      summary: "Completed the ADR-003 Port/Adapter slice with explicit loopback/proxy/redirect controls, bounded Probe and SSE generation, caller cancellation/deadline handling, public-delta-only output, private-reasoning suppression, normalized safe errors, 0-warning build, and 114 passing tests; real Runtime compatibility and Worker integration remain Not Run."
+    - phase: implementation
+      result: in_progress
+      summary: "Started the ADR-003 Runtime boundary slice after the Human requested the next implementation; the scope is limited to Port/Adapter contracts and mock-transport evidence, with no Worker wiring, real-model claim, cloud/LAN fallback, model management, or persisted Task outcome."
     - phase: implementation
       result: in_progress
       summary: "Added SQLite Schema v8, deterministic one-at-a-time Task Attempt acquisition, canonical terminal result identity and exact replay, dependency release, bounded two-attempt retry, cancellation, work/Attempt Lease coupling, and Host-restart reassignment; the build has 0 warnings/errors and all 101 automated tests pass without Planner, Agent, Model, Tool, Artifact, Run-terminal, or work-item-completion side effects."

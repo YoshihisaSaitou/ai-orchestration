@@ -43,3 +43,8 @@ public sealed class WorkLeaseLostException(string message) : Exception(message);
 public sealed class RunTransitionConflictException(string message) : Exception(message);
 
 public sealed class TaskAttemptConflictException(string message) : Exception(message);
+
+public sealed class RunOutcomeConflictException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}

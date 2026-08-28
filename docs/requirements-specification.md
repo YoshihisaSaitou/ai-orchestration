@@ -155,6 +155,8 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-AGT-009 | 根拠と検証結果をJudgeへ渡す | Must |
 | FR-AGT-010 | 将来、複数Workerを並列実行できる構造を持つ | Should |
 | FR-AGT-011 | Agent、Task、Tool、Workflow、Evaluation、Memoryを独立概念として扱う | Must |
+| FR-AGT-012 | WorkerのModel呼出しをTask Attemptの取得Commitと結果Commitの間でTransaction外実行し、Lease喪失・取消・再送を冪等に処理する | Must |
+| FR-AGT-013 | 全Taskが成功したRunは唯一のDAG終端Taskの公開生成結果を回答候補として永続参照し`criticizing`へ渡し、Task試行上限失敗はRun/work itemを一度だけ失敗終端化する | Must |
 
 ### 7.5 Complexity routing
 
@@ -199,6 +201,7 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-MDL-022 | Reasoning/Thinkingを`model_default`, `enabled`, `disabled`から選択し、未対応Overrideを明示Errorにできる | Must |
 | FR-MDL-023 | Hugging Face HubをMVPの標準Model Catalog Sourceとして検索できる | Must |
 | FR-MDL-024 | `namespace/model`または許可されたHugging Face Model URLを正規化し、取得対象Revisionを不変Commitへ解決できる | Must |
+| FR-MDL-025 | Workerは明示設定済みのApplication所有Local RuntimeとModelだけを使用し、公開Text結果と安全な実行MetadataをTask Attemptへ保存できる | Must |
 
 ### 7.7 Tools and MCP
 
@@ -431,6 +434,8 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 | AC-029 | Clean Windows環境でPostgreSQL等の外部DBを構築せずに初回起動でき、SQLite SchemaをApplicationが作成し、再起動後もProject/Chat/Run/Queueを復元できる |
 | AC-030 | SQLiteの同時更新は単一Writer境界とVersion検査で直列化され、競合、Busy、Disk full、Migration失敗、破損疑いを成功として扱わない |
 | AC-031 | RAGのVector IndexはSQLiteに保存したSource/Chunk/Embedding Metadataから再構築でき、Index欠損時も正本データを失わず明示的なDegraded状態になる |
+| AC-032 | `executing` RunのReady Taskを取得したWorkerが、Lease更新中に明示設定済みの認証済みLocal RuntimeでText生成し、公開結果または正規化ErrorをTask Attemptへ一度だけCommitでき、Lease喪失・取消・Process再起動では未確定Attemptを安全に再取得できる |
+| AC-033 | `executing` Runでrunning/ready Taskがなくなったとき、全Task成功かつ唯一のDAG終端Taskに公開生成結果があれば回答候補参照、`criticizing`遷移、現work完了、Review work作成を原子的に行い、Task失敗時は残Task取消、Run/work失敗を原子的に行う。未完了、候補曖昧、Lease喪失、取消、再送、再起動で重複候補/Event/Outbox/workを作らない |
 
 ## 13. Requirement priority
 

@@ -19,6 +19,10 @@ MVP execution is sequential. A Run has one accepted Plan and at most one running
 
 Task Attempt loss is recovered by reacquiring the same running Attempt after its lease expires. A completed failed Attempt consumes one Task attempt. A retryable failure returns the Task to `ready` only while `attempt_count < max_attempts`; otherwise the Task becomes `failed`. Successful completion releases dependent Tasks only when every dependency is `succeeded`.
 
+The first Worker generation slice uses the same Attempt as the generation idempotency boundary. The Worker renews the Run work and Attempt leases while a local model call runs outside every database transaction. Lease loss, Run cancellation, or process shutdown cancels the call and leaves terminal authority to the Local Host; an expired lease permits same-Attempt regeneration because the call has no external write. Only an identical canonical terminal result may replay after commit.
+
+The bounded post-Task fold remains Local Host-owned. When all Tasks succeed, exactly one DAG sink with a successful public generation result becomes a persisted answer-candidate reference; the Run advances only to `criticizing`, the execution work completes, and one review work item is queued atomically. This does not bypass Critic, Verifier, Judge, or final-answer authority. When a Task exhausts its attempts, remaining nonrunning Tasks are cancelled and the Run/execution work fail atomically. A versioned Run-task outcome row is the exact replay authority for response-loss recovery.
+
 ## Consequences
 
 - Workflow behavior is deterministic and recoverable from the SQLite source of truth.
@@ -31,4 +35,3 @@ Task Attempt loss is recovered by reacquiring the same running Attempt after its
 - In-memory-only state machine: cannot satisfy restart recovery.
 - A second workflow framework database: creates competing authorities and transaction gaps.
 - Callback completion order: is nondeterministic and conflicts with durable versions/sequences.
-

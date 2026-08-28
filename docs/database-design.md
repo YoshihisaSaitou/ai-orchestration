@@ -384,13 +384,25 @@ Composite primary key `(task_id, depends_on_task_id)`。自己依存をCHECKで�
 | `completion_hash` | varchar(80) null | Canonical terminal result SHA-256 |
 | `result_code` | varchar(100) null | Safe successful result classification |
 | `error_code` | varchar(100) null | Standard error |
+| `runtime_model_id` | text null | `task-generation-result-v1`で使用した明示設定済みRuntime Model ID |
+| `prompt_template_version` | varchar(100) null | `worker-task-text-v1` |
+| `public_output` | text null | 1..32768文字の公開Text結果。このbounded SliceではInline保存 |
+| `public_output_hash` | varchar(80) null | 公開Text UTF-8のSHA-256 |
+| `usage_json` | text null | Version付き非負input/output/total token usage |
+| `finish_reason` | varchar(100) null | Provider非依存の安全な終了分類 |
 | `started_at`, `finished_at` | text null | UTC timing |
 | `created_at`, `updated_at` | text | UTC audit timestamps |
 | `version` | bigint | Optimistic lock |
 
 `unique(task_id, attempt_number)`。1 Runにrunning Attemptは最大1件とし、Partial unique indexで固定する。新規AttemptはReady Taskを`plan_position`, Task ID順で取得し、Taskの`attempt_count`とversionを同じTransactionで増やす。Attempt LeaseはRun work Lease期限以下とし、失効後はAttempt ID/attempt numberを変えず別Workerへ再割当できる。
 
-Terminal commitは`completion_schema_version='task-result-v1'`とCanonical completion hashを保存する。同じHashの現在/直前Task version再送だけをReplayする。成功時はTask/Attemptを`succeeded`にして全Dependency成功済みTaskを`ready`へ解放する。失敗時はAttemptを`failed`にし、残AttemptがあればTaskを`ready`、なければ`failed`にする。Task/Attempt/Dependency解放/Event/Outboxは同一Transactionで更新し、Run/work itemは後続Workflow Sliceまで`executing/running`を維持する。
+Terminal commitは既存`task-result-v1`またはText生成用`task-generation-result-v1`とCanonical completion hashを保存する。同じHashの現在/直前Task version再送だけをReplayする。`task-generation-result-v1`成功時はRuntime Model ID、Prompt Template Version、公開出力/Hash、Usage、Finish reasonを同じAttempt行へ保存し、失敗時はModel/Templateと安全なErrorだけを保存する。公開出力は32768文字に制限するためこのbounded SliceではInlineとし、より大きい出力、画像、Tool結果、回答候補の長期保持は`app.artifacts`外部化を先に仕様化する。成功時はTask/Attemptを`succeeded`にして全Dependency成功済みTaskを`ready`へ解放する。失敗時はAttemptを`failed`にし、残AttemptがあればTaskを`ready`、なければ`failed`にする。Task/Attempt/Dependency解放/Event/Outboxは同一Transactionで更新し、Run/work itemは後続Workflow Sliceまで`executing/running`を維持する。
+
+### 9.5.1 `app.answer_candidates` and `app.run_task_outcomes`
+
+`app_answer_candidates`は`id`, `run_id`, `project_id`, `source_task_id`, `source_attempt_id`, `public_output_hash`, `state='proposed'`, `created_at`を持ち、`run_id`をUniqueとする。回答本文は複製せず`app_task_attempts.public_output`を正本とし、CandidateはSource参照とHashだけを保持する。Sourceは同じRun/Projectの`succeeded`かつ`task-generation-result-v1` Attemptでなければならない。
+
+`app_run_task_outcomes`は`id`, `work_item_id`, `run_id`, `committed_by_worker_id`, `outcome_schema_version='run-task-outcome-v1'`, `outcome_kind='review_pending|failed'`, `outcome_hash`, `answer_candidate_id` nullable, `response_json`, `created_at`を持ち、`run_id`と`work_item_id`をそれぞれUniqueとする。Outcome hashとResponseはCommit後Response断のExact replay正本である。成功OutcomeはCandidate、Run=`criticizing`、current work=`completed`、`run.review.v1` work、Event/Outboxを同一Transactionで作る。失敗Outcomeは残Task取消、Run/work=`failed`、Event/Outboxを同一Transactionで作り、Candidate/Review workを作らない。
 
 ### 9.6 `app.checkpoints`
 
@@ -797,6 +809,8 @@ returning id;
 `BEGIN IMMEDIATE`の短い取得Transaction内で`running`とLeaseを設定してCommitする。Local Host以外はこのQueryを実行せず、長時間処理中にTransactionを保持しない。Busy timeout超過は競合として記録し、無制限Retryしない。
 
 実際の取得候補は`queued`だけでなく`lease_expires_at <= now`の`running`も含め、`available_at <= now`、`attempt_count < max_attempts`、関連Runが`accepted`, `routing`, `simple_execution`, `planning`, `executing`のいずれかであることを同一Transaction内で検査する。`simple_execution/planning`はDecision commit後、`executing`はPlan commit後のResponse断または後続未実装境界から同じ内容をReplayするために再取得可能とする。取得ごとに`attempt_count`を1増やす。未失効Leaseは同じOwnerを含めて再取得せず、更新Portだけを使用する。更新は`state='running'`, Owner一致, `lease_expires_at > now`を条件とし、新期限で現在期限を短縮しない。条件不一致は0 row updateを成功扱いせず`WORK_LEASE_LOST`へ変換する。
+
+Task outcome成功Commitでは現在の`run.execute.v1`を`completed`かつLeaseなしにし、同じTransactionで一意な`run.review.v1`を`queued`として追加する。Task outcome失敗Commitでは現在workを`failed`かつLeaseなしにし、後続workを作らない。Terminal workは通常取得対象に戻さず、`app_run_task_outcomes`の保存済みResponseだけがOutcome API再送を処理する。
 
 Workerの`accepted -> routing`要求は有効Leaseを再検査した同じ短いWrite transaction内で、`app_runs`のVersion付き更新、`app_run_events`への次Sequence追記、`ops_outbox_messages`追記をCommitする。取得TransactionとRun遷移Transactionの間でProcessが停止した場合、Runは`accepted`のまま残り、Lease失効後に同じwork itemを再取得できる。Run遷移Commit後の同一要求再送または失効後再取得では、既存`routing`を認識してEvent/Outboxを重複作成しない。
 

@@ -249,6 +249,33 @@ public sealed class RunExecution
         Version++;
     }
 
+    public void StartCriticizing(DateTimeOffset startedAt)
+    {
+        if (State != RunState.Executing)
+        {
+            throw new InvalidOperationException("Only an executing Run can start criticizing.");
+        }
+
+        State = RunState.Criticizing;
+        UpdatedAt = startedAt.ToUniversalTime();
+        Version++;
+    }
+
+    public void FailTaskExecution(DateTimeOffset failedAt)
+    {
+        if (State != RunState.Executing)
+        {
+            throw new InvalidOperationException("Only an executing Run can fail from Task execution.");
+        }
+
+        var timestamp = failedAt.ToUniversalTime();
+        State = RunState.Failed;
+        CompletionReason = "task_attempts_exhausted";
+        CompletedAt = timestamp;
+        UpdatedAt = timestamp;
+        Version++;
+    }
+
     private static string ValidateReasoningMode(string value) => value switch
     {
         "model_default" or "enabled" or "disabled" => value,

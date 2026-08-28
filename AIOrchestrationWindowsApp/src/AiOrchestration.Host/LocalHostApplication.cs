@@ -36,6 +36,8 @@ public static class LocalHostApplication
             services.GetRequiredService<SqliteConversationRepository>());
         builder.Services.AddSingleton<ITaskAttemptRepository>(services =>
             services.GetRequiredService<SqliteConversationRepository>());
+        builder.Services.AddSingleton<IRunTaskOutcomeRepository>(services =>
+            services.GetRequiredService<SqliteConversationRepository>());
         builder.Services.AddSingleton<IClock, SystemClock>();
         builder.Services.AddSingleton<IEntityIdGenerator, VersionSevenEntityIdGenerator>();
         builder.Services.AddSingleton<ConversationService>();
@@ -46,6 +48,7 @@ public static class LocalHostApplication
         builder.Services.AddSingleton<RoutingDecisionService>();
         builder.Services.AddSingleton<PlanCommitService>();
         builder.Services.AddSingleton<TaskAttemptService>();
+        builder.Services.AddSingleton<RunTaskOutcomeService>();
         builder.Services.AddSingleton<OutboxWakeupChannel>();
         builder.Services.AddSingleton<IOutboxDeliverySink>(services =>
             services.GetRequiredService<OutboxWakeupChannel>());

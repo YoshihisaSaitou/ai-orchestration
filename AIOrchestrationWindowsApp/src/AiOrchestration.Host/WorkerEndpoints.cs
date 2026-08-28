@@ -15,6 +15,7 @@ public static class WorkerEndpoints
         app.MapPost("/api/v1/worker/work-items/{workItemId}/plan", CommitPlanAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/tasks/acquire", AcquireTaskAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/task-attempts/{attemptId}/complete", CompleteTaskAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/run-outcome", CommitRunOutcomeAsync);
     }
 
     private static async Task<IResult> AcquireAsync(
@@ -68,4 +69,11 @@ public static class WorkerEndpoints
         TaskAttemptService service,
         CancellationToken cancellationToken) =>
         Results.Ok(await service.CompleteAsync(workItemId, attemptId, request, cancellationToken));
+
+    private static async Task<IResult> CommitRunOutcomeAsync(
+        string workItemId,
+        WorkerRunOutcomeRequestV1 request,
+        RunTaskOutcomeService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
 }

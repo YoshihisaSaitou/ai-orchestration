@@ -112,7 +112,11 @@ public sealed record WorkerTaskAttemptV1(
     [property: JsonPropertyName("attempt_number")] int AttemptNumber,
     [property: JsonPropertyName("task_state")] string TaskState,
     [property: JsonPropertyName("task_version")] long TaskVersion,
-    [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt);
+    [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt,
+    [property: JsonPropertyName("task_type")] string? TaskType = null,
+    [property: JsonPropertyName("objective")] string? Objective = null,
+    [property: JsonPropertyName("acceptance_criteria")] IReadOnlyList<string>? AcceptanceCriteria = null,
+    [property: JsonPropertyName("reasoning_mode")] string? ReasoningMode = null);
 
 public sealed record WorkerTaskAcquireResponseV1(
     [property: JsonPropertyName("run_state")] string RunState,
@@ -128,7 +132,17 @@ public sealed record WorkerTaskCompleteRequestV1(
     [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
     [property: JsonPropertyName("outcome")] string Outcome,
     [property: JsonPropertyName("result_code")] string? ResultCode,
-    [property: JsonPropertyName("error_code")] string? ErrorCode);
+    [property: JsonPropertyName("error_code")] string? ErrorCode,
+    [property: JsonPropertyName("runtime_model_id")] string? RuntimeModelId = null,
+    [property: JsonPropertyName("prompt_template_version")] string? PromptTemplateVersion = null,
+    [property: JsonPropertyName("public_output")] string? PublicOutput = null,
+    [property: JsonPropertyName("finish_reason")] string? FinishReason = null,
+    [property: JsonPropertyName("usage")] WorkerTaskUsageV1? Usage = null);
+
+public sealed record WorkerTaskUsageV1(
+    [property: JsonPropertyName("input_tokens")] int InputTokens,
+    [property: JsonPropertyName("output_tokens")] int OutputTokens,
+    [property: JsonPropertyName("total_tokens")] int TotalTokens);
 
 public sealed record WorkerTaskCompleteResponseV1(
     [property: JsonPropertyName("attempt_id")] string AttemptId,
@@ -138,4 +152,19 @@ public sealed record WorkerTaskCompleteResponseV1(
     [property: JsonPropertyName("task_state")] string TaskState,
     [property: JsonPropertyName("task_version")] long TaskVersion,
     [property: JsonPropertyName("completion_hash")] string CompletionHash,
-    [property: JsonPropertyName("newly_ready_task_ids")] IReadOnlyList<string> NewlyReadyTaskIds);
+    [property: JsonPropertyName("newly_ready_task_ids")] IReadOnlyList<string> NewlyReadyTaskIds,
+    [property: JsonPropertyName("public_output_hash")] string? PublicOutputHash = null);
+
+public sealed record WorkerRunOutcomeRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("outcome_schema_version")] string OutcomeSchemaVersion);
+
+public sealed record WorkerRunOutcomeResponseV1(
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("work_item_state")] string WorkItemState,
+    [property: JsonPropertyName("outcome_hash")] string OutcomeHash,
+    [property: JsonPropertyName("answer_candidate_id")] string? AnswerCandidateId,
+    [property: JsonPropertyName("answer_candidate_output_hash")] string? AnswerCandidateOutputHash);

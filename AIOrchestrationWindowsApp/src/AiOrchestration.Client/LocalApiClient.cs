@@ -402,6 +402,18 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             cancellationToken);
 
+    public Task<LocalApiResponse<WorkerRunOutcomeResponseV1>> CommitWorkerRunOutcomeAsync(
+        string workItemId,
+        WorkerRunOutcomeRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerRunOutcomeResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/run-outcome",
+            request,
+            null,
+            null,
+            cancellationToken);
+
     public async IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
         string runId,
         long afterSequence = 0,

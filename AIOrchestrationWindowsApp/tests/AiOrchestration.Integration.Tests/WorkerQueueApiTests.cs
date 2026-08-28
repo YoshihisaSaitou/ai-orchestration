@@ -632,6 +632,253 @@ public sealed class WorkerQueueApiTests
     }
 
     [Fact]
+    public async Task GenerationResultPersistsBoundedPublicOutputAndReplaysWithoutPublishingContent()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        var execution = await CreateExecutingPlanAsync(
+            client,
+            "worker_generation_result",
+            [CreatePlanTask("generate", objective: "Create a local public answer")]);
+        var attempt = (await client.AcquireWorkerTaskAsync(
+            execution.WorkItemId,
+            new WorkerTaskAcquireRequestV1(
+                "worker_generation_result",
+                execution.RunId,
+                execution.RunVersion))).Value.TaskAttempt!;
+
+        Assert.Equal("general", attempt.TaskType);
+        Assert.Equal("Create a local public answer", attempt.Objective);
+        Assert.Equal(["Produce a bounded result"], attempt.AcceptanceCriteria);
+        Assert.Equal("model_default", attempt.ReasoningMode);
+
+        const string publicOutput = "A bounded local answer.";
+        var request = new WorkerTaskCompleteRequestV1(
+            "worker_generation_result",
+            execution.RunId,
+            attempt.TaskId,
+            execution.RunVersion,
+            attempt.TaskVersion,
+            "task-generation-result-v1",
+            "succeeded",
+            "MODEL_GENERATION_COMPLETED",
+            null,
+            "local-model",
+            "worker-task-text-v1",
+            publicOutput,
+            "stop",
+            new WorkerTaskUsageV1(10, 5, 15));
+        var completed = await client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            request);
+        var replay = await client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            request);
+
+        Assert.Equal("succeeded", completed.Value.TaskState);
+        Assert.NotNull(completed.Value.PublicOutputHash);
+        Assert.Equal(completed.Value.CompletionHash, replay.Value.CompletionHash);
+        Assert.Equal(completed.Value.PublicOutputHash, replay.Value.PublicOutputHash);
+        var changed = await Assert.ThrowsAsync<LocalApiException>(() => client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            request with { PublicOutput = "A different answer." }));
+        Assert.Equal("TASK_ATTEMPT_CONFLICT", changed.Error.Code);
+
+        var persisted = await ReadGenerationResultAsync(database.ConnectionString, attempt.AttemptId);
+        Assert.Equal("task-generation-result-v1", persisted.Schema);
+        Assert.Equal("local-model", persisted.ModelId);
+        Assert.Equal("worker-task-text-v1", persisted.Template);
+        Assert.Equal(publicOutput, persisted.PublicOutput);
+        Assert.Equal(completed.Value.PublicOutputHash, persisted.PublicOutputHash);
+        Assert.Equal("stop", persisted.FinishReason);
+        using var usage = JsonDocument.Parse(persisted.UsageJson!);
+        Assert.Equal(15, usage.RootElement.GetProperty("total_tokens").GetInt32());
+        Assert.DoesNotContain(publicOutput, persisted.EventPayloads, StringComparison.Ordinal);
+        Assert.DoesNotContain("local-model", persisted.EventPayloads, StringComparison.Ordinal);
+        Assert.DoesNotContain("Create a local public answer", persisted.EventPayloads, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenerationResultRejectsMixedLegacyFieldsInvalidOutputAndInvalidUsageWithoutCommit()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        var execution = await CreateExecutingPlanAsync(
+            client,
+            "worker_generation_validation",
+            [CreatePlanTask("validate")]);
+        var attempt = (await client.AcquireWorkerTaskAsync(
+            execution.WorkItemId,
+            new WorkerTaskAcquireRequestV1(
+                "worker_generation_validation",
+                execution.RunId,
+                execution.RunVersion))).Value.TaskAttempt!;
+        var valid = new WorkerTaskCompleteRequestV1(
+            "worker_generation_validation",
+            execution.RunId,
+            attempt.TaskId,
+            execution.RunVersion,
+            attempt.TaskVersion,
+            "task-generation-result-v1",
+            "succeeded",
+            "MODEL_GENERATION_COMPLETED",
+            null,
+            "local-model",
+            "worker-task-text-v1",
+            "Valid output",
+            "stop",
+            new WorkerTaskUsageV1(2, 1, 3));
+
+        async Task AssertInvalidAsync(WorkerTaskCompleteRequestV1 request)
+        {
+            var exception = await Assert.ThrowsAsync<LocalApiException>(() => client.CompleteWorkerTaskAsync(
+                execution.WorkItemId,
+                attempt.AttemptId,
+                request));
+            Assert.Equal("TASK_RESULT_SCHEMA_INVALID", exception.Error.Code);
+        }
+
+        await AssertInvalidAsync(valid with
+        {
+            ResultSchemaVersion = "task-result-v1",
+            ResultCode = "completed",
+        });
+        await AssertInvalidAsync(valid with { PublicOutput = "   " });
+        await AssertInvalidAsync(valid with { Usage = new WorkerTaskUsageV1(2, 1, 4) });
+        await AssertInvalidAsync(valid with { RuntimeModelId = "bad\nmodel" });
+        await AssertInvalidAsync(valid with
+        {
+            Outcome = "failed",
+            ResultCode = null,
+            ErrorCode = "MODEL_TIMEOUT",
+        });
+
+        var completed = await client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            valid);
+        Assert.Equal("succeeded", completed.Value.TaskState);
+        Assert.Equal(1L, (await ReadTaskAttemptSnapshotAsync(database.ConnectionString, execution.RunId)).Count);
+    }
+
+    [Fact]
+    public async Task RunOutcomeCreatesOneCandidateAndReviewWorkThenReplaysExactly()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        const string workerId = "worker_run_outcome_success";
+        var execution = await CreateExecutingPlanAsync(client, workerId, [CreatePlanTask("answer")]);
+        var attempt = (await client.AcquireWorkerTaskAsync(
+            execution.WorkItemId,
+            new WorkerTaskAcquireRequestV1(workerId, execution.RunId, execution.RunVersion))).Value.TaskAttempt!;
+        await client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            new WorkerTaskCompleteRequestV1(
+                workerId, execution.RunId, attempt.TaskId, execution.RunVersion, attempt.TaskVersion,
+                "task-generation-result-v1", "succeeded", "MODEL_GENERATION_COMPLETED", null,
+                "local-model", "worker-task-text-v1", "Candidate answer", "stop", new WorkerTaskUsageV1(3, 2, 5)));
+
+        var request = new WorkerRunOutcomeRequestV1(workerId, execution.RunId, execution.RunVersion, "run-task-outcome-v1");
+        var concurrent = await Task.WhenAll(
+            client.CommitWorkerRunOutcomeAsync(execution.WorkItemId, request),
+            client.CommitWorkerRunOutcomeAsync(execution.WorkItemId, request));
+        var committed = concurrent[0];
+        var replay = await client.CommitWorkerRunOutcomeAsync(execution.WorkItemId, request);
+
+        Assert.Equal("criticizing", committed.Value.RunState);
+        Assert.Equal("completed", committed.Value.WorkItemState);
+        Assert.NotNull(committed.Value.AnswerCandidateId);
+        Assert.Equal(committed.Value.OutcomeHash, replay.Value.OutcomeHash);
+        Assert.Equal(committed.Value.AnswerCandidateId, replay.Value.AnswerCandidateId);
+        Assert.Equal(concurrent[0].Value.OutcomeHash, concurrent[1].Value.OutcomeHash);
+        var persisted = await ReadRunOutcomeAsync(database.ConnectionString, execution.RunId);
+        Assert.Equal((1L, 1L, 1L), (persisted.CandidateCount, persisted.OutcomeCount, persisted.ReviewWorkCount));
+        Assert.Equal("completed", persisted.ExecuteWorkState);
+        Assert.Equal("criticizing", persisted.RunState);
+        Assert.DoesNotContain("Candidate answer", persisted.EventPayloads, StringComparison.Ordinal);
+        Assert.DoesNotContain("local-model", persisted.EventPayloads, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunOutcomeFailsRunAndCancelsDependentAfterAttemptExhaustion()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        const string workerId = "worker_run_outcome_failure";
+        var execution = await CreateExecutingPlanAsync(client, workerId, [
+            CreatePlanTask("root") with { MaxAttempts = 1 },
+            CreatePlanTask("dependent", ["root"]),
+        ]);
+        var attempt = (await client.AcquireWorkerTaskAsync(
+            execution.WorkItemId,
+            new WorkerTaskAcquireRequestV1(workerId, execution.RunId, execution.RunVersion))).Value.TaskAttempt!;
+        await client.CompleteWorkerTaskAsync(
+            execution.WorkItemId,
+            attempt.AttemptId,
+            new WorkerTaskCompleteRequestV1(
+                workerId, execution.RunId, attempt.TaskId, execution.RunVersion, attempt.TaskVersion,
+                "task-result-v1", "failed", null, "MODEL_TIMEOUT"));
+
+        var committed = await client.CommitWorkerRunOutcomeAsync(
+            execution.WorkItemId,
+            new WorkerRunOutcomeRequestV1(workerId, execution.RunId, execution.RunVersion, "run-task-outcome-v1"));
+
+        Assert.Equal("failed", committed.Value.RunState);
+        Assert.Equal("failed", committed.Value.WorkItemState);
+        Assert.Null(committed.Value.AnswerCandidateId);
+        var persisted = await ReadRunOutcomeAsync(database.ConnectionString, execution.RunId);
+        Assert.Equal((0L, 1L, 0L), (persisted.CandidateCount, persisted.OutcomeCount, persisted.ReviewWorkCount));
+        Assert.Equal("failed", persisted.ExecuteWorkState);
+        Assert.Equal("failed", persisted.RunState);
+        Assert.Equal(["failed", "cancelled"], persisted.TaskStates);
+    }
+
+    [Fact]
+    public async Task RunOutcomeRejectsMultipleTerminalCandidatesWithoutMutation()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString);
+        using var httpClient = new HttpClient();
+        var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+        const string workerId = "worker_run_outcome_ambiguous";
+        var execution = await CreateExecutingPlanAsync(client, workerId, [CreatePlanTask("a"), CreatePlanTask("b")]);
+        for (var index = 0; index < 2; index++)
+        {
+            var attempt = (await client.AcquireWorkerTaskAsync(
+                execution.WorkItemId,
+                new WorkerTaskAcquireRequestV1(workerId, execution.RunId, execution.RunVersion))).Value.TaskAttempt!;
+            await client.CompleteWorkerTaskAsync(
+                execution.WorkItemId,
+                attempt.AttemptId,
+                new WorkerTaskCompleteRequestV1(
+                    workerId, execution.RunId, attempt.TaskId, execution.RunVersion, attempt.TaskVersion,
+                    "task-generation-result-v1", "succeeded", "MODEL_GENERATION_COMPLETED", null,
+                    "local-model", "worker-task-text-v1", $"Candidate {index}", "stop", null));
+        }
+
+        var error = await Assert.ThrowsAsync<LocalApiException>(() => client.CommitWorkerRunOutcomeAsync(
+            execution.WorkItemId,
+            new WorkerRunOutcomeRequestV1(workerId, execution.RunId, execution.RunVersion, "run-task-outcome-v1")));
+        Assert.Equal("RUN_ANSWER_CANDIDATE_AMBIGUOUS", error.Error.Code);
+        var persisted = await ReadRunOutcomeAsync(database.ConnectionString, execution.RunId);
+        Assert.Equal((0L, 0L, 0L), (persisted.CandidateCount, persisted.OutcomeCount, persisted.ReviewWorkCount));
+        Assert.Equal("running", persisted.ExecuteWorkState);
+        Assert.Equal("executing", persisted.RunState);
+    }
+
+    [Fact]
     public async Task RunningTaskAttemptIsReassignedAfterRestartWithoutCreatingAnotherAttempt()
     {
         using var database = new TemporaryDatabase();
@@ -859,6 +1106,43 @@ public sealed class WorkerQueueApiTests
         return new TaskAttemptSnapshot(states.Count, states, taskStates);
     }
 
+    private static async Task<RunOutcomeSnapshot> ReadRunOutcomeAsync(string connectionString, string runId)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            select r.state,
+                   coalesce((select state from ops_work_items where run_id = r.id and work_type = 'run.execute.v1'), ''),
+                   (select count(*) from app_answer_candidates where run_id = r.id),
+                   (select count(*) from app_run_task_outcomes where run_id = r.id),
+                   (select count(*) from ops_work_items where run_id = r.id and work_type = 'run.review.v1'),
+                   coalesce((select group_concat(payload, char(10)) from app_run_events where run_id = r.id), '')
+            from app_runs r where r.id = @run_id
+            """;
+        command.Parameters.AddWithValue("@run_id", runId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var runState = reader.GetString(0);
+        var workState = reader.GetString(1);
+        var candidateCount = reader.GetInt64(2);
+        var outcomeCount = reader.GetInt64(3);
+        var reviewCount = reader.GetInt64(4);
+        var payloads = reader.GetString(5);
+        await reader.DisposeAsync();
+
+        await using var tasks = connection.CreateCommand();
+        tasks.CommandText = "select state from app_tasks where run_id = @run_id order by plan_position";
+        tasks.Parameters.AddWithValue("@run_id", runId);
+        await using var taskReader = await tasks.ExecuteReaderAsync();
+        var taskStates = new List<string>();
+        while (await taskReader.ReadAsync())
+        {
+            taskStates.Add(taskReader.GetString(0));
+        }
+        return new RunOutcomeSnapshot(runState, workState, candidateCount, outcomeCount, reviewCount, payloads, taskStates);
+    }
+
     private static async Task DeactivateRoutingPolicyAsync(string connectionString)
     {
         await using var connection = new SqliteConnection(connectionString);
@@ -1043,6 +1327,47 @@ public sealed class WorkerQueueApiTests
         return (reader.GetInt64(0), reader.GetInt64(1));
     }
 
+    private static async Task<GenerationResultSnapshot> ReadGenerationResultAsync(
+        string connectionString,
+        string attemptId)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            select completion_schema_version, runtime_model_id, prompt_template_version,
+                   public_output, public_output_hash, usage_json, finish_reason, run_id
+            from app_task_attempts
+            where id = @attempt_id
+            """;
+        command.Parameters.AddWithValue("@attempt_id", attemptId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var schema = reader.GetString(0);
+        var modelId = reader.GetString(1);
+        var template = reader.GetString(2);
+        var publicOutput = reader.GetString(3);
+        var publicOutputHash = reader.GetString(4);
+        var usageJson = reader.IsDBNull(5) ? null : reader.GetString(5);
+        var finishReason = reader.GetString(6);
+        var runId = reader.GetString(7);
+        await reader.DisposeAsync();
+
+        await using var events = connection.CreateCommand();
+        events.CommandText = "select group_concat(payload, '') from app_run_events where run_id = @run_id";
+        events.Parameters.AddWithValue("@run_id", runId);
+        var eventPayloads = Convert.ToString(await events.ExecuteScalarAsync()) ?? string.Empty;
+        return new GenerationResultSnapshot(
+            schema,
+            modelId,
+            template,
+            publicOutput,
+            publicOutputHash,
+            usageJson,
+            finishReason,
+            eventPayloads);
+    }
+
     private static async Task<WebApplication> StartHostAsync(string connectionString)
     {
         var app = await LocalHostApplication.BuildAsync(new LocalHostOptions(connectionString, Token));
@@ -1086,6 +1411,25 @@ public sealed class WorkerQueueApiTests
     private sealed record TaskAttemptSnapshot(
         long Count,
         IReadOnlyList<string> States,
+        IReadOnlyList<string> TaskStates);
+
+    private sealed record GenerationResultSnapshot(
+        string Schema,
+        string ModelId,
+        string Template,
+        string PublicOutput,
+        string PublicOutputHash,
+        string? UsageJson,
+        string FinishReason,
+        string EventPayloads);
+
+    private sealed record RunOutcomeSnapshot(
+        string RunState,
+        string ExecuteWorkState,
+        long CandidateCount,
+        long OutcomeCount,
+        long ReviewWorkCount,
+        string EventPayloads,
         IReadOnlyList<string> TaskStates);
 
     private sealed class TemporaryDatabase : IDisposable

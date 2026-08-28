@@ -20,6 +20,7 @@
     <Project Path="src/AiOrchestration.Infrastructure.Tools/AiOrchestration.Infrastructure.Tools.csproj" />
     <Project Path="src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj" />
     <Project Path="src/AiOrchestration.Presentation/AiOrchestration.Presentation.csproj" />
+    <Project Path="src/AiOrchestration.Runtime.Compatibility/AiOrchestration.Runtime.Compatibility.csproj" />
     <Project Path="src/AiOrchestration.Tool.Worker/AiOrchestration.Tool.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">

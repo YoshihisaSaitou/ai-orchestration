@@ -165,7 +165,7 @@ public sealed class TaskAttemptService(
             now,
             cancellationToken);
         var result = Canonicalize(request);
-        var completionHash = Hash(result);
+        var completionHash = result.CompletionHash;
         var snapshot = await repository.GetCompletionSnapshotAsync(attemptId, cancellationToken)
             ?? throw new ResourceNotFoundException("TASK_ATTEMPT_NOT_FOUND", "The Task Attempt was not found.");
         ValidateCompletionScope(snapshot, request, attemptId);
@@ -217,18 +217,25 @@ public sealed class TaskAttemptService(
             task.State,
             task.Version,
             completionHash,
-            newlyReady.Select(item => item.Id).ToArray());
+            newlyReady.Select(item => item.Id).ToArray(),
+            result.PublicOutputHash);
         var responseJson = JsonSerializer.Serialize(response, JsonOptions);
         var attempt = snapshot.Attempt with
         {
             State = result.Outcome,
             LeaseOwner = null,
             LeaseExpiresAt = null,
-            CompletionSchemaVersion = result.ResultSchemaVersion,
+            CompletionSchemaVersion = request.ResultSchemaVersion,
             CompletionHash = completionHash,
             CompletionResponseJson = responseJson,
             ResultCode = result.ResultCode,
             ErrorCode = result.ErrorCode,
+            RuntimeModelId = result.RuntimeModelId,
+            PromptTemplateVersion = result.PromptTemplateVersion,
+            PublicOutput = result.PublicOutput,
+            PublicOutputHash = result.PublicOutputHash,
+            UsageJson = result.Usage is null ? null : JsonSerializer.Serialize(result.Usage, JsonOptions),
+            FinishReason = result.FinishReason,
             FinishedAt = now,
             UpdatedAt = now,
             Version = snapshot.Attempt.Version + 1,
@@ -286,13 +293,37 @@ public sealed class TaskAttemptService(
         return response;
     }
 
-    private static CanonicalTaskResultV1 Canonicalize(WorkerTaskCompleteRequestV1 request)
+    private static CanonicalTaskResult Canonicalize(WorkerTaskCompleteRequestV1 request)
     {
-        if (request.ResultSchemaVersion != "task-result-v1"
-            || request.Outcome is not ("succeeded" or "failed"))
+        if (request.Outcome is not ("succeeded" or "failed"))
         {
             throw new TaskResultSchemaException("The Task result schema or outcome is invalid.");
         }
+
+        if (request.ResultSchemaVersion == "task-result-v1")
+        {
+            return CanonicalizeLegacy(request);
+        }
+
+        if (request.ResultSchemaVersion != "task-generation-result-v1")
+        {
+            throw new TaskResultSchemaException("The Task result schema or outcome is invalid.");
+        }
+
+        return CanonicalizeGeneration(request);
+    }
+
+    private static CanonicalTaskResult CanonicalizeLegacy(WorkerTaskCompleteRequestV1 request)
+    {
+        if (request.RuntimeModelId is not null
+            || request.PromptTemplateVersion is not null
+            || request.PublicOutput is not null
+            || request.FinishReason is not null
+            || request.Usage is not null)
+        {
+            throw new TaskResultSchemaException("task-result-v1 does not accept generation fields.");
+        }
+
         if (request.Outcome == "succeeded")
         {
             if (request.ErrorCode is not null || (request.ResultCode is not null && !IsCode(request.ResultCode)))
@@ -305,21 +336,105 @@ public sealed class TaskAttemptService(
             throw new TaskResultSchemaException("A failed Task result requires one valid error_code and no result_code.");
         }
 
-        return new CanonicalTaskResultV1(
+        var legacy = new CanonicalTaskResultV1(
             request.ResultSchemaVersion,
             request.Outcome,
             request.ResultCode,
             request.ErrorCode);
+        return new CanonicalTaskResult(
+            request.Outcome,
+            request.ResultCode,
+            request.ErrorCode,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Hash(legacy));
     }
 
-    private static bool IsCode(string value) => value.Length is >= 1 and <= 100
+    private static CanonicalTaskResult CanonicalizeGeneration(WorkerTaskCompleteRequestV1 request)
+    {
+        if (!IsModelId(request.RuntimeModelId)
+            || request.PromptTemplateVersion != "worker-task-text-v1")
+        {
+            throw new TaskResultSchemaException("The generation Model or Prompt Template identity is invalid.");
+        }
+
+        if (request.Outcome == "succeeded")
+        {
+            if (request.ResultCode != "MODEL_GENERATION_COMPLETED"
+                || request.ErrorCode is not null
+                || request.PublicOutput is null
+                || request.PublicOutput.Length is < 1 or > 32768
+                || string.IsNullOrWhiteSpace(request.PublicOutput)
+                || !IsCode(request.FinishReason)
+                || (request.Usage is not null && !IsValidUsage(request.Usage)))
+            {
+                throw new TaskResultSchemaException("The successful generation result is invalid.");
+            }
+        }
+        else if (request.ResultCode is not null
+            || request.ErrorCode is null
+            || !IsCode(request.ErrorCode)
+            || request.PublicOutput is not null
+            || request.FinishReason is not null
+            || request.Usage is not null)
+        {
+            throw new TaskResultSchemaException("The failed generation result is invalid.");
+        }
+
+        var usage = request.Usage is null
+            ? null
+            : new CanonicalTaskUsageV1(
+                request.Usage.InputTokens,
+                request.Usage.OutputTokens,
+                request.Usage.TotalTokens);
+        var canonical = new CanonicalTaskGenerationResultV1(
+            request.ResultSchemaVersion,
+            request.Outcome,
+            request.ResultCode,
+            request.ErrorCode,
+            request.RuntimeModelId!,
+            request.PromptTemplateVersion!,
+            request.PublicOutput,
+            request.FinishReason,
+            usage);
+        var publicOutputHash = request.PublicOutput is null ? null : HashText(request.PublicOutput);
+        return new CanonicalTaskResult(
+            request.Outcome,
+            request.ResultCode,
+            request.ErrorCode,
+            request.RuntimeModelId,
+            request.PromptTemplateVersion,
+            request.PublicOutput,
+            publicOutputHash,
+            request.FinishReason,
+            usage,
+            Hash(canonical));
+    }
+
+    private static bool IsCode(string? value) => value is not null && value.Length is >= 1 and <= 100
         && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_');
 
-    private static string Hash(CanonicalTaskResultV1 result)
+    private static bool IsModelId(string? value) => value is not null
+        && value.Length is >= 1 and <= 200
+        && !value.Any(char.IsControl);
+
+    private static bool IsValidUsage(WorkerTaskUsageV1 usage) => usage.InputTokens >= 0
+        && usage.OutputTokens >= 0
+        && usage.TotalTokens >= 0
+        && (long)usage.InputTokens + usage.OutputTokens == usage.TotalTokens;
+
+    private static string Hash<T>(T result)
     {
         var json = JsonSerializer.Serialize(result, JsonOptions);
-        return $"sha256:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant()}";
+        return HashText(json);
     }
+
+    private static string HashText(string value) =>
+        $"sha256:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant()}";
 
     private static void ValidateCompletionScope(
         TaskAttemptCompletionSnapshot snapshot,
@@ -367,7 +482,12 @@ public sealed class TaskAttemptService(
             attempt.AttemptNumber,
             task.State,
             task.Version,
-            attempt.LeaseExpiresAt ?? throw new TaskAttemptConflictException("The running Attempt has no Lease.")));
+            attempt.LeaseExpiresAt ?? throw new TaskAttemptConflictException("The running Attempt has no Lease."),
+            task.Type,
+            task.Objective,
+            JsonSerializer.Deserialize<string[]>(task.AcceptanceCriteriaJson, JsonOptions)
+                ?? throw new TaskAttemptConflictException("The Task acceptance criteria are invalid."),
+            run.ReasoningMode));
 
     private static string CreateStatePayload(
         PlanTaskData task,
@@ -389,6 +509,34 @@ public sealed class TaskAttemptService(
         [property: JsonPropertyName("outcome")] string Outcome,
         [property: JsonPropertyName("result_code")] string? ResultCode,
         [property: JsonPropertyName("error_code")] string? ErrorCode);
+
+    private sealed record CanonicalTaskGenerationResultV1(
+        [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+        [property: JsonPropertyName("outcome")] string Outcome,
+        [property: JsonPropertyName("result_code")] string? ResultCode,
+        [property: JsonPropertyName("error_code")] string? ErrorCode,
+        [property: JsonPropertyName("runtime_model_id")] string RuntimeModelId,
+        [property: JsonPropertyName("prompt_template_version")] string PromptTemplateVersion,
+        [property: JsonPropertyName("public_output")] string? PublicOutput,
+        [property: JsonPropertyName("finish_reason")] string? FinishReason,
+        [property: JsonPropertyName("usage")] CanonicalTaskUsageV1? Usage);
+
+    private sealed record CanonicalTaskUsageV1(
+        [property: JsonPropertyName("input_tokens")] int InputTokens,
+        [property: JsonPropertyName("output_tokens")] int OutputTokens,
+        [property: JsonPropertyName("total_tokens")] int TotalTokens);
+
+    private sealed record CanonicalTaskResult(
+        string Outcome,
+        string? ResultCode,
+        string? ErrorCode,
+        string? RuntimeModelId,
+        string? PromptTemplateVersion,
+        string? PublicOutput,
+        string? PublicOutputHash,
+        string? FinishReason,
+        CanonicalTaskUsageV1? Usage,
+        string CompletionHash);
 
     private sealed record TaskStateChangedEventV1(
         [property: JsonPropertyName("run_id")] string RunId,

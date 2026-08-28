@@ -1,0 +1,74 @@
+using System.Net;
+
+namespace AiOrchestration.Application.Ports;
+
+public enum LocalModelReasoningMode
+{
+    ModelDefault,
+    Enabled,
+    Disabled,
+}
+
+public sealed record LocalModelProbeRequest(string ModelId, TimeSpan Timeout);
+
+public sealed record LocalModelRuntimeCapabilities(
+    bool Streaming,
+    bool StructuredOutput,
+    bool ImageInput,
+    IReadOnlyList<LocalModelReasoningMode> ReasoningModes,
+    int MaxOutputTokens);
+
+public sealed record LocalModelRuntimeProbe(
+    string Health,
+    string ModelId,
+    string ApiVersion,
+    string? RuntimeVersion,
+    LocalModelRuntimeCapabilities Capabilities,
+    string? ErrorCode);
+
+public sealed record LocalModelMessage(string Role, string PublicText);
+
+public sealed record LocalModelGenerationRequest(
+    string RequestId,
+    string ModelId,
+    IReadOnlyList<LocalModelMessage> Messages,
+    LocalModelReasoningMode ReasoningMode,
+    int MaxOutputTokens,
+    string? JsonSchema,
+    DateTimeOffset Deadline);
+
+public sealed record LocalModelUsage(int InputTokens, int OutputTokens, int TotalTokens);
+
+public sealed record LocalModelGenerationEvent(
+    string Type,
+    string? PublicText,
+    LocalModelUsage? Usage,
+    string? FinishReason);
+
+public interface ILocalModelRuntimeProbe
+{
+    Task<LocalModelRuntimeProbe> ProbeAsync(
+        LocalModelProbeRequest request,
+        CancellationToken cancellationToken);
+}
+
+public interface ILocalModelRuntime
+{
+    IAsyncEnumerable<LocalModelGenerationEvent> GenerateAsync(
+        LocalModelGenerationRequest request,
+        CancellationToken cancellationToken);
+}
+
+public sealed class LocalModelRuntimeException(
+    string code,
+    string message,
+    bool retryable,
+    HttpStatusCode? statusCode = null,
+    Exception? innerException = null) : Exception(message, innerException)
+{
+    public string Code { get; } = code;
+
+    public bool Retryable { get; } = retryable;
+
+    public HttpStatusCode? StatusCode { get; } = statusCode;
+}

@@ -385,13 +385,21 @@ Plan commit後Response前または後続未実装境界で停止した同じwork
 
 Task Attempt取得は`POST /api/v1/worker/work-items/{work_item_id}/tasks/acquire`へ`worker_id`, `run_id`, `expected_run_version`を送る。Local Hostは有効Run work Lease、`executing`、Run versionを再検査し、既存running Attemptを同じOwnerへReplayするか、Lease失効後に同じAttemptを新Ownerへ再割当する。running Attemptがなければ`ready` Taskを`plan_position`, Task ID順で1件取得し、Attempt作成、Task=`running`、attempt count/Task version、`task.state.changed.v1`、対応Outboxを原子的にCommitする。対象がなければ200で`task_attempt=null`を返す。
 
-取得ResponseのAttemptは`attempt_id`, `task_id`, `task_key`, `attempt_number`, `task_state=running`, `task_version`, `lease_expires_at`を持つ。title/objective/acceptance criteria/Capability値、Prompt、画像、Path、Secret、内部Reasoningは返さない。同じrunning AttemptのReplayはAttempt/Event/Outbox/attempt countを増やさない。Lease喪失は409 `WORK_LEASE_LOST`、Run state/version競合は409 `RUN_TRANSITION_CONFLICT`とする。
+取得ResponseのAttemptは`attempt_id`, `task_id`, `task_key`, `attempt_number`, `task_state=running`, `task_version`, `lease_expires_at`を持つ。`task-generation-result-v1`対応Workerには、同じ認証済み内部Endpointの保護対象Fieldとして`task_type`, `objective`, `acceptance_criteria`, `reasoning_mode`も返す。Objectiveは1..4000文字、Acceptance Criteriaは1..16件かつ各1..500文字である。これらを公開Event、通常Log、診断Bundleへ複製しない。同じrunning AttemptのReplayはAttempt/Event/Outbox/attempt countを増やさない。Lease喪失は409 `WORK_LEASE_LOST`、Run state/version競合は409 `RUN_TRANSITION_CONFLICT`とする。
 
 Terminal結果は`POST /api/v1/worker/work-items/{work_item_id}/task-attempts/{attempt_id}/complete`へ`worker_id`, `run_id`, `task_id`, `expected_run_version`, `expected_task_version`, `result_schema_version=task-result-v1`, `outcome=succeeded|failed`, `result_code`, `error_code`を送る。成功は任意のsafe `result_code`だけ、失敗は必須`error_code`だけを許可する。Codeは1..100文字のASCII英数字、`.`、`-`、`_`であり、本文/Artifact/Model/Tool出力はこのVersionで受け付けない。
 
 成功時はAttempt/Taskを`succeeded`にして全Dependencyが成功済みの`pending` Taskを`ready`へ解放する。失敗時はAttemptを`failed`にし、残AttemptがあればTaskを`ready`、上限到達なら`failed`にする。ResponseはAttempt/Task state/version、attempt number、Canonical completion hash、Canonical順の`newly_ready_task_ids`を返す。完了Task Eventを先に、解放Task Eventを後に追加し、全更新/Event/Outboxを同一TransactionでCommitする。Run/work itemは変更しない。
 
 同じCanonical completion hashと現在/直前Task versionの再送は同じResponseを返し、Task/Attempt/Event/Outbox/Dependency解放を重複しない。Hash違い、scope/state/version不一致は409 `TASK_ATTEMPT_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`、Schema/Code不正は422 `TASK_RESULT_SCHEMA_INVALID`とする。Run cancellation後は取得/完了を拒否し、running Attemptとnonterminal Taskは`cancelled`となる。Planner/Agent/Model/Tool実行、Artifact保存、Run phase遷移、work item完了は後続Sliceである。
+
+Text生成成功は同じEndpointへ`result_schema_version=task-generation-result-v1`, `outcome=succeeded`, `result_code=MODEL_GENERATION_COMPLETED`, `runtime_model_id`, `prompt_template_version=worker-task-text-v1`, `public_output`, `finish_reason`, 任意`usage`を送る。Runtime Model IDは1..200文字でControl character禁止、公開出力は1..32768文字かつ空白のみ不可、Finish reasonは1..100文字のASCII英数字/`.`/`-`/`_`、Usageは非負で`total_tokens=input_tokens+output_tokens`とする。失敗は`outcome=failed`, `error_code`, Runtime Model ID, Template Versionだけを送り、公開出力、Usage、Finish reason、result codeを拒否する。
+
+Local Hostは公開出力HashとSchema全体のCanonical completion hashを計算し、Attempt terminal更新と同じSQLite transactionで保存する。Responseは既存Fieldに`public_output_hash`を加えるが本文は返さない。`task-result-v1`の意味とReplay Hashは変更しない。WorkerはModel呼出し中もLease更新し、`WORK_LEASE_LOST`、Run取消、Process shutdownではCaller cancellationだけを行ってTerminal APIを呼ばない。公開出力本文、Task入力、Model IDはEvent/SSE/Logへ含めない。
+
+Post-Task outcomeは`POST /api/v1/worker/work-items/{work_item_id}/run-outcome`へ`worker_id`, `run_id`, `expected_run_version`, `outcome_schema_version=run-task-outcome-v1`を送る。Local Hostは有効Lease、`executing`、version、running Attempt不在を再検査する。全Task成功時は唯一のDAG終端Taskの最新成功`task-generation-result-v1` Attemptだけを回答候補Sourceとし、回答本文を複製せずCandidate ID、source Task/Attempt ID、public output hashを保存する。Runは`criticizing`、現在の`run.execute.v1` workは`completed`、新しい`run.review.v1` workは`queued`となる。Responseは`run_state`, `run_version`, `work_item_state`, `outcome_hash`, 任意の`answer_candidate_id`, `answer_candidate_output_hash`を返す。
+
+Task失敗が1件以上なら残る`pending|ready` Taskを取消し、Run=`failed`, `completion_reason=task_attempts_exhausted`、work=`failed`として、回答候補/Review workを作らない。running/ready Taskまたは失敗のないpending Taskが残る場合は409 `RUN_OUTCOME_NOT_READY`、終端Taskが0/複数なら409 `RUN_ANSWER_CANDIDATE_AMBIGUOUS`、終端Taskに有効な公開生成結果がなければ409 `RUN_ANSWER_CANDIDATE_UNAVAILABLE`とする。成功Eventは`answer.candidate.created.v1`の後に`run.phase.changed.v1`、失敗Eventは取消Taskの`task.state.changed.v1`後に`run.failed.v1`を追加し、それぞれ対応Outboxを同一TransactionでCommitする。公開Payloadに本文、Model ID、Prompt、Reasoningを含めない。同じCanonical outcomeの再送は保存済みResponseを返し、Hash違いは409 `RUN_OUTCOME_CONFLICT`とする。
 
 ## 7. Approval API
 
@@ -630,19 +638,54 @@ public interface IModelInstallerPort
 ### 10.3 Model runtime
 
 ```csharp
-public interface ILocalModelRuntimePort
+public interface ILocalModelRuntimeProbe
 {
-    Task<RuntimeCapabilities> GetCapabilitiesAsync(CancellationToken cancellationToken);
-    Task<IReadOnlyList<RuntimeModel>> ListAsync(CancellationToken cancellationToken);
-    Task<ModelLoadResult> LoadAsync(ModelLoadRequest request, CancellationToken cancellationToken);
-    Task UnloadAsync(RuntimeModelId modelId, CancellationToken cancellationToken);
-    IAsyncEnumerable<ModelResponseEvent> GenerateAsync(
-        ModelRequest request,
+    Task<LocalModelRuntimeProbe> ProbeAsync(
+        LocalModelProbeRequest request,
+        CancellationToken cancellationToken);
+}
+
+public interface ILocalModelRuntime
+{
+    IAsyncEnumerable<LocalModelGenerationEvent> GenerateAsync(
+        LocalModelGenerationRequest request,
         CancellationToken cancellationToken);
 }
 ```
 
-ImplementationはEndpointがLoopbackであることを毎接続時に確認する。
+ProbeはModel IDと1..10秒の期限を受け、`healthy|unavailable`、列挙Model、API/Runtime version、検証済みCapabilityとLimitを返す。GenerationはRequest/Model ID、1..64件の公開`system|user|assistant` Text Message、Reasoning mode、1..32768 output tokens、任意64 KiB JSON Schema、30分以内のUTC deadlineを受ける。各Messageは1..32768文字、合計131072文字以下とする。
+
+最初のOpenAI互換Adapterは`GET {base}/models`とStreaming `POST {base}/chat/completions`を使い、Text、Streaming、`model_default`だけを汎用保証する。SSEはframe 1 MiB、公開回答1000000文字を上限とし、`choices[].delta.content`と最終usage/finish reasonだけを返す。Provider内部`reasoning_content`/`thinking`、Raw body、Promptは返却・保存・Log出力しない。Caller cancelはそのまま伝播し、Adapter deadline、接続/HTTP、Redirect、未対応Reasoning/Schema、不正出力は`MODEL_TIMEOUT`, `MODEL_RUNTIME_UNAVAILABLE`, `MODEL_ENDPOINT_REDIRECT_REJECTED`, `MODEL_REASONING_MODE_UNSUPPORTED`, `MODEL_STRUCTURED_OUTPUT_UNSUPPORTED`, `MODEL_INVALID_OUTPUT`へ正規化する。
+
+EndpointはConfig時と各Request開始時に、HTTP(S)、IP literal `127.0.0.1`/`::1`、明示Port、userinfo/query/fragmentなしを検査する。Proxyと自動Redirectを無効化し、接続Remote endpointもLoopbackでなければ拒否する。AdapterはRetry、別Model/EndpointへのFallback、Download/Load、Worker Task完了を行わない。
+
+Application所有Runtimeでは、SupervisorがProcess lifecycleごとに256-bit API keyを生成し、Current-user ACLで保護した一意のKey fileだけを`--api-key-file`へ渡す。AdapterはProbe/Generationの両方へ`Authorization: Bearer <key>`を付与し、Key fileのACL、Size、単一行Base64url形式が不正ならTransport前に拒否する。Key値をCLI引数、URL、Environment、JSON report、Log、Errorへ含めない。401/403はProvider bodyを返さず`MODEL_RUNTIME_AUTHENTICATION_FAILED`へ正規化する。
+
+Application所有`llama-server`は`127.0.0.1`、`https://ai-orchestration.invalid`だけのCORS Origin allowlist、`GET,POST`、`Authorization,Content-Type,Accept`、CORS credentials無効、Web UI/MCP proxy無効で起動する。Backend Adapterは`Origin`を送らない。Supervisorは自分が起動したProcess handleとKey fileだけを停止・削除し、部分起動失敗、Cancellation、通常Shutdownで同じ冪等Cleanupを行う。Process start後も認証済みProbeがPassするまでModelをEligibleにしない。
+
+Compatibility CLIは次のRedaction済みReportを標準出力へ1件だけ返す。`endpoint`は検証済みLoopback URIだけを出力し、Endpoint検証失敗時はuserinfo等の反射を避けるため`null`とする。`model_id_sha256`は入力Model IDの小文字hex SHA-256、`public_character_count`は公開deltaの合計文字数であり、Prompt/回答本文/Raw provider bodyはSchemaに含めない。`usage`はRuntimeが最終frameで返した場合だけ設定する。
+
+```json
+{
+  "schema_version": "runtime-compatibility-v1",
+  "status": "pass",
+  "endpoint": "http://127.0.0.1:8080/v1/",
+  "model_id_sha256": "<sha256>",
+  "health": "healthy",
+  "api_version": "openai-chat-completions-v1",
+  "runtime_version": null,
+  "public_character_count": 12,
+  "usage": {
+    "input_tokens": 10,
+    "output_tokens": 4,
+    "total_tokens": 14
+  },
+  "finish_reason": "stop",
+  "error_code": null
+}
+```
+
+CLIは任意の`--api-key-file <protected-file>`を受けられる。指定時はKey値を出力せず上記と同じAuthorization providerを使用し、File/ACL/Format不正をExit 2の安全な設定Errorとして扱う。終了Codeは`0=pass`、`2=argument/endpoint/credential configuration error`、`3=Runtime unavailable/model unavailable/timeout`、`4=API/stream incompatibilityまたは安全に正規化された実行失敗`、`130=caller cancellation`とする。JSONの`status=pass`とProcess終了Code 0が両方成立したときだけ基本互換TestをPassとする。
 
 ### 10.4 Tool
 

@@ -392,6 +392,46 @@ Terminal commitは有効Run work Lease、Attempt Owner/未失効Lease、Run/Task
 
 Terminal再送はexpected Task versionが現在または直前、永続completion hashが一致するときだけ同じResponseを返し、Event/OutboxやDependency解放を重複しない。Hash違いは競合とする。Run cancellationはrunning Attemptとすべてのnonterminal Taskを`cancelled`にし、以後の取得/完了を拒否する。Host/Worker停止後は、Run work LeaseとAttempt Leaseの失効後に別Workerが同じrunning Attemptを再取得できる。このSliceはPlanner生成、Agent/Model/Tool呼出し、Artifact保存、Task失敗からのRun失敗、全Task成功からのCritic/Verifier/Judge遷移、work item完了を開始しない。
 
+#### 10.3.3 MVP Provider-independent Worker text-generation contract
+
+`task-result-v1`は互換維持し、Model生成を表す新規Terminal Schemaを`task-generation-result-v1`とする。Task取得Responseには認証済みWorkerだけが使用する保護対象Fieldとして`task_type`, `objective`, `acceptance_criteria`, `reasoning_mode`を追加する。Objectiveは1..4000文字、Acceptance Criteriaは1..16件かつ各1..500文字で、永続TaskのCanonical順を保持する。これらの本文を公開Event、通常Log、診断Bundleへ複製しない。
+
+WorkerはOperatorが明示的に有効化し、Application所有Supervisorへ設定した1..200文字のRuntime Model IDだけを使用する。Model未設定時はTaskを取得または失敗確定せず、Run work Leaseを保持して`MODEL_RUNTIME_NOT_CONFIGURED`の安全な状態を記録する。Runtime/ModelのDownload、Install、Cloud/LAN fallback、別Modelへの自動Fallbackを行わない。Generationは`worker-task-text-v1`、`model_default`、Text-only、JSON Schemaなし、既定2048 output tokens、既定120秒deadlineとし、設定可能範囲は1..8192 tokens、1..300秒である。Runの`reasoning_mode`が`model_default`以外ならRuntimeへ黙って変換せず`MODEL_REASONING_MODE_UNSUPPORTED`として失敗確定する。
+
+`worker-task-text-v1`は次の2 Messageから成る。System Messageは`You are a Worker executing one local-only orchestration task. Return only the public task result. Do not expose private reasoning, use tools or images, access a network, or claim verification that was not performed.`で固定する。User Messageは`Task type:`、`Objective:`、`Acceptance criteria:`のLabel、永続Task type/objective、1-based Acceptance CriteriaをLFで連結する。Request IDはAttempt IDから決定論的に作り、同じAttemptのRecoveryで同じIDとPrompt Template Versionを使用する。Prompt本文はDB、Event、通常Logへ別途複製せず、不変Task内容とTemplate Versionから再現する。
+
+WorkerはModel呼出し前後にDB transactionを保持しない。Generation中はRun work Leaseを`lease_duration_seconds / 2`（最小1秒）ごとに更新し、Local Hostはrunning Attempt Leaseも同じ期限へ延長する。`WORK_LEASE_LOST`、Run取消、Worker shutdownではGeneration CancellationTokenを取消し、Terminal結果を送らない。Lease失効後の別Workerは同じAttempt ID/numberを再取得し、同じ決定論的Request IDで再実行できる。Local Model生成には外部Writeがないため再生成を許可するが、異なるTerminal結果でCommit済みAttemptを上書きしない。
+
+成功Resultは`result_schema_version=task-generation-result-v1`, `outcome=succeeded`, `result_code=MODEL_GENERATION_COMPLETED`, `runtime_model_id`, `prompt_template_version=worker-task-text-v1`, 1..32768文字かつ空白のみでない`public_output`, `finish_reason`, 任意の非負Token usageを持つ。HostはUTF-8公開出力のSHA-256を`public_output_hash`として計算し、Task Attemptへ本文、Hash、Model ID、Template Version、Usage、Finish reasonを保存する。失敗Resultは同じSchema/Model/Templateと正規化`error_code`だけを持ち、公開出力、Usage、Finish reason、result codeを持たない。Provider本文、Prompt、秘密、内部Reasoning、例外Messageを保存しない。
+
+Canonical completion hashはSchema、outcome、result/error code、Runtime Model ID、Prompt Template Version、公開出力本文またはnull、Finish reason、正規化Usageを固定Field順でJSON化してSHA-256とする。同じHashと現在/直前Task versionだけをReplayし、異なる生成結果は409 `TASK_ATTEMPT_CONFLICT`とする。公開Task Eventは従来どおりID/state/attempt番号だけで、公開出力本文やModel IDを含めない。回答候補API、`agent.output.delta.v1`、Artifact外部化、Run終端化、Critic/Verifier/Judge連携は後続Sliceである。
+
+| Before | Trigger | Durable outcome | Retry/recovery |
+|---|---|---|---|
+| ready Task | Task acquire commit | Task/Attempt=`running` + Event/Outbox | exact running Attempt replay |
+| running Attempt + valid Lease | generation success + terminal commit | Attempt/Task=`succeeded`, output metadata persisted, dependencies released | same completion hash replays |
+| running Attempt + valid Lease | normalized Runtime failure + terminal commit | Attempt=`failed`; Task=`ready` or `failed` by existing attempt budget | next Attempt only when budget remains |
+| running Attempt | Lease loss, Run cancel, or Worker shutdown | no generation terminal commit | cancel call; cancel transaction or expired-Lease same-Attempt recovery owns authority |
+| terminal Attempt | duplicate completion | no new row/Event/Outbox | identical hash replays; different hash conflicts |
+
+#### 10.3.4 MVP post-Task Run outcome contract
+
+WorkerはTask取得Responseが`task_attempt=null`になった後、同じ有効Run work Leaseで`run-task-outcome-v1`をLocal Hostへ要求する。Local HostはRun=`executing`、expected Run version、work item/Run/Worker scope、未失効Lease、running Attempt不在を短いsingle-writer transactionで再検査し、全Taskと各Taskの最新Terminal AttemptをCanonical `plan_position`, Task ID順で評価する。Model/Tool呼出しは行わない。
+
+全Taskが`succeeded`の場合、`app_task_dependencies.depends_on_task_id`に現れないDAG終端Taskが正確に1件でなければ409 `RUN_ANSWER_CANDIDATE_AMBIGUOUS`とし永続状態を変更しない。唯一の終端Taskの最新成功Attemptが`task-generation-result-v1`、`MODEL_GENERATION_COMPLETED`、非nullの`public_output`/Hashでなければ409 `RUN_ANSWER_CANDIDATE_UNAVAILABLE`とする。条件を満たす場合、回答本文を複製せずAttempt参照とHashを持つ`app_answer_candidates`を1件作成し、`app_run_task_outcomes`へCanonical Task/Attempt identity hashとReplay Responseを保存する。Runを`criticizing`へversion incrementし、現在の`run.execute.v1` workを`completed`かつLeaseなしにし、同じRunへ`run.review.v1` workを1件`queued`で追加する。Event/Outboxは`answer.candidate.created.v1`、`run.phase.changed.v1(state=criticizing)`の順で同一Transactionへ保存し、本文、Model ID、Prompt、Reasoningを公開Payloadへ含めない。RunはまだTerminalでも最終回答公開済みでもない。
+
+いずれかのTaskが`failed`なら、`pending|ready` TaskをCanonical順で`cancelled`へ変更し、各`task.state.changed.v1`の後に`run.failed.v1(error_code=TASK_ATTEMPTS_EXHAUSTED)`を追加する。Runは`failed`, `completion_reason=task_attempts_exhausted`, `completed_at=now`, version increment、現在workは`failed`かつLeaseなしとなる。回答候補やReview workは作らない。running Task/Attemptがある場合、またはTaskが`pending|ready`だけで失敗がない場合は409 `RUN_OUTCOME_NOT_READY`とし何も変更しない。Run取消が先にCommitした場合は既存取消Authorityを維持し、Outcome commitを拒否する。
+
+Outcome hashはSchema Version、Run/work ID、Canonical順のTask ID/state/version、各最新Terminal Attempt ID/completion hash、回答候補source AttemptまたはFailure codeを固定Field順でHashする。同じWorker、work item、Run、outcome hash、現在または直前Run versionの再送は保存済みResponseを返し、Candidate、Event、Outbox、Review workを増やさない。Hash違い、scope/version/state不一致は409 `RUN_OUTCOME_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`とする。Commit後Response前の停止は保存済みOutcomeからReplayし、Commit前停止はLease失効後に再評価する。
+
+| Before | Trigger | Durable outcome | Retry/recovery |
+|---|---|---|---|
+| executing + all Tasks succeeded + one valid sink output | outcome commit | Candidate ref + Run=`criticizing` + execute work completed + review work queued + ordered Event/Outbox | exact outcome replay |
+| executing + at least one failed Task | outcome commit | remaining pending/ready Tasks cancelled + Run/work=`failed` + ordered Event/Outbox | exact outcome replay |
+| executing + running/ready/incomplete Task | outcome request | no mutation | `RUN_OUTCOME_NOT_READY` |
+| executing + multiple/no valid sink candidate | outcome request | no mutation | explicit candidate error; Specification/Plan correction |
+| cancelled/terminal Run or lost Lease | outcome request | no mutation | cancellation/Lease authority wins |
+
 ### 10.4 Proposal/Critic/Revision/Judge loop
 
 1. WorkerがTask結果と回答候補を作成する。
@@ -655,6 +695,37 @@ flowchart LR
 - Model呼び出しには外部Network権限を必要としない。
 - Web検索などのTool通信はModel通信と別Policyであり、明示許可された場合だけ外部Networkを使用する。
 - Internet切断時も、外部情報を必要としない質問、Projectファイル操作、ローカルRAG、Python検証を実行できるようにする。
+
+#### 13.4.2.1 Provider-independent runtime call contract
+
+Application層は`ILocalModelRuntime`と`ILocalModelRuntimeProbe`だけに依存し、OpenAI互換JSON/SSE、HTTP status、Runtime固有Fieldを参照しない。最初のAdapterはOpenAI互換`GET {base}/models`と`POST {base}/chat/completions`を使う。`base`は`http`または`https`、IP literalの`127.0.0.1`または`::1`、明示Port、userinfo/query/fragmentなしに限定し、DNS名、Wildcard、LAN/Cloud、Proxy、Redirectを拒否する。接続確立後もRemote endpointがLoopbackであることを再検査する。
+
+Probe入力は1..200文字のModel IDと1..10秒の期限を持つ。Responseは`healthy|unavailable`、列挙されたModel ID、`openai-chat-completions-v1` API識別子、任意の安全なRuntime Version、`streaming`、`structured_output`、`image_input`、対応Reasoning mode、最大出力Tokenを返す。汎用Adapterが自動検証するのはModel列挙とStreaming境界だけであり、Structured Output、画像、Runtime固有Reasoning mappingは既定`false`/`model_default`とする。設定値やProvider自己申告を実測Capabilityへ昇格しない。
+
+Generation入力はRequest ID、Model ID、1..64件の`system|user|assistant`公開Text Message、`model_default|enabled|disabled`、1..32768の最大出力Token、任意の64 KiB以下JSON Schema、UTC deadlineを持つ。各Messageは1..32768文字、合計131072文字以下、deadlineは開始時点より後かつ30分以内とする。最初の汎用AdapterはTextと`model_default`だけを実行し、未検証Structured OutputまたはReasoning overrideを明示Errorにする。
+
+Streamingは最大1 MiBのSSE data frameと合計1000000文字の公開回答に制限する。`choices[].delta.content`だけを`output_delta`として返し、`reasoning_content`, `thinking`その他Provider-private fieldは読み捨てる。`[DONE]`後に正規化したinput/output/total token usageとfinish reasonを含む`completed`を一度だけ返す。秘密、内部Reasoning、Raw provider bodyはEvent、DB、Log、CLIへ渡さない。
+
+Caller cancellationは`OperationCanceledException`としてそのまま伝播する。Adapter deadlineは`MODEL_TIMEOUT`、接続/一時HTTP失敗は`MODEL_RUNTIME_UNAVAILABLE`、Redirectは`MODEL_ENDPOINT_REDIRECT_REJECTED`、未対応Reasoning/Schemaは`MODEL_REASONING_MODE_UNSUPPORTED`/`MODEL_STRUCTURED_OUTPUT_UNSUPPORTED`、不正/過大Streamは`MODEL_INVALID_OUTPUT`へ正規化する。Errorはsafe code、retryable、HTTP statusだけを保持し、Response本文やPromptをMessageへ含めない。Adapter自身はRetry、Fallback、Model Download/Load、Task完了Commitを行わない。
+
+`AiOrchestration.Runtime.Compatibility`は、既に起動しているRuntimeをOperatorが明示指定した場合だけ同じPort/Adapterを通してProbeと短いText Streamingを実行する開発・受入用CLIである。Endpoint、Model ID、1..300秒のGeneration期限だけを受け、Runtime/ModelのInstall、Download、Start、Load、設定変更、Worker接続を行わない。結果は`runtime-compatibility-v1`の単一JSONに限定し、Model IDはSHA-256、回答は文字数、Token usageは数値だけを記録してPrompt、回答本文、Raw response、例外Messageを出力しない。汎用HarnessのPassは指定Build/Modelに対する基本Route/Streaming互換Evidenceであり、品質、性能、VLM、Structured Output、Reasoning override、別Build/Modelの対応を意味しない。
+
+#### 13.4.2.2 Authenticated application-owned Runtime lifecycle
+
+Application所有`llama-server`は起動ごとに32-byteのCSPRNG値をBase64url化し、Current-userだけがRead/WriteできるRuntime directory内の一意なKey fileへ1行で保存する。Directory/File ACLを適用・再検証してからChild processを起動し、`--api-key`やEnvironment variableへKey値を渡さない。Adapterは各Probe/Generation直前にKey fileのProtection、Size、単一行Base64url形式を検証し、`Authorization: Bearer`だけへ設定する。Authentication失敗は`MODEL_RUNTIME_AUTHENTICATION_FAILED`とし、Provider bodyやKeyを反射しない。
+
+Supervisorは次の固定Security引数を型付き`ProcessStartInfo.ArgumentList`で構成する。
+
+- `--host 127.0.0.1`と明示Port
+- `--api-key-file <protected lifecycle file>`
+- `--cors-origins https://ai-orchestration.invalid`
+- `--cors-methods GET,POST`
+- `--cors-headers Authorization,Content-Type,Accept`
+- `--no-cors-credentials`, `--no-webui`, `--no-ui-mcp-proxy`
+
+`.invalid` OriginはBrowserへ利用可能なOriginを与えないためのdeny相当値であり、CORSはBearer認証の代替ではない。Backend Adapterは`Origin`を送らない。SupervisorはRuntime stdout/stderrをPipeでdrainするがRaw lineをApplication Logへ保存せず、Process ID、safe state、exit classificationだけを診断対象にする。
+
+Lifecycle transitionは`stopped -> starting -> running -> stopping -> stopped`とする。`starting`中のValidation/File/Process failureまたはCancellationはProcessが作成済みならそのProcess treeだけを停止し、Key fileを削除して`stopped`へ戻る。`running`はProcess startだけでは成立せず、認証済みProbeの`healthy`確認をEligibility条件とする。停止は新規Requestを拒否し、短いGrace period後もExitしなければ所有Process treeを終了し、Exit確認後だけKey fileを削除する。同じSessionの重複Disposeは冪等、別SessionのProcess/Key fileは削除対象外、新規Startは必ず新しいKeyへRotationする。
 
 #### 13.4.3 Resource scheduling
 

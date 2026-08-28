@@ -1,0 +1,344 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using AiOrchestration.Application.Ports;
+using AiOrchestration.Infrastructure.Models;
+
+namespace AiOrchestration.Integration.Tests;
+
+public sealed class OpenAiCompatibleLocalModelRuntimeTests
+{
+    [Theory]
+    [InlineData("http://localhost:1234/v1/")]
+    [InlineData("http://192.168.1.10:1234/v1/")]
+    [InlineData("http://0.0.0.0:1234/v1/")]
+    [InlineData("http://127.0.0.1/v1/")]
+    [InlineData("http://user@127.0.0.1:1234/v1/")]
+    [InlineData("http://127.0.0.1:1234/v1/?target=remote")]
+    public void ConstructorRejectsNonLiteralNonLoopbackOrAmbiguousEndpoints(string endpoint)
+    {
+        using var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+
+        Assert.Throws<ArgumentException>(() => new OpenAiCompatibleLocalModelRuntime(
+            new Uri(endpoint),
+            handler));
+    }
+
+    [Fact]
+    public async Task ProbeListsOnlyTheRequestedLocalModelAndNormalizesCapabilities()
+    {
+        using var handler = new StubHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("http://127.0.0.1:1234/v1/models", request.RequestUri!.AbsoluteUri);
+            var response = JsonResponse("""
+                {"data":[{"id":"model-a"},{"id":"model-b"}]}
+                """);
+            response.Headers.Add("x-runtime-version", "runtime-1.2.3");
+            return Task.FromResult(response);
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler);
+
+        var probe = await runtime.ProbeAsync(
+            new LocalModelProbeRequest("model-b", TimeSpan.FromSeconds(2)),
+            default);
+
+        Assert.Equal("healthy", probe.Health);
+        Assert.Equal("model-b", probe.ModelId);
+        Assert.Equal("openai-chat-completions-v1", probe.ApiVersion);
+        Assert.Equal("runtime-1.2.3", probe.RuntimeVersion);
+        Assert.True(probe.Capabilities.Streaming);
+        Assert.False(probe.Capabilities.StructuredOutput);
+        Assert.False(probe.Capabilities.ImageInput);
+        Assert.Equal([LocalModelReasoningMode.ModelDefault], probe.Capabilities.ReasoningModes);
+        Assert.Null(probe.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ProbeReturnsUnavailableWhenRequestedModelIsNotListed()
+    {
+        using var handler = new StubHandler((_, _) => Task.FromResult(JsonResponse("{\"data\":[]}")));
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://[::1]:1234/v1/"),
+            handler);
+
+        var probe = await runtime.ProbeAsync(
+            new LocalModelProbeRequest("missing", TimeSpan.FromSeconds(2)),
+            default);
+
+        Assert.Equal("unavailable", probe.Health);
+        Assert.Equal("MODEL_NOT_AVAILABLE", probe.ErrorCode);
+    }
+
+    [Fact]
+    public async Task AuthorizationIsAppliedToProbeAndGenerationWithoutEnteringTheBody()
+    {
+        var requests = new List<(string? Scheme, string? Parameter, string? Body)>();
+        using var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            requests.Add((
+                request.Headers.Authorization?.Scheme,
+                request.Headers.Authorization?.Parameter,
+                request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken)));
+            return request.Method == HttpMethod.Get
+                ? JsonResponse("{\"data\":[{\"id\":\"model-a\"}]}")
+                : SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        });
+        var authorization = new StaticAuthorization("test-bearer-value");
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler,
+            authorization: authorization);
+
+        var probe = await runtime.ProbeAsync(
+            new LocalModelProbeRequest("model-a", TimeSpan.FromSeconds(2)),
+            default);
+        var events = await ReadAllAsync(runtime.GenerateAsync(CreateRequest(), default));
+
+        Assert.Equal("healthy", probe.Health);
+        Assert.Equal("completed", events[^1].Type);
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, item =>
+        {
+            Assert.Equal("Bearer", item.Scheme);
+            Assert.Equal("test-bearer-value", item.Parameter);
+            Assert.DoesNotContain("test-bearer-value", item.Body ?? string.Empty, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task CredentialFailureIsNormalizedBeforeTransport()
+    {
+        var calls = 0;
+        using var handler = new StubHandler((_, _) =>
+        {
+            calls++;
+            return Task.FromResult(JsonResponse("{\"data\":[]}"));
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler,
+            authorization: new FailingAuthorization());
+
+        var error = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => runtime.ProbeAsync(
+            new LocalModelProbeRequest("model-a", TimeSpan.FromSeconds(2)),
+            default));
+
+        Assert.Equal("MODEL_RUNTIME_AUTHENTICATION_FAILED", error.Code);
+        Assert.False(error.Retryable);
+        Assert.Equal(0, calls);
+        Assert.DoesNotContain("credential-value", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProbeRejectsOversizedProviderOutputWithoutReturningItsBody()
+    {
+        var oversized = new string('x', 1024 * 1024 + 1);
+        using var handler = new StubHandler((_, _) => Task.FromResult(JsonResponse(oversized)));
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler);
+
+        var error = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => runtime.ProbeAsync(
+            new LocalModelProbeRequest("model-a", TimeSpan.FromSeconds(2)),
+            default));
+
+        Assert.Equal("MODEL_INVALID_OUTPUT", error.Code);
+        Assert.DoesNotContain(oversized[..100], error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenerationEmitsOnlyPublicDeltasAndNormalizedTerminalUsage()
+    {
+        string? requestJson = null;
+        using var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("http://127.0.0.1:1234/v1/chat/completions", request.RequestUri!.AbsoluteUri);
+            requestJson = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return SseResponse("""
+                data: {"choices":[{"index":0,"delta":{"content":"Hello","reasoning_content":"private-one"},"finish_reason":null}]}
+
+                data: {"choices":[{"index":0,"delta":{"content":" world","thinking":"private-two"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+
+                data: [DONE]
+
+                """);
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler);
+
+        var events = await ReadAllAsync(runtime.GenerateAsync(CreateRequest(), default));
+
+        Assert.Equal(["output_delta", "output_delta", "completed"], events.Select(item => item.Type));
+        Assert.Equal("Hello world", string.Concat(events.Select(item => item.PublicText)));
+        var completed = events[^1];
+        Assert.Equal(new LocalModelUsage(3, 2, 5), completed.Usage);
+        Assert.Equal("stop", completed.FinishReason);
+        Assert.DoesNotContain("private-one", JsonSerializer.Serialize(events), StringComparison.Ordinal);
+        Assert.DoesNotContain("private-two", JsonSerializer.Serialize(events), StringComparison.Ordinal);
+
+        using var body = JsonDocument.Parse(requestJson!);
+        Assert.Equal("model-a", body.RootElement.GetProperty("model").GetString());
+        Assert.True(body.RootElement.GetProperty("stream").GetBoolean());
+        Assert.Equal(64, body.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(body.RootElement.TryGetProperty("reasoning", out _));
+        Assert.False(body.RootElement.TryGetProperty("thinking", out _));
+    }
+
+    [Fact]
+    public async Task UnsupportedReasoningAndStructuredOutputFailBeforeTransport()
+    {
+        var calls = 0;
+        using var handler = new StubHandler((_, _) =>
+        {
+            calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler);
+
+        var reasoning = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => ReadAllAsync(
+            runtime.GenerateAsync(
+                CreateRequest() with { ReasoningMode = LocalModelReasoningMode.Enabled },
+                default)));
+        var schema = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => ReadAllAsync(
+            runtime.GenerateAsync(CreateRequest() with { JsonSchema = "{\"type\":\"object\"}" }, default)));
+
+        Assert.Equal("MODEL_REASONING_MODE_UNSUPPORTED", reasoning.Code);
+        Assert.Equal("MODEL_STRUCTURED_OUTPUT_UNSUPPORTED", schema.Code);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task RedirectTransientStatusMalformedStreamAndCancellationRemainDistinct()
+    {
+        await AssertRuntimeFailureAsync(
+            new HttpResponseMessage(HttpStatusCode.TemporaryRedirect),
+            "MODEL_ENDPOINT_REDIRECT_REJECTED",
+            retryable: false);
+        await AssertRuntimeFailureAsync(
+            new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            "MODEL_RUNTIME_UNAVAILABLE",
+            retryable: true);
+        await AssertRuntimeFailureAsync(
+            SseResponse("data: {invalid}\n\ndata: [DONE]\n\n"),
+            "MODEL_INVALID_OUTPUT",
+            retryable: false);
+
+        using var cancellationHandler = new StubHandler(async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var cancellationRuntime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            cancellationHandler);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadAllAsync(
+            cancellationRuntime.GenerateAsync(CreateRequest(), cancellation.Token)));
+    }
+
+    [Fact]
+    public async Task AdapterDeadlineAndConnectionFailureUseSafeRetryableCodes()
+    {
+        using var deadlineHandler = new StubHandler((_, cancellationToken) =>
+            throw new OperationCanceledException(cancellationToken));
+        using var deadlineRuntime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            deadlineHandler);
+        var timeout = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => ReadAllAsync(
+            deadlineRuntime.GenerateAsync(CreateRequest(), default)));
+        Assert.Equal("MODEL_TIMEOUT", timeout.Code);
+        Assert.True(timeout.Retryable);
+
+        using var connectionHandler = new StubHandler((_, _) =>
+            throw new HttpRequestException("provider body and address must not escape"));
+        using var connectionRuntime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            connectionHandler);
+        var unavailable = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => ReadAllAsync(
+            connectionRuntime.GenerateAsync(CreateRequest(), default)));
+        Assert.Equal("MODEL_RUNTIME_UNAVAILABLE", unavailable.Code);
+        Assert.True(unavailable.Retryable);
+        Assert.DoesNotContain("provider body", unavailable.Message, StringComparison.Ordinal);
+    }
+
+    private static async Task AssertRuntimeFailureAsync(
+        HttpResponseMessage response,
+        string expectedCode,
+        bool retryable)
+    {
+        using var handler = new StubHandler((_, _) => Task.FromResult(response));
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(
+            new Uri("http://127.0.0.1:1234/v1/"),
+            handler);
+
+        var error = await Assert.ThrowsAsync<LocalModelRuntimeException>(() => ReadAllAsync(
+            runtime.GenerateAsync(CreateRequest(), default)));
+
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(retryable, error.Retryable);
+        Assert.DoesNotContain("data:", error.Message, StringComparison.Ordinal);
+    }
+
+    private static LocalModelGenerationRequest CreateRequest() => new(
+        "request-1",
+        "model-a",
+        [new LocalModelMessage("user", "Public prompt")],
+        LocalModelReasoningMode.ModelDefault,
+        64,
+        null,
+        DateTimeOffset.UtcNow.AddMinutes(1));
+
+    private static async Task<IReadOnlyList<LocalModelGenerationEvent>> ReadAllAsync(
+        IAsyncEnumerable<LocalModelGenerationEvent> source)
+    {
+        var result = new List<LocalModelGenerationEvent>();
+        await foreach (var item in source)
+        {
+            result.Add(item);
+        }
+
+        return result;
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, Encoding.UTF8, "application/json"),
+    };
+
+    private static HttpResponseMessage SseResponse(string text) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(text, Encoding.UTF8, "text/event-stream"),
+    };
+
+    private sealed class StubHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) => handler(request, cancellationToken);
+    }
+
+    private sealed class StaticAuthorization(string value) : IRuntimeRequestAuthorization
+    {
+        public ValueTask ApplyAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", value);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FailingAuthorization : IRuntimeRequestAuthorization
+    {
+        public ValueTask ApplyAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            ValueTask.FromException(new UnauthorizedAccessException("credential-value"));
+    }
+}

@@ -601,6 +601,53 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 4. Runtimeを一度だけ正常再起動する。
 5. 連続失敗時はDegraded modeとし、別Installed Runtime/Adapterを選択する。
 
+OpenAI互換Adapterの診断では、Base URLがIP literalの`127.0.0.1`または`::1`で、userinfo/query/fragmentがなく、Proxy/Redirectを使っていないことを最初に確認する。`MODEL_ENDPOINT_REDIRECT_REJECTED`や非Loopback拒否をDNS名やProxy許可で回避しない。`MODEL_TIMEOUT`/`MODEL_RUNTIME_UNAVAILABLE`はWorker側の承認済みRetry policyへ戻し、Adapter内で独自RetryやCloud fallbackを追加しない。`MODEL_INVALID_OUTPUT`ではRaw responseを通常Logへ出さず、Runtime/API version、Model IDのHash、安全なCorrelation ID、Frame/回答Sizeだけで切り分ける。Mock transport合格は実Runtime互換性、品質、性能の証拠にしない。
+
+#### 17.4.1 Operator-run Runtime compatibility check
+
+初回候補は`llama.cpp llama-server`とする。[公式server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)がLoopback既定、`GET /v1/models`、Streaming `POST /v1/chat/completions`を記載しており、現在のAdapter境界と一致するためである。ただし、候補選定だけではSupported Runtimeに昇格しない。正確なRuntime build、起動引数、Model file/hash、OS/CPU/GPUを固定した実測とHuman/architecture承認が必要である。
+
+1. Operatorが承認済みの`llama-server` BuildとModelを別途Installする。初回候補の手動検証後、Application所有起動はSupervisorが`127.0.0.1`、Current-user保護`--api-key-file`、到達不能`.invalid` CORS Origin、限定Method/Header、CORS credentials/Web UI/MCP proxy無効を強制する。ApplicationはRuntime/ModelのInstallまたはDownloadを暗黙実行しない。
+2. Runtime自身のModel一覧で実際のModel IDを確認する。Secret、Token、Prompt、個人Dataを引数に使わない。
+3. Repository rootからCLIをBuildし、終了Codeを保持するビルド済みDLLを直接実行する。
+
+   ```powershell
+   dotnet build .\AIOrchestrationWindowsApp\src\AiOrchestration.Runtime.Compatibility\AiOrchestration.Runtime.Compatibility.csproj -c Release
+   dotnet .\AIOrchestrationWindowsApp\src\AiOrchestration.Runtime.Compatibility\bin\Release\net10.0\AiOrchestration.Runtime.Compatibility.dll --endpoint http://127.0.0.1:8080/v1/ --model <model-id> --api-key-file <protected-key-file> --timeout-seconds 60
+   ```
+
+4. Process終了Code 0かつJSONの`schema_version=runtime-compatibility-v1`、`status=pass`、`health=healthy`、`public_character_count > 0`を確認する。`usage`と`runtime_version`はRuntimeが安全な値を返さない場合`null`でよい。
+5. EvidenceにはRuntimeの正確なBuild/commit、Model source/revision/file hash/quantization、起動引数からSecretを除いた値、Hardware/OS、CLI commit、JSON report、開始/終了時刻を保存する。Model ID原文と生成本文はReportに含めず、必要な場合もアクセス制限された別Evidenceで扱う。
+6. 終了Code`2`は引数/Endpoint設定、`3`はRuntime/Model unavailableまたはtimeout、`4`はAPI/Stream非互換、`130`は中断として扱う。失敗時にLAN/Cloud/DNS/Proxy/Redirectへ迂回しない。
+7. このPassはText、Model既定Reasoning、基本StreamingだけのEvidenceである。品質/Latency/Memory、VLM、Structured Output、Reasoning overrideは別Suiteと承認が完了するまで`Not Run`または`unsupported`を維持する。
+
+2026-08-28の初回実測では、Windows CPU x64 `llama.cpp b10620`と`Qwen2.5-0.5B-Instruct Q4_K_M`の組合せが基本Probe/StreamingをPassした。正確なArtifact Hash、環境、設定、Redaction済みReport、単発Timing、停止確認は[Runtime compatibility evidence](evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md)を正本とする。この結果だけでSupported Runtimeへ昇格させない。
+
+同実測でRuntimeはCORS allow-allかつAPI keyなしをSecurity Riskとして警告し、検証ServerはRun直後に停止した。2026-08-28にHuman/architectureは、Process lifecycleごとの256-bit Key、Current-user保護Key file、Adapter Bearer認証、OriginなしBackend通信、到達不能`.invalid` CORS allowlist、Key/Log/Process ACL、Rotation、所有Process停止を承認した。認証済み自動・実Runtime TestがPassするまで常駐Support/Worker wiringへ昇格しない。
+
+認証またはLifecycle障害の切り分けでは、Key値を表示せず、Key fileの存在/Current-user ACL/Size、Runtimeの正確なProcess ownership、Loopback listener、401/403の安全なCode、CORS Response header、停止後のProcess/listener/Key file不在だけを記録する。停止時は他Processを名前で一括終了せず、Supervisorが保持する正確なProcess handle/treeだけを対象にする。Crashで古いKey fileが残っても新規起動は再利用せず、新しいKeyを生成し、旧Processが不在であることを確認してから対象Fileだけを除去する。
+
+#### 17.4.2 Explicit Worker generation configuration
+
+Worker生成は既定OFFである。Operatorが承認済みRuntime/Model fileを用意した場合だけ、Worker Processへ次の.NET Configuration Key（Environment variableでは`:`を`__`へ置換）を明示する。
+
+| Key | Required/default | Constraint |
+|---|---|---|
+| `OrchestrationWorker:Generation:Enabled` | `false` | `true`の場合だけSupervisorを起動する |
+| `OrchestrationWorker:Generation:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
+| `OrchestrationWorker:Generation:MaxOutputTokens` | `2048` | 1..8192 |
+| `OrchestrationWorker:Generation:TimeoutSeconds` | `120` | 1..300 |
+| `OrchestrationWorker:Runtime:ExecutablePath` | Enabled時必須 | 承認済み`llama-server`の絶対File path |
+| `OrchestrationWorker:Runtime:ModelPath` | Enabled時必須 | 検証済みModelの絶対File path |
+| `OrchestrationWorker:Runtime:CredentialDirectoryPath` | Current-user LOCALAPPDATA既定 | Current-user保護Key file directory |
+| `OrchestrationWorker:Runtime:Port` | `18080` | 1024..65535、IPv4 loopback bindのみ |
+| `OrchestrationWorker:Runtime:ContextSize` | `2048` | Supervisor検証範囲内 |
+| `OrchestrationWorker:Runtime:Threads` / `BatchThreads` | 各`4` | Supervisor検証範囲内 |
+| `OrchestrationWorker:Runtime:StartupTimeoutSeconds` | `30` | 1..300 |
+| `OrchestrationWorker:Runtime:ShutdownGraceSeconds` | `2` | 0..30 |
+
+Enabled時はSupervisorがProcess/key fileを所有し、認証済みProbeが成功してからWorker Queueを開始する。設定不正、Process開始失敗、Probe timeoutではTaskを取得せずWorkerを終了Code 1で停止し、Key値・Prompt・出力・Pathを標準Errorへ出さない。Enabled=falseではRuntimeを起動せず、`executing` Runを取得した場合もTask Attemptを開始しない。
+
 ### 17.5 Run stuck
 
 1. Run/Task state、Lease、last event、deadlineを確認する。
@@ -612,11 +659,17 @@ Secret本体を平文Backupへ含めない。Secret StoreのRecoveryは別手順
 7. `executing`でTask attemptがない場合はPlan commit後Response断または後続未実装境界を確認し、同じCanonical Plan hashだけがReplayされ、Plan/Task/Event/Outbox件数が増えないことを確認する。
 8. running Task Attemptがある場合はRun work LeaseとAttempt Lease/Ownerを照合する。両方が失効していれば同じAttempt ID/numberを再取得し、新しいAttemptや重複Eventを作らないことを確認する。
 9. failed Attempt後にTaskが`ready`なら`attempt_count < max_attempts`、Taskが`failed`なら上限到達であることを確認する。成功TaskのDependentは全Dependency成功後だけ`ready`になる。
-10. Terminal応答断では同じ`task-result-v1` Canonical hashと現在/直前Task versionだけを再送し、Task/Attempt/Event/Outbox/Dependency解放件数が増えないことを確認する。
+10. Terminal応答断では同じ`task-result-v1`または`task-generation-result-v1` Canonical hashと現在/直前Task versionだけを再送し、Task/Attempt/Event/Outbox/Dependency解放件数が増えないことを確認する。生成結果本文やPromptを通常Logへ出さず、公開出力Hash、Template Version、安全なModel ID/Hash、Usageだけで照合する。
 11. `PLAN_CAPABILITY_UNAVAILABLE`または`PLAN_SAFETY_POLICY_UNAVAILABLE`をTaskの低権限化やRisk書換えで回避せず、対応Registry/Approval実装またはHuman判断へ送る。
 12. Owner不一致/失効後のLease更新を手動で上書きせず、`WORK_LEASE_LOST`を正常なOwnership喪失として扱う。
 13. Safeな場合のみRetryする。
 14. 非冪等Toolの二重実行可能性があればHuman reviewへ送る。
+15. Model生成中はRun work LeaseとAttempt Leaseが同じ期限へ更新されることを確認する。`WORK_LEASE_LOST`またはRun取消後に旧WorkerがTerminal commitしていないことを確認する。
+16. Task取得がnullで全Task成功なら、DAG終端Taskが1件で、その最新成功Attemptが公開生成結果を持つことを確認する。複数終端や本文なしを手動選択・DB更新で回避しない。
+17. Outcome commit後は、成功時にexecute work=`completed`、Run=`criticizing`、Candidate参照1件、review work 1件、`answer.candidate.created.v1`から`run.phase.changed.v1`の順になっていることを確認する。失敗時はRun/work=`failed`、残Task取消、Candidate/review workなしを確認する。
+18. Outcome応答断は`app_run_task_outcomes`の同じCanonical hash/保存ResponseだけをReplayし、Candidate、Review work、Event、Outbox件数が増えないことを確認する。
+16. `MODEL_RUNTIME_NOT_CONFIGURED`ではModelを自動Download/Installせず、明示設定済みSupervisor/Model IDを確認する。`MODEL_REASONING_MODE_UNSUPPORTED`は`model_default`へ黙って変更しない。
+17. `task-generation-result-v1`成功時は公開出力が1..32768文字、`worker-task-text-v1`、非負Usage、Hash一致であることを確認し、本文をEvent/Outbox/SSE/診断Bundleへ複製しない。
 
 ### 17.5 Outbox delivery does not progress
 

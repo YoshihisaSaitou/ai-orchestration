@@ -21,7 +21,13 @@ public sealed record TaskAttemptData(
     DateTimeOffset? FinishedAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    long Version);
+    long Version,
+    string? RuntimeModelId = null,
+    string? PromptTemplateVersion = null,
+    string? PublicOutput = null,
+    string? PublicOutputHash = null,
+    string? UsageJson = null,
+    string? FinishReason = null);
 
 public sealed record TaskAttemptAcquisitionSnapshot(
     RunExecution Run,

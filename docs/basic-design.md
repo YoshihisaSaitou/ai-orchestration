@@ -35,6 +35,7 @@
 | AD-014 | OSログイン時自動起動はMSIXのユーザー単位Startup Taskを使い、既定OFFとする | 管理者権限を要求せず、ユーザーがWindows/App設定から制御できるようにする |
 | AD-015 | MVP Workflow EngineはSQLite Queue/Lease/Outboxを正本とする独自C#永続State Machineとする | 既存の単一Writer、Version、Event順序、再送/再起動契約を唯一のAuthorityとして維持する |
 | AD-016 | MVP Model Runtime境界はProvider非依存PortとLoopback限定OpenAI互換Adapterとし、Runtime自体は外部Install/明示設定とする | Domain/ApplicationをRuntime製品から分離し、Cloud/LAN fallbackを禁止する |
+| AD-017 | Application所有RuntimeはProcess lifecycleごとの256-bit API key file、Bearer認証、非Browser CORS、Current-user ACL、所有Process停止を必須とする | Loopback上の無認証ServiceとLocal browser abuseを防ぎ、Secret/Process cleanupのAuthorityを一意にする |
 
 AD-015/016の詳細は[ADR-002](adr/adr-002-durable-workflow-engine.md)と[ADR-003](adr/adr-003-local-model-runtime-adapter.md)を参照する。
 
@@ -107,6 +108,10 @@ flowchart LR
     T --> MCP["MCP / Tools"]
     T --> FS["Registered Project Folders"]
 ```
+
+MVPの最初のWorker生成Sliceでは、Orchestrator Workerが認証済みLocal HostからTask Attemptと保護対象のTask実行入力を取得し、明示設定済みのApplication所有RuntimeへText生成だけを要求する。Model呼出し中もRun work Leaseを更新し、Lease喪失またはRun取消を検出した場合はCaller cancellationを伝播して結果をCommitしない。成功した公開Textまたは正規化された安全なErrorだけをLocal Hostへ返し、Local HostがSQLiteのTask/Attempt/Event/Outbox更新を所有する。
+
+このSliceは固定の`worker-task-text-v1` Prompt Template、`model_default`、Text-only、逐次1 Attemptに限定する。後続のTask outcome Sliceは、全Task成功時に唯一のDAG終端Taskの保存済み公開結果を回答候補として参照し、Runを`criticizing`へ渡す。Task試行上限失敗時だけRunを`failed`へ終端化する。VLM、Structured Output、Runtime固有Reasoning、Tool実行、Model自動Install/Download、Planner生成、Critic/Verifier/Judge実行、最終回答公開は後続Sliceとする。
 
 ## 6. Process architecture
 
@@ -476,6 +481,8 @@ flowchart TD
 - Endpoint fileはCurrent user ACLで保護する。
 - `Origin`とHost headerを検査する。
 - CORSを一般公開せず、Desktop/CLI clientだけを許可する。
+- Application所有Model Runtimeは起動ごとにCurrent-user ACLで保護された一意のAPI key fileを生成し、Adapterの全Probe/GenerationでBearer認証する。Key値をCommand line、Environment、Log、Errorへ出さず、Runtimeは到達不能な`.invalid` Origin allowlist、限定Method/Header、Credentials無効で起動する。
+- Host/Supervisorは起動したRuntimeのProcess handleとKey fileだけを所有し、部分起動失敗・Cancellation・通常終了の全経路でProcess tree停止後に自分のKey fileを削除する。既存外部Processを推測して停止しない。
 - ErrorにStack trace、Secret、Prompt本文を含めない。
 
 ### 15.3 Secrets
