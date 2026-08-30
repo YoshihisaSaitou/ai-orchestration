@@ -1,13 +1,13 @@
 work_item_id: AO-CAPABILITY-EXPANSION-003
 summary: "Specify VLM, reasoning controls, auto-start, advanced chat, Hugging Face, CLI enhancements, and learned orchestration foundations"
-status: in_progress
-current_phase: implementation
-current_role: implementation
+status: done
+current_phase: human_verification
+current_role: human
 
 initiated_by:
   type: explicit_human_decision
   decision: "Add the requested capability groups to the project documentation, with learned routing foundations in MVP and learned optimization in Post-MVP."
-  latest_decision: "On 2026-08-28 the Human explicitly approved returning from Implementation to Specification for the bounded post-Task Run outcome/work-completion contract and explicitly directed phase_return_count to be reset to 0. The prior seven returns remain preserved in progress history; Critic/Judge behavior remains excluded until separately specified."
+  latest_decision: "On 2026-08-30 the Human explicitly confirmed that Human Verification is complete for the identified provider-independent run.review.v1 Critic slice. The approval applies to HEAD 788a9b0bc98d55abe1ec675267e7a24147b321cc plus the tested uncommitted IMP-CAP-CRITIC-REVIEW-023/RV-CRITIC-001 working-tree slice; excluded future slices and existing Not Run evidence remain unchanged."
 
 profiles:
   - .agents/profiles/dotnet-winui.md
@@ -39,6 +39,7 @@ requirements:
   - AO-CAP-REQ-SQLITE-LOCAL
   - AO-CAP-REQ-WORKER-GENERATION
   - AO-CAP-REQ-RUN-OUTCOME
+  - AO-CAP-REQ-CRITIC-REVIEW
 
 acceptance_criteria:
   - AO-CAP-AC-001
@@ -54,6 +55,7 @@ acceptance_criteria:
   - AO-CAP-AC-011
   - AO-CAP-AC-012
   - AO-CAP-AC-013
+  - AO-CAP-AC-014
 
 acceptance_criteria_details:
   AO-CAP-AC-001: "JPEG, PNG, and WebP image inputs are validated, stored locally, accepted only by verified VLM-capable models, and never sent to a cloud inference endpoint."
@@ -69,6 +71,7 @@ acceptance_criteria_details:
   AO-CAP-AC-011: "RAG source, chunk, embedding profile, vector bytes, and hashes remain authoritative in SQLite while FTS/vector indexes are rebuildable derived data whose absence produces a visible Degraded state."
   AO-CAP-AC-012: "An executing Ready Task can be generated through an explicitly configured authenticated local Runtime while its Lease is renewed, then exactly one bounded public Text result or normalized safe error is committed; lease loss, cancellation, and restart never allow a stale Worker to overwrite the Attempt."
   AO-CAP-AC-013: "Post-Task folding atomically creates one answer-candidate reference and advances an all-succeeded Run to criticizing, or atomically fails the Run/work after exhausted Task attempts; replay, cancellation, restart, and ambiguous sink outputs never duplicate or invent terminal state."
+  AO-CAP-AC-014: "Only the valid run.review.v1 Lease owner can read protected Critic context and commit one structured critique; acceptance queues verification, a repairable blocking critique consumes one bounded revision and queues revision, and critical safety rejection or exhausted revision budget fails the Run without duplicate Critique, work, Event, Outbox, or budget consumption."
 
 test_ids:
   - AO-CAP-TC-001
@@ -84,6 +87,7 @@ test_ids:
   - AO-CAP-TC-011
   - AO-CAP-TC-012
   - AO-CAP-TC-013
+  - AO-CAP-TC-014
 
 documentation:
   action: update
@@ -98,7 +102,7 @@ documentation:
     - docs/adr/adr-002-durable-workflow-engine.md
     - docs/adr/adr-003-local-model-runtime-adapter.md
     - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
-  reason: "The explicit SQLite and accepted local-Runtime decisions change the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration/recovery design, and local inference boundary; Worker, Outbox, Routing, Plan, Task Attempt, and Runtime slices require exact lease, replay, loopback, streaming, cancellation, and safe-error contracts."
+  reason: "The explicit SQLite and accepted local-Runtime decisions change the authoritative store, concurrency model, queue/outbox writer, vector retrieval adapter, packaging prerequisites, migration/recovery design, and local inference boundary; Worker, Outbox, Routing, Plan, Task Attempt, Runtime, post-Task outcome, and Critic review slices require exact lease, replay, cancellation, revision-budget, rejection, and safe-error contracts."
   status: complete
   updated_docs:
     - docs/requirements-specification.md
@@ -159,6 +163,9 @@ phase_tasks:
     - id: SPEC-CAP-RUN-OUTCOME-010
       status: complete
       description: "Define deterministic post-Task Run success/failure, work-item completion, answer-candidate selection, Event/Outbox ordering, replay, cancellation, and restart behavior without inventing Critic/Judge semantics"
+    - id: SPEC-CAP-CRITIC-REVIEW-011
+      status: complete
+      description: "Define the bounded run.review.v1 Critic context/result, finding categories, revision budget, candidate rejection, Event/Outbox, cancellation, exact replay, and Verifier/Revision handoff without Judge or final-answer authority"
   implementation:
     - id: IMP-CAP-001
       status: in_progress
@@ -229,28 +236,40 @@ phase_tasks:
     - id: IMP-CAP-RUN-OUTCOME-022
       status: complete
       description: "Implement the approved deterministic post-Task Run outcome, work-item terminal state, bounded answer-candidate projection, exact replay, cancellation, and restart contract"
+    - id: IMP-CAP-CRITIC-REVIEW-023
+      status: complete
+      description: "Implement explicit run.review.v1 acquisition, protected critic-context-v1, provider-independent critic-result-v1 validation/persistence, revision-budget/rejection transitions, exact replay, and Verifier/Revision work handoff without invoking a Critic Model"
   review:
     - id: REV-CAP-001
-      status: pending
+      status: complete
       description: "Independently verify completeness, consistency, safety boundaries, and source fidelity"
   test:
     - id: TEST-CAP-001
-      status: pending
+      status: complete
       description: "Validate Markdown, links, identifiers, traceability, contracts, and cross-document coverage"
   human_verification:
     - id: HUM-CAP-001
-      status: pending
+      status: complete
       description: "Approve UX behavior, default settings, catalog policy, and learned-routing rollout boundaries"
 
-findings: []
+findings:
+  - id: RV-CRITIC-001
+    severity: Medium
+    location: "AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticReviewService.cs:251"
+    violated_requirement: "AO-CAP-AC-014, FR-AGT-014, detailed-design.md 10.4.1 exact replay and Local API Worker ownership/version invariants"
+    scenario: "After one valid Review Lease owner commits a Critic result, another authenticated Worker can submit the same work/run/candidate/findings and receive the stored response because Replay does not compare persisted CommittedByWorkerId. Replay also compares expected_run_version only with the stored response version, so after downstream Run transitions it can accept a version that is no longer the current or immediately prior Run version."
+    required_outcome: "Require persisted CommittedByWorkerId to equal request.WorkerId and validate expected_run_version against snapshot.Run.Version/current-or-prior semantics before returning the stored response. Add regression coverage for a different Worker and for a stale replay after a simulated downstream Run version advance, while preserving exact same-Worker response-loss/restart replay."
+    status: resolved
+    verification_evidence: "Independent Review confirmed CriticReviewService.cs:253-255 checks persisted CommittedByWorkerId and snapshot.Run.Version/current-minus-one in both normal persisted replay and post-commit-race replay paths. WorkerQueueApiTests.cs:872-891 proves same-Worker restart replay, different-Worker rejection, current-minus-one replay, and stale-version rejection; 4 focused Critic tests and all 143 solution tests passed with 1 explicit hardware-dependent test skipped."
+    implementation_response: "CriticReviewService.Replay now requires persisted CommittedByWorkerId equality and validates expected_run_version against snapshot.Run.Version/current-minus-one. The accepted/restart integration scenario now proves same-Worker replay, different-Worker rejection, current-minus-one replay after a simulated downstream version advance, and rejection of the older original version."
 defects: []
 
 loop_control:
-  phase_return_count: 0
+  phase_return_count: 2
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: "The completed Worker generation slice can terminate individual Task Attempts but the approved documents do not yet define the authoritative all-Tasks terminal fold into Run/work-item state or the bounded answer-candidate projection. The Human approved Specification return and an audited counter reset on 2026-08-28."
+  last_root_cause: "Review found that Critic exact replay validates the stored hash/candidate and stored response version but does not bind replay to the persisted committing Worker or the Run's current/current-minus-one version."
 
 specification_evidence:
   changed_files:
@@ -270,6 +289,9 @@ specification_evidence:
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
   checks:
+    - "PASS: SPEC-CAP-CRITIC-REVIEW-011 defines explicit Review work acquisition, protected critic-context-v1, structured critic-result-v1 findings, accepted/revision/rejected transitions, revision-budget exhaustion, ordered Event/Outbox, cancellation, concurrent exact replay, and restart without Critic Model, Verifier, Judge, or final-answer execution"
+    - "PASS: FR-AGT-014 and AC-034 align across requirements, Basic/Detailed Design, API, database, operations, and ADR-002"
+    - "PASS: affected Critic Markdown code fences are balanced and git diff --check reports no whitespace errors beyond repository line-ending conversion warnings"
     - "PASS: SPEC-CAP-RUN-OUTCOME-010 defines run-task-outcome-v1, all-Task terminal folding, unique DAG sink answer-candidate referencing, Task-attempt-exhaustion failure, work completion/failure, review-work creation, ordered Event/Outbox, exact replay, cancellation, and restart without bypassing Critic/Judge"
     - "PASS: FR-AGT-013 and AC-033 align across requirements, Basic/Detailed Design, API, database, operations, and ADR-002"
     - "PASS: affected Markdown code fences are balanced and git diff --check reports no whitespace errors beyond existing line-ending conversion warnings"
@@ -329,6 +351,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IConversationRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IIdempotencyStore.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ICriticReviewRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IPlanRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IOutboxRepository.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRoutingDecisionRepository.cs
@@ -342,6 +365,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlanCommitService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/TaskAttemptService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunTaskOutcomeService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticReviewService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Routing/RoutingDecisionService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/AiOrchestration.Infrastructure.Persistence.csproj
@@ -355,6 +379,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/008_task_attempt_execution.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/009_worker_generation_result.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/010_run_task_outcome.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/011_critic_review.sql
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteSchema.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqlitePersistenceException.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
@@ -562,6 +587,18 @@ implementation_evidence:
     - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors after Routing Decision integration"
     - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 90 tests with 0 failures: Domain 14, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 43"
     - "PASS: git -c core.whitespace=cr-at-eol diff --check reported no whitespace errors; existing repository line-ending conversion warnings remain unchanged"
+    - "PASS: targeted Critic, Run outcome, fresh-Schema, and Schema-v1 migration selection passed 9 integration tests with 0 failures"
+    - "PASS: scoped dotnet format AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx style --verify-no-changes --no-restore --include <Critic implementation/test files> completed with no style changes required"
+    - "PASS: final dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore completed with 0 warnings and 0 errors after Critic review integration"
+    - "PASS: final dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build passed 143 tests with 0 failures and 1 explicit real-Runtime hardware test skipped: Domain 19, Application 4, Contract 1, CLI 12, Desktop 15, Security 1, Integration 91"
+    - "PASS: final git diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged"
+    - "PASS: affected Critic Markdown fences are balanced, state.yaml contains no tab indentation, and Schema v11 migration/test markers are present"
+    - "PASS: RV-CRITIC-001 targeted Critic integration run passed all 4 tests after adding same-Worker restart replay, different-Worker rejection, current-minus-one replay, and stale downstream-version rejection assertions"
+    - "PASS: scoped dotnet format style --verify-no-changes completed for CriticReviewService.cs and WorkerQueueApiTests.cs"
+    - "PASS: RV-CRITIC-001 final dotnet build AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore --disable-build-servers --maxcpucount:1 completed with 0 warnings and 0 errors"
+    - "PASS: RV-CRITIC-001 final dotnet test AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore --disable-build-servers --maxcpucount:1 passed 143 tests with 0 failures and 1 explicit real-Runtime hardware test skipped"
+    - "PASS: RV-CRITIC-001 final git -c core.whitespace=cr-at-eol diff --check returned exit 0; repository line-ending conversion warnings remain unchanged"
+    - "PASS: no normative documentation change was required because the fix aligns production replay authorization with the already approved current/current-minus-one and Worker ownership contract"
   test_results:
     - "PASS: solution build completed with 0 warnings and 0 errors, including the x64 WinUI Desktop project"
     - "PASS: 24 automated tests passed: Domain 7, Application 2, Contract 1, Desktop 1, Security 1, Integration 12"
@@ -663,6 +700,15 @@ implementation_evidence:
     - "NOT RUN: sustained local-Runtime quality/performance/concurrency/crash recovery, actual Planner/Agent/Model/Tool execution, Artifact production, Run terminal transition, work-item completion/failure, separately launched Worker-process recovery, and final Human support approval"
     - "NOT RUN: interactive WinUI runtime, keyboard-only flow, high contrast, 200 percent scaling, narrow-width pane behavior, screen-reader announcements, CLI against a separately launched packaged Host, CLI image/system-prompt/log/auto-start features, Worker acquisition/model execution, routing/completion events, outbox dispatch, real image decoding/artifact storage, MSIX packaging, separately launched packaged-Host discovery, and Human verification"
     - "NOT RUN: disk-full, corrupt-database recovery, interrupted migration, Online Backup/Restore, clean-machine installation, and database/data/backup current-user ACL verification"
+    - "PASS: Schema v11 creates scoped app_critic_reviews replay authority and upgrades a simulated Schema v1 database idempotently without requiring a separately installed database service"
+    - "PASS: omitted Worker work_types remains execute-only; explicit run.review.v1 acquisition returns only criticizing Review work, preventing the existing execution Worker from consuming Critic work"
+    - "PASS: critic-context-v1 returns the leased candidate, original request, canonical Task requirements, and revision budget only through the protected endpoint"
+    - "PASS: critic-result-v1 validates finding keys/categories/severities and accepted/revision_required/rejected invariants before mutation; invalid accepted blocking findings return CRITIC_RESULT_SCHEMA_INVALID"
+    - "PASS: accepted Critic commits one Review, completes Review work, advances Run to verifying, and queues exactly one run.verify.v1; concurrent identical calls and post-restart retry replay the stored response exactly"
+    - "PASS: revision_required increments revision_count once and queues one run.revision.v1; identical replay does not consume budget again and a changed valid replay returns CRITIC_REVIEW_CONFLICT"
+    - "PASS: critical safety rejection fails the Run with critic_rejected and no next work; a revision request at max_revisions fails with revision_limit_exhausted and no next work"
+    - "PASS: Critic Event payloads exclude candidate/request text, finding keys/codes, revision instructions, Model, Prompt, and reasoning content"
+    - "PASS: Critic exact replay now returns the stored response only for the persisted committing Worker with a matching hash/Candidate and a current or immediately prior durable Run version; another Worker or an older version receives CRITIC_REVIEW_CONFLICT without durable mutation"
   transition_matrix:
     - "Create chat: no chat -> initial branch and version 0; writer ConversationService; repository transaction persists aggregate snapshot"
     - "Add prompt: version N -> version N+1 with append-only prompt row and current prompt pointer; one repository transaction"
@@ -757,6 +803,13 @@ implementation_evidence:
     - "Outbox terminal failure: permanent error or third failure -> safe error code plus attempt increment and failed_at commit; processed_at remains null and automatic selection stops"
     - "Outbox cancellation/restart: cancellation before notification -> no durable mutation; notification followed by acknowledgement interruption -> same Message ID may replay after restart and Consumer idempotency remains mandatory"
     - "Outbox concurrency/shutdown: one Local Host dispatcher serializes calls; async Host disposal cancels and awaits the loop before the SQLite writer is released"
+    - "Critic acquisition: omitted work_types -> run.execute.v1 only; explicit run.review.v1 plus Run=criticizing -> one leased Review item; another state/type -> no Review acquisition"
+    - "Critic context: active matching Review Lease/Worker/Run/version -> protected candidate/request/requirements/budget response; stale context, changed candidate, lost Lease, or cancellation -> conflict without mutation"
+    - "Critic accepted: schema-valid nonblocking findings -> one Review row, completed Review work, Run=verifying, one run.verify.v1, ordered public Events/Outbox, and exact concurrent/restart replay"
+    - "Critic revision: schema-valid blocking findings below budget -> increment revision_count once, Run=revising, one run.revision.v1; identical replay -> no second increment/work; changed replay -> CRITIC_REVIEW_CONFLICT"
+    - "Critic terminal failure: critical safety rejection -> failed/critic_rejected; blocking revision at budget limit -> failed/revision_limit_exhausted; both complete Review work and queue no next work"
+    - "Critic exact replay authorization: persisted Review plus matching committed Worker/hash/Candidate and expected Run version equal to the current or immediately prior durable Run version -> return the stored response without mutation"
+    - "Critic replay rejection: different Worker, changed hash/Candidate, or expected Run version older than current-minus-one -> CRITIC_REVIEW_CONFLICT with no Review/work/Run/Event/Outbox/revision-budget mutation"
     - "PASS: scoped dotnet format completed for the twelve Log contract, Host, Client, CLI, and test C# files"
     - "PASS: final dotnet build .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore completed with 0 warnings and 0 errors"
     - "PASS: final dotnet test .\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore passed all 72 tests, including 12 CLI and 29 integration tests"
@@ -786,7 +839,7 @@ implementation_evidence:
     - "MVP runtime Routing Decision recording now uses the built-in Global deterministic Policy and conservative Feature Schema v1; learned/shadow Policy promotion, Routing Outcome evaluation, and broader Policy lifecycle remain pending ADR-013."
     - "The exact deterministic scoring weights remain a versioned policy concern; the implemented policy consumes hard-filtered eligible candidates and applies deterministic ordering."
     - "Endpoint discovery is verified with a real loopback Kestrel listener and Windows ACLs inside the integration-test process; separately launched packaged-Host and clean-Windows-user verification remain pending."
-    - "Message append/edit/regeneration create durable accepted Runs; authenticated Worker acquisition/renewal advances them through deterministic Routing Decision, Provider-independent Plan/Task Attempt execution, explicitly enabled local Text generation, and deterministic post-Task folding. All-Task success now creates one bounded answer-candidate reference and queues review with Run=criticizing; exhausted Task failure terminates Run/work. Planner generation, Critic/Verifier/Judge execution, Artifact production, and final-answer publication remain pending."
+    - "Message append/edit/regeneration create durable accepted Runs; authenticated Worker acquisition/renewal advances them through deterministic Routing Decision, Provider-independent Plan/Task Attempt execution, explicitly enabled local Text generation, deterministic post-Task folding, and a provider-independent Critic context/result boundary. Critic Model invocation, revision execution, Verifier/Judge execution, Artifact production, and final-answer publication remain pending."
     - "The provider-independent local Runtime Port, loopback-only OpenAI-compatible Adapter, operator-run compatibility CLI, per-launch protected API-key Authorization, application-owned llama.cpp Supervisor, and explicitly configured Worker Text-generation/result-commit path are implemented. Pinned llama.cpp b10620 CPU x64 plus Qwen2.5-0.5B-Instruct Q4_K_M passed the separately enabled authenticated real Probe/Streaming boundary; the new Worker composition itself has deterministic fake-Runtime Host coverage but no real-Runtime end-to-end evidence. Packaged Host composition, Structured Output, VLM, Runtime-specific Reasoning, quality, sustained performance, concurrency, and crash recovery remain unapproved."
     - "The MVP Outbox sink is intentionally limited to a coalescing in-process wake-up Channel; downstream routing/event consumers must still query SQLite by Message ID and are not implemented in this slice."
     - "The typed Client is wired through endpoint discovery into the UI-framework-independent WinUI Chat surface, bounded text-only CLI interactive Chat, and redacted CLI Log query/follow; CLI image/system-prompt-file input and safe Host auto-start remain pending."
@@ -798,32 +851,79 @@ implementation_evidence:
     - "FTS/vector indexing is not implemented; the derived vector adapter remains gated by ADR-015."
 
 review_evidence:
-  reviewed_revision: null
-  documentation_checked: []
-  findings: []
-  recommendation: null
+  reviewed_revision: "788a9b0bc98d55abe1ec675267e7a24147b321cc plus the uncommitted IMP-CAP-CRITIC-REVIEW-023 working-tree slice"
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/evidence/runtime-compatibility-b10620-qwen2-5-0-5b-2026-08-28.md
+  findings:
+    - RV-CRITIC-001
+  recommendation: "handoff_to_test"
+  checks:
+    - "PASS: Critic state transitions, finding schema, revision budget, atomic Run/work/next-work/Event/Outbox persistence, public payload redaction, migration shape, and default execute-only acquisition conform to FR-AGT-014/AC-034 by static review."
+    - "PASS: dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --filter FullyQualifiedName~Critic passed 4 tests with 0 failures."
+    - "PASS: git diff --check reported no whitespace errors; repository-wide LF-to-CRLF conversion warnings remain unchanged."
+    - "FINDING RV-CRITIC-001: exact replay omits persisted Worker identity and uses stored response version rather than current Run version; existing tests do not cover either negative path."
+    - "RESOLVED RV-CRITIC-001: persisted Worker equality and snapshot.Run.Version current/current-minus-one validation are shared by normal and post-commit-race replay paths."
+    - "PASS: independently reran the 4 focused Critic integration tests; same-Worker restart replay, different-Worker rejection, current-minus-one replay, stale-version rejection, structured transitions, and non-duplication all passed."
+    - "PASS: independently reran the full solution test suite; 143 tests passed with 0 failures and 1 explicit real-Runtime hardware-dependent test skipped."
+    - "PASS: reviewed HEAD 788a9b0bc98d55abe1ec675267e7a24147b321cc plus the uncommitted Critic working-tree slice and git diff --check returned exit 0 with only repository line-ending conversion warnings."
+    - "PASS: no new Critical, High, Medium, or Low finding was identified; approved Critic behavior, existing normative documentation, and regression tests agree."
 
 test_evidence:
-  build_identity: null
-  environment: []
-  results: []
-  mandatory_not_run: []
+  build_identity: "788a9b0bc98d55abe1ec675267e7a24147b321cc plus the uncommitted IMP-CAP-CRITIC-REVIEW-023/RV-CRITIC-001 working-tree slice"
+  environment:
+    - "2026-08-30 Asia/Tokyo; Codex Test role"
+    - "Microsoft Windows NT 10.0.26200.0, X64"
+    - ".NET SDK 10.0.400; Debug configuration; build servers disabled; max CPU count 1"
+    - "Microsoft.Data.Sqlite integration tests use isolated temporary SQLite databases and the in-process authenticated loopback Local Host"
+  results:
+    - "PASS AO-CAP-TC-014 / FR-AGT-014 / AC-034 normal flow: accepted Critic persists one Review, completes review work, advances Run to verifying, queues one run.verify.v1, and preserves redacted ordered Event/Outbox state."
+    - "PASS AO-CAP-TC-014 boundary/invalid: invalid accepted blocking findings return CRITIC_RESULT_SCHEMA_INVALID without Review mutation; changed replay, different Worker, and stale Run version return CRITIC_REVIEW_CONFLICT."
+    - "PASS AO-CAP-TC-014 revision/retry budget: repairable blocking findings increment revision_count once and queue one run.revision.v1; exact replay does not consume the budget twice; exhausted budget fails with revision_limit_exhausted and no next work."
+    - "PASS AO-CAP-TC-014 safety failure: critical safety rejection fails with critic_rejected and creates no follow-up work."
+    - "PASS AO-CAP-TC-014 restart/concurrency/replay: concurrent identical commit and post-Host-restart same-Worker replay return the stored response once; current-minus-one replay remains valid after a simulated downstream Run version advance while the older version is rejected."
+    - "PASS AO-CAP-TC-014 security/privacy: default Worker acquisition remains execute-only; Review acquisition is explicit; protected Candidate/request/Finding fields do not appear in public Event payload assertions."
+    - "PASS AO-CAP-TC-014 SQLite compatibility: focused Critic plus fresh-Schema and Schema-v1-to-v11 migration selection passed 6 tests with 0 failures and 0 skipped."
+    - "PASS: dotnet build .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-restore --disable-build-servers --maxcpucount:1 completed with 0 warnings and 0 errors."
+    - "PASS: dotnet test .\\AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore --disable-build-servers --maxcpucount:1 passed 143 tests with 0 failures; 1 explicit real-Runtime hardware-dependent test was skipped."
+    - "PASS: affected Markdown fences, applicable Critic traceability markers, Schema v11 migration marker, state.yaml indentation, and git diff --check all passed; only repository LF-to-CRLF conversion warnings remain."
+  mandatory_not_run:
+    - "NOT RUN / not applicable to AO-CAP-TC-014: the explicit real llama.cpp hardware-dependent Supervisor test remains skipped because this bounded provider-independent Critic slice selects or invokes no Critic Model."
+    - "NOT RUN / excluded by approved scope: Critic Model invocation and schema repair, revision execution/new Candidate generation, Verifier, Judge, Approval, final-answer publication, interactive UX, packaging, backup/restore, disk-full/corruption, and clean-machine checks remain separate work-item boundaries or Human/environment evidence."
 
 human_evidence:
-  release_candidate: null
-  environments: []
-  measurements: []
-  decision: null
-  approver: null
-  approved_at: null
-  rationale: null
+  release_candidate: "788a9b0bc98d55abe1ec675267e7a24147b321cc plus the tested uncommitted IMP-CAP-CRITIC-REVIEW-023/RV-CRITIC-001 working-tree slice"
+  environments:
+    - "Local Windows x64 PC and current repository worktree; Visual Studio 18 Community Test Explorer; Debug/x64"
+    - ".NET SDK 10.0.400; Microsoft.Data.Sqlite tests used isolated temporary SQLite databases and the in-process authenticated loopback Local Host"
+    - "Human confirmation was received in the current Codex task after the Visual Studio GUI result and explicit excluded/Not Run boundary were presented"
+  measurements:
+    - "Visual Studio Test Explorer completed 144 tests in 8.6 seconds: 143 passed, 0 failed, and 1 explicit real-Runtime hardware-dependent test was skipped"
+    - "The tested solution build reported 0 warnings and 0 errors"
+  decision: "Approve"
+  approver: "Human (repository owner)"
+  approved_at: "2026-08-30 Asia/Tokyo"
+  rationale: "The Human explicitly confirmed completion after reviewing the identified worktree and Visual Studio test outcome. Approval is limited to the provider-independent run.review.v1 Critic slice and accepts the recorded excluded/Not Run boundaries; it does not convert those future slices into Pass or approve unexecuted Critic Model, Revision, Verifier, Judge, final-answer, packaging, recovery, or clean-machine behavior."
 
 handoff:
-  from_role: specification
-  to_role: implementation
-  gate_result: pass
+  from_role: human
+  to_role: none
+  gate_result: approve
   evidence_refs:
     - .agents/work-items/ao-capability-expansion-003/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticReviewService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/011_critic_review.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
     - docs/requirements-specification.md
     - docs/detailed-design.md
     - docs/api-and-external-integration-specification.md
@@ -836,15 +936,39 @@ handoff:
   unresolved:
     - "Complete advanced WinUI Chat actions for System Prompt authoring and image attachments without direct persistence dependencies; Chat Folder organization, existing prompt selection, immutable edit/regeneration branches, and responsive pane switching are implemented."
     - "Complete CLI image/system-prompt-file input and safe Host auto-start after ADR-012 and ADR-014 approve the corresponding security and lifecycle boundaries; bounded text Chat and redacted Log query/follow are implemented."
-    - "ADR-002/003, the Provider-independent Task Attempt boundary, loopback-only ILocalModelRuntime/OpenAI-compatible Adapter, redacted compatibility CLI, Human-approved authenticated llama.cpp Supervisor boundary, task-generation-result-v1 Worker Text generation, and run-task-outcome-v1 answer-candidate/failure folding are implemented; Planner generation and Critic/Verifier/Judge/final-answer orchestration remain separate slices."
+    - "ADR-002/003, the Provider-independent Task Attempt boundary, loopback-only ILocalModelRuntime/OpenAI-compatible Adapter, redacted compatibility CLI, Human-approved authenticated llama.cpp Supervisor boundary, task-generation-result-v1 Worker Text generation, run-task-outcome-v1 answer-candidate/failure folding, and provider-independent run.review.v1 context/result persistence are implemented; Critic Model invocation, Revision execution, Verifier/Judge, and final-answer orchestration remain separate slices."
     - "Create and approve ADR-012 for VLM limits/processing, ADR-013 for Routing Policy lifecycle, and ADR-014 for Startup Task lifecycle before the corresponding implementation slices."
     - "Approve ADR-015 candidate limit/vector adapter before the large-corpus RAG implementation slice; bounded exact search may proceed earlier."
     - "Execute disk-full, corrupt-database, migration interruption, Online Backup/Restore, database/data/backup current-user ACL, and clean-machine packaging tests before approving persistence behavior."
-  first_next_action: "Before production review-work consumption begins, Specification should define the bounded run.review.v1 Critic input/output, revision-budget, candidate rejection, Event/Outbox, cancellation, exact replay, and handoff boundary without granting Judge or final-answer authority."
+  first_next_action: "No further action is required for the approved provider-independent Critic slice. Any unresolved capability, excluded behavior, or recorded Not Run environment check must start or resume through a separately scoped work item and its normal Specification gate."
 
 progress_reporting:
-  current: "IMP-CAP-RUN-OUTCOME-022 is complete: Schema v10 and run-task-outcome-v1 atomically hand all-Task success to one answer candidate plus criticizing/review work, or fail Run/work after exhausted Task attempts; 139 tests pass with 0 failures, phase_return_count remains 0 after the Human-approved reset, and Planner/Critic/Verifier/Judge/final-answer work remains pending"
+  current: "Human approved the identified provider-independent Critic slice on 2026-08-30: Visual Studio executed 144 tests with 143 passed, 0 failed, and 1 explicit real-Runtime hardware test skipped; excluded future slices and prior Not Run evidence remain unchanged"
   history:
+    - phase: human_verification
+      result: approve
+      summary: "The Human explicitly confirmed verification complete for HEAD 788a9b0bc98d55abe1ec675267e7a24147b321cc plus the tested uncommitted Critic working-tree slice after Visual Studio reported 143 passed, 0 failed, and 1 explicit hardware-dependent skip. Approval is scoped to the provider-independent run.review.v1 Critic slice and preserves all excluded/Not Run boundaries."
+    - phase: test
+      result: pass
+      summary: "Executed AO-CAP-TC-014 normal, invalid, revision-budget, safety-rejection, concurrency, restart, Worker-ownership, current/prior/stale-version, privacy, and Schema v11 scenarios. Six focused integration tests and all 143 solution tests passed; build/static checks passed and one provider-independent-slice-inapplicable real-Runtime hardware test remained explicitly skipped."
+    - phase: review
+      result: pass
+      summary: "Resolved RV-CRITIC-001 after static verification of both replay call paths and independent execution of focused/full tests. Different-Worker and stale-version requests are rejected, same-Worker restart/current-minus-one replay remains valid, 143 tests passed with one explicit hardware skip, and no additional finding blocks Test."
+    - phase: implementation
+      result: pass_pending_independent_review
+      summary: "Corrected RV-CRITIC-001 by enforcing persisted Worker ownership and current/current-minus-one durable Run version on Critic exact replay. Added different-Worker, downstream current-minus-one, and stale-version regression assertions while preserving same-Worker restart replay; build passed with 0 warnings/errors and 143 tests passed with one explicit hardware test skipped."
+    - phase: review
+      result: returned_to_implementation
+      summary: "Reviewed FR-AGT-014/AC-034, Critic contracts, SQLite transaction/migration, public-event redaction, and focused tests. State transitions and atomic persistence conform, but RV-CRITIC-001 (Medium) remains open because exact replay omits the persisted Worker identity and current Run-version boundary; Test handoff is not approved."
+    - phase: implementation
+      result: pass
+      summary: "Completed IMP-CAP-CRITIC-REVIEW-023 with execute-only default acquisition, explicit run.review.v1 leasing, protected critic-context-v1, Schema v11 Critic replay authority, structured result validation, atomic accepted/revision/rejected transitions, revision-budget enforcement, redacted ordered Event/Outbox, and exact concurrent/restart replay. Final build passed with 0 warnings/errors; 143 tests passed and one opt-in real-Runtime hardware case remained explicitly skipped."
+    - phase: specification
+      result: pass
+      summary: "Defined explicit run.review.v1 acquisition, protected critic-context-v1, provider-independent critic-result-v1 findings, accepted-to-verifying, bounded revision-to-revising, critical rejection/revision-limit failure, ordered Event/Outbox, exact replay, cancellation, and restart. FR-AGT-014/AC-034 and affected normative documents are synchronized; Critic Model, Revision execution, Verifier, Judge, and final answer remain excluded."
+    - phase: implementation
+      result: returned_to_specification_with_human_direction
+      summary: "The Human directed the previously reported next action on 2026-08-29. The return from Implementation to Specification is audited as phase_return_count 1 from the reset baseline, and SPEC-CAP-CRITIC-REVIEW-011 owns the previously missing Review contract."
     - phase: implementation
       result: in_progress
       summary: "Completed IMP-CAP-RUN-OUTCOME-022 with Schema v10 Candidate/Outcome replay authority, unique-sink public-result referencing, atomic criticizing/review-work handoff, exhausted-Task Run/work failure, ordered Event/Outbox, concurrent exact replay, cancellation authority, typed Client/Worker wiring, and fail-closed ambiguous candidates. Final build passed with 0 warnings/errors; 139 tests passed and one opt-in real-Runtime hardware case remained explicitly skipped."

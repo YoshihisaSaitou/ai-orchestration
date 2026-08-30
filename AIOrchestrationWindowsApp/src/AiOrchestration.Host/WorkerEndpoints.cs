@@ -16,6 +16,8 @@ public static class WorkerEndpoints
         app.MapPost("/api/v1/worker/work-items/{workItemId}/tasks/acquire", AcquireTaskAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/task-attempts/{attemptId}/complete", CompleteTaskAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/run-outcome", CommitRunOutcomeAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/context", GetCriticContextAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/result", CommitCriticResultAsync);
     }
 
     private static async Task<IResult> AcquireAsync(
@@ -74,6 +76,20 @@ public static class WorkerEndpoints
         string workItemId,
         WorkerRunOutcomeRequestV1 request,
         RunTaskOutcomeService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> GetCriticContextAsync(
+        string workItemId,
+        WorkerCriticContextRequestV1 request,
+        CriticReviewService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.GetContextAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> CommitCriticResultAsync(
+        string workItemId,
+        WorkerCriticResultRequestV1 request,
+        CriticReviewService service,
         CancellationToken cancellationToken) =>
         Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
 }

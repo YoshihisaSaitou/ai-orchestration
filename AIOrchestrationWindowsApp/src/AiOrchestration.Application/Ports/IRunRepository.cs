@@ -21,6 +21,7 @@ public interface IRunRepository
 
     Task<RunWorkLease?> TryAcquireRunWorkAsync(
         string workerId,
+        IReadOnlyList<string> workTypes,
         DateTimeOffset acquiredAt,
         DateTimeOffset leaseExpiresAt,
         CancellationToken cancellationToken);

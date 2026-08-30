@@ -91,6 +91,8 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next, IRedactedLogSto
           TaskAttemptConflictException item => (StatusCodes.Status409Conflict, "TASK_ATTEMPT_CONFLICT", item.Message, false),
           TaskResultSchemaException item => (StatusCodes.Status422UnprocessableEntity, "TASK_RESULT_SCHEMA_INVALID", item.Message, false),
           RunOutcomeConflictException item => (StatusCodes.Status409Conflict, item.Code, item.Message, item.Code == "RUN_OUTCOME_NOT_READY"),
+          CriticReviewConflictException item => (StatusCodes.Status409Conflict, item.Code, item.Message, false),
+          CriticResultSchemaException item => (StatusCodes.Status422UnprocessableEntity, "CRITIC_RESULT_SCHEMA_INVALID", item.Message, false),
           ConcurrencyConflictException item => (StatusCodes.Status409Conflict, "CONCURRENCY_CONFLICT", item.Message, false),
           DomainException item when item.Code is "PLAN_CAPABILITY_UNAVAILABLE" or "PLAN_SAFETY_POLICY_UNAVAILABLE" =>
               (StatusCodes.Status409Conflict, item.Code, item.Message, false),

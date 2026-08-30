@@ -668,8 +668,12 @@ Enabled時はSupervisorがProcess/key fileを所有し、認証済みProbeが成
 16. Task取得がnullで全Task成功なら、DAG終端Taskが1件で、その最新成功Attemptが公開生成結果を持つことを確認する。複数終端や本文なしを手動選択・DB更新で回避しない。
 17. Outcome commit後は、成功時にexecute work=`completed`、Run=`criticizing`、Candidate参照1件、review work 1件、`answer.candidate.created.v1`から`run.phase.changed.v1`の順になっていることを確認する。失敗時はRun/work=`failed`、残Task取消、Candidate/review workなしを確認する。
 18. Outcome応答断は`app_run_task_outcomes`の同じCanonical hash/保存ResponseだけをReplayし、Candidate、Review work、Event、Outbox件数が増えないことを確認する。
-16. `MODEL_RUNTIME_NOT_CONFIGURED`ではModelを自動Download/Installせず、明示設定済みSupervisor/Model IDを確認する。`MODEL_REASONING_MODE_UNSUPPORTED`は`model_default`へ黙って変更しない。
-17. `task-generation-result-v1`成功時は公開出力が1..32768文字、`worker-task-text-v1`、非負Usage、Hash一致であることを確認し、本文をEvent/Outbox/SSE/診断Bundleへ複製しない。
+19. `criticizing`で停止している場合は`run.review.v1`のstate/Lease/attempt、Candidate source/hash、Run versionを確認し、Candidate本文やFinding instructionを通常Logへ出さない。
+20. Critic Contextは有効Review Lease所有者だけが取得し、元Request/Candidate/Task要件がEvent/Outbox/SSEへ混入していないことを確認する。
+21. Critic commit後は`critic.review.recorded.v1`がPhase/Failure Eventより先であることを確認する。Acceptedは`verifying`とverify work、修正要求はrevision count増加と`revising`/revision work、重大Safety拒否または予算枯渇はRun failedかつ次workなしでなければならない。
+22. Critic応答断または同時再送は`app_critic_reviews.review_hash/response_json`だけからReplayし、Review row、次work、Event、Outbox、revision countを増やさない。取消/Lease喪失後に手動DB更新でCommitを通さない。
+23. `MODEL_RUNTIME_NOT_CONFIGURED`ではModelを自動Download/Installせず、明示設定済みSupervisor/Model IDを確認する。`MODEL_REASONING_MODE_UNSUPPORTED`は`model_default`へ黙って変更しない。
+24. `task-generation-result-v1`成功時は公開出力が1..32768文字、`worker-task-text-v1`、非負Usage、Hash一致であることを確認し、本文をEvent/Outbox/SSE/診断Bundleへ複製しない。
 
 ### 17.5 Outbox delivery does not progress
 

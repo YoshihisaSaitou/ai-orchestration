@@ -21,9 +21,13 @@ public sealed class WorkerQueueService(
         CancellationToken cancellationToken)
     {
         Validate(request);
+        var workTypes = request.WorkTypes is null or { Count: 0 }
+            ? new[] { "run.execute.v1" }
+            : request.WorkTypes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var now = clock.UtcNow;
         var lease = await repository.TryAcquireRunWorkAsync(
             request.WorkerId,
+            workTypes,
             now,
             now.AddSeconds(request.LeaseDurationSeconds),
             cancellationToken);
@@ -133,6 +137,13 @@ public sealed class WorkerQueueService(
             throw new ArgumentOutOfRangeException(
                 nameof(request),
                 $"lease_duration_seconds must be between {MinimumLeaseSeconds} and {MaximumLeaseSeconds}.");
+        }
+
+        if (request.WorkTypes is { Count: > 2 }
+            || request.WorkTypes is not null && request.WorkTypes.Any(
+                workType => workType is not "run.execute.v1" and not "run.review.v1"))
+        {
+            throw new ArgumentException("work_types may contain only run.execute.v1 and run.review.v1.", nameof(request));
         }
     }
 

@@ -32,7 +32,8 @@ public sealed record RunEventV1(
 
 public sealed record WorkerLeaseRequestV1(
     [property: JsonPropertyName("worker_id")] string WorkerId,
-    [property: JsonPropertyName("lease_duration_seconds")] int LeaseDurationSeconds);
+    [property: JsonPropertyName("lease_duration_seconds")] int LeaseDurationSeconds,
+    [property: JsonPropertyName("work_types")] IReadOnlyList<string>? WorkTypes = null);
 
 public sealed record WorkerAcquireResponseV1(
     [property: JsonPropertyName("work_item")] WorkerWorkItemV1? WorkItem);
@@ -168,3 +169,56 @@ public sealed record WorkerRunOutcomeResponseV1(
     [property: JsonPropertyName("outcome_hash")] string OutcomeHash,
     [property: JsonPropertyName("answer_candidate_id")] string? AnswerCandidateId,
     [property: JsonPropertyName("answer_candidate_output_hash")] string? AnswerCandidateOutputHash);
+
+public sealed record WorkerCriticContextRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion);
+
+public sealed record WorkerCriticRequirementV1(
+    [property: JsonPropertyName("task_key")] string TaskKey,
+    [property: JsonPropertyName("objective")] string Objective,
+    [property: JsonPropertyName("acceptance_criteria")] IReadOnlyList<string> AcceptanceCriteria);
+
+public sealed record WorkerCriticContextResponseV1(
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("answer_candidate_id")] string AnswerCandidateId,
+    [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
+    [property: JsonPropertyName("request_text")] string RequestText,
+    [property: JsonPropertyName("candidate_text")] string CandidateText,
+    [property: JsonPropertyName("requirements")] IReadOnlyList<WorkerCriticRequirementV1> Requirements,
+    [property: JsonPropertyName("revision_count")] int RevisionCount,
+    [property: JsonPropertyName("max_revisions")] int MaxRevisions);
+
+public sealed record WorkerCriticFindingV1(
+    [property: JsonPropertyName("finding_key")] string FindingKey,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("severity")] string Severity,
+    [property: JsonPropertyName("code")] string Code,
+    [property: JsonPropertyName("evidence_gap")] bool EvidenceGap,
+    [property: JsonPropertyName("revision_instruction")] string? RevisionInstruction = null);
+
+public sealed record WorkerCriticResultRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("answer_candidate_id")] string AnswerCandidateId,
+    [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
+    [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+    [property: JsonPropertyName("decision")] string Decision,
+    [property: JsonPropertyName("findings")] IReadOnlyList<WorkerCriticFindingV1> Findings);
+
+public sealed record WorkerCriticResultResponseV1(
+    [property: JsonPropertyName("review_id")] string ReviewId,
+    [property: JsonPropertyName("review_hash")] string ReviewHash,
+    [property: JsonPropertyName("decision")] string Decision,
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("revision_count")] int RevisionCount,
+    [property: JsonPropertyName("work_item_state")] string WorkItemState,
+    [property: JsonPropertyName("next_work_item_id")] string? NextWorkItemId,
+    [property: JsonPropertyName("next_work_type")] string? NextWorkType,
+    [property: JsonPropertyName("completion_reason")] string? CompletionReason);

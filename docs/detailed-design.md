@@ -445,6 +445,31 @@ Outcome hashはSchema Version、Run/work ID、Canonical順のTask ID/state/versi
 
 再試行はRun全体、Task、Tool Callの3階層で独立管理する。既定値はRun revision 2回、Task attempt 2回、Tool retry 2回とし、設定で縮小可能とする。上限は管理者設定を超えて増やせない。
 
+### 10.4.1 MVP Provider-independent Critic review contract
+
+このbounded SliceはCritic Modelを選択・起動せず、`run.review.v1`のLease保護Contextと構造化結果Commitだけを実装する。既存work acquisition requestへ任意`work_types`を追加し、省略時は`run.execute.v1`だけを選択する。`run.review.v1`を明示した取得だけがRun=`criticizing`のqueuedまたはLease失効running Review workを選択できるため、Critic実行未対応の既存Production WorkerはReview workを誤取得しない。
+
+`critic-context-v1`は有効なReview work Lease、Worker/Run/work scope、Run=`criticizing`、expected Run versionをLocal Host single writerで検査して返すread-only保護Contextである。Candidate ID/output hashとSource Attemptの公開出力、Run request Message本文、Canonical plan position順のTask key/objective/acceptance criteria、revision count/max revisionsを含む。正本Rowから都度構成し、別のContext本文を永続化しない。Context本文、Candidate本文、要件本文をEvent、Outbox、SSE、通常Log、診断Bundleへ複製しない。
+
+`critic-result-v1`はCandidate ID/hash、`decision=accepted|revision_required|rejected`と1..16件のFindingを持つ。Finding keyは一意な1..100文字ASCII英数字/`.`/`-`/`_`、categoryは`requirement|factual|logical|format|safety`、severityは`info|warning|blocking|critical`、codeは1..100文字safe code、evidence gapはbool、revision instructionはnullまたは1..1000文字とする。Canonical化はFinding key Ordinal順で、Field順を固定したJSONをSHA-256にする。`accepted`はblocking/critical Findingを許さない。`revision_required`はcriticalなし、1件以上のblocking Findingと全blocking FindingのInstructionを必須とする。`rejected`は1件以上のcritical safety Findingを必須とする。自由記述だけの結果、重複key、未知値、条件不一致を422 `CRITIC_RESULT_SCHEMA_INVALID`として永続化しない。
+
+CommitはLease/state/version/Candidate source/hashと既存Reviewを短いTransaction内で再検査する。`accepted`はRunを`verifying`へversion incrementし、current Review workを`completed`/Leaseなし、`run.verify.v1`を1件queuedとする。`revision_required`かつ`revision_count < max_revisions`はcountを1増やしRun=`revising`、Review work=`completed`、`run.revision.v1`を1件queuedとする。予算枯渇はRun=`failed`, `completion_reason=revision_limit_exhausted`、重大Safety `rejected`はRun=`failed`, `completion_reason=critic_rejected`、completed timestamp設定、Review work=`completed`、次workなしとする。CriticはFinal answerを採用せず、Human approvalを代替しない。
+
+`app_critic_reviews`、Run更新、Review work終端化、任意の次work、`critic.review.recorded.v1`、後続`run.phase.changed.v1`または`run.failed.v1`、各Outboxを同一TransactionでCommitする。Critic Eventの公開PayloadはReview/Candidate ID、decision、Finding件数、blocking/critical件数だけを含み、Finding code/本文/Instruction、Candidate本文、元Request、Model/Prompt/Reasoningを含めない。Phase/Failure Eventは必ずCritic Eventの後に採番する。
+
+Review hashはSchema、work/Run/Candidate ID、Candidate output hash、decision、Canonical Findingsを固定Field順でHashする。同じwork/Run/Candidate、同じhash、現在または直前Run versionの再送は保存済みResponseを返し、revision count、Review、work、Event、Outboxを増やさない。Hash違いは409 `CRITIC_REVIEW_CONFLICT`、Candidate/version/state不一致は409 `CRITIC_CONTEXT_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`とする。Commit前停止はLease失効後に同じContextから再評価し、Commit後Response前停止は保存ReviewからExact replayする。Run取消が先にCommitした場合は取消Authorityを維持する。
+
+| Before | Trigger | Durable outcome | Retry/recovery |
+|---|---|---|---|
+| criticizing + valid Review Lease | context request | no mutation; protected canonical Context | repeatable read while Lease/state/version match |
+| criticizing + accepted critique | result commit | Review + Run=`verifying` + review work completed + verify work queued + ordered Event/Outbox | exact review replay |
+| criticizing + revision required + budget available | result commit | Review + revision count increment + Run=`revising` + revision work queued + ordered Event/Outbox | exact replay does not consume budget twice |
+| criticizing + revision required + budget exhausted | result commit | Review + Run=`failed(revision_limit_exhausted)` + no next work | exact review replay |
+| criticizing + critical safety rejection | result commit | Review + Run=`failed(critic_rejected)` + no next work | exact review replay |
+| cancelled/terminal Run, changed Candidate, or lost Lease | context/result request | no mutation | cancellation/version/Lease authority wins |
+
+Critic Model Prompt/Adapter、1回のSchema repair、`run.revision.v1`実行、新Candidate作成、Verifier、Judge、Approval、公開最終回答はこのSliceで開始しない。
+
 ## 11. Agent contracts
 
 ### 11.1 Common agent input

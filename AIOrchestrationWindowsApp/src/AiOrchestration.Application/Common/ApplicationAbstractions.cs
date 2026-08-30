@@ -48,3 +48,10 @@ public sealed class RunOutcomeConflictException(string code, string message) : E
 {
     public string Code { get; } = code;
 }
+
+public sealed class CriticReviewConflictException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
+public sealed class CriticResultSchemaException(string message) : Exception(message);

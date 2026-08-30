@@ -20,7 +20,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(10, secondHealth.UserVersion);
+        Assert.Equal(11, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -61,7 +61,7 @@ public sealed class SqliteConversationRepositoryTests
     }
 
     [Fact]
-    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionTen()
+    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionEleven()
     {
         await using var database = await TempSqliteDatabase.CreateAsync();
         await using (var connection = new SqliteConnection(database.ConnectionString))
@@ -69,6 +69,8 @@ public sealed class SqliteConversationRepositoryTests
             await connection.OpenAsync();
             await using var downgrade = connection.CreateCommand();
             downgrade.CommandText = """
+                drop trigger trg_app_critic_reviews_scope_insert;
+                drop table app_critic_reviews;
                 drop index ux_ops_work_items_one_run_review;
                 drop table app_run_task_outcomes;
                 drop trigger trg_app_answer_candidates_scope_insert;
@@ -107,7 +109,7 @@ public sealed class SqliteConversationRepositoryTests
                     '004_chat_folders', '005_outbox_dispatch',
                     '006_routing_decision_execution', '007_task_plan_commit',
                     '008_task_attempt_execution', '009_worker_generation_result',
-                    '010_run_task_outcome');
+                    '010_run_task_outcome', '011_critic_review');
                 pragma user_version = 1;
                 """;
             await downgrade.ExecuteNonQueryAsync();
@@ -116,8 +118,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(10, health.UserVersion);
-        Assert.Equal(10, repeatedHealth.UserVersion);
+        Assert.Equal(11, health.UserVersion);
+        Assert.Equal(11, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();
@@ -130,9 +132,9 @@ public sealed class SqliteConversationRepositoryTests
                   'app_run_events', 'ops_outbox_messages', 'ops_work_items',
                   'routing_policy_deployments', 'app_run_plans', 'app_tasks',
                   'app_task_dependencies', 'app_task_attempts',
-                  'app_answer_candidates', 'app_run_task_outcomes')
+                  'app_answer_candidates', 'app_run_task_outcomes', 'app_critic_reviews')
             """;
-        Assert.Equal(13L, (long)(await command.ExecuteScalarAsync())!);
+        Assert.Equal(14L, (long)(await command.ExecuteScalarAsync())!);
     }
 
     [Fact]

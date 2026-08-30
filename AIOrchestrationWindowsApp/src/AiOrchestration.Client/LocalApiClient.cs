@@ -414,6 +414,30 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             cancellationToken);
 
+    public Task<LocalApiResponse<WorkerCriticContextResponseV1>> GetWorkerCriticContextAsync(
+        string workItemId,
+        WorkerCriticContextRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerCriticContextResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/critic/context",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerCriticResultResponseV1>> CommitWorkerCriticResultAsync(
+        string workItemId,
+        WorkerCriticResultRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerCriticResultResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/critic/result",
+            request,
+            null,
+            null,
+            cancellationToken);
+
     public async IAsyncEnumerable<RunEventV1> WatchRunEventsAsync(
         string runId,
         long afterSequence = 0,

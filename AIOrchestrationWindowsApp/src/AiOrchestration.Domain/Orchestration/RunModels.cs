@@ -99,7 +99,7 @@ public sealed class RunExecution
 
     public string? CompletionReason { get; private set; }
 
-    public int RevisionCount { get; }
+    public int RevisionCount { get; private set; }
 
     public int MaxRevisions { get; }
 
@@ -274,6 +274,52 @@ public sealed class RunExecution
         CompletedAt = timestamp;
         UpdatedAt = timestamp;
         Version++;
+    }
+
+    public void AcceptCritique(DateTimeOffset acceptedAt)
+    {
+        RequireCriticizing();
+        State = RunState.Verifying;
+        UpdatedAt = acceptedAt.ToUniversalTime();
+        Version++;
+    }
+
+    public void RequireRevision(DateTimeOffset requiredAt)
+    {
+        RequireCriticizing();
+        if (RevisionCount >= MaxRevisions)
+        {
+            throw new InvalidOperationException("The Run revision budget is exhausted.");
+        }
+
+        RevisionCount++;
+        State = RunState.Revising;
+        UpdatedAt = requiredAt.ToUniversalTime();
+        Version++;
+    }
+
+    public void FailCritique(string completionReason, DateTimeOffset failedAt)
+    {
+        RequireCriticizing();
+        if (completionReason is not "critic_rejected" and not "revision_limit_exhausted")
+        {
+            throw new ArgumentException("The Critic failure reason is invalid.", nameof(completionReason));
+        }
+
+        var timestamp = failedAt.ToUniversalTime();
+        State = RunState.Failed;
+        CompletionReason = completionReason;
+        CompletedAt = timestamp;
+        UpdatedAt = timestamp;
+        Version++;
+    }
+
+    private void RequireCriticizing()
+    {
+        if (State != RunState.Criticizing)
+        {
+            throw new InvalidOperationException("Only a criticizing Run can apply a Critic result.");
+        }
     }
 
     private static string ValidateReasoningMode(string value) => value switch

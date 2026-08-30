@@ -111,7 +111,9 @@ flowchart LR
 
 MVPの最初のWorker生成Sliceでは、Orchestrator Workerが認証済みLocal HostからTask Attemptと保護対象のTask実行入力を取得し、明示設定済みのApplication所有RuntimeへText生成だけを要求する。Model呼出し中もRun work Leaseを更新し、Lease喪失またはRun取消を検出した場合はCaller cancellationを伝播して結果をCommitしない。成功した公開Textまたは正規化された安全なErrorだけをLocal Hostへ返し、Local HostがSQLiteのTask/Attempt/Event/Outbox更新を所有する。
 
-このSliceは固定の`worker-task-text-v1` Prompt Template、`model_default`、Text-only、逐次1 Attemptに限定する。後続のTask outcome Sliceは、全Task成功時に唯一のDAG終端Taskの保存済み公開結果を回答候補として参照し、Runを`criticizing`へ渡す。Task試行上限失敗時だけRunを`failed`へ終端化する。VLM、Structured Output、Runtime固有Reasoning、Tool実行、Model自動Install/Download、Planner生成、Critic/Verifier/Judge実行、最終回答公開は後続Sliceとする。
+このSliceは固定の`worker-task-text-v1` Prompt Template、`model_default`、Text-only、逐次1 Attemptに限定する。後続のTask outcome Sliceは、全Task成功時に唯一のDAG終端Taskの保存済み公開結果を回答候補として参照し、Runを`criticizing`へ渡す。Task試行上限失敗時だけRunを`failed`へ終端化する。
+
+最初のCritic SliceはProvider非依存の`critic-context-v1`と`critic-result-v1`に限定する。Local Hostは`run.review.v1` Lease所有者へ、元Request、回答候補、Task要件を保護Contextとして返し、構造化FindingのCommit時にCritique、Run、current work、次work、Event、Outboxを1 Transactionで更新する。`accepted`は`verifying`、修正可能な`revision_required`はRun revision予算を1消費して`revising`、重大Safety拒否または予算枯渇は`failed`へ進む。Critic Model Prompt/実行、Revision実行、Verifier、Judge、最終回答公開は後続Sliceとする。
 
 ## 6. Process architecture
 

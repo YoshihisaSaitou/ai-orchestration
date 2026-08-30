@@ -157,6 +157,7 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-AGT-011 | Agent、Task、Tool、Workflow、Evaluation、Memoryを独立概念として扱う | Must |
 | FR-AGT-012 | WorkerのModel呼出しをTask Attemptの取得Commitと結果Commitの間でTransaction外実行し、Lease喪失・取消・再送を冪等に処理する | Must |
 | FR-AGT-013 | 全Taskが成功したRunは唯一のDAG終端Taskの公開生成結果を回答候補として永続参照し`criticizing`へ渡し、Task試行上限失敗はRun/work itemを一度だけ失敗終端化する | Must |
+| FR-AGT-014 | CriticはLeaseで保護された回答候補と要件Contextを読み、構造化Findingを一度だけ永続化し、受理時はVerifier、修正可能時は上限付きRevision、重大Safety拒否またはRevision上限時は失敗へ原子的に渡す | Must |
 
 ### 7.5 Complexity routing
 
@@ -436,6 +437,7 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 | AC-031 | RAGのVector IndexはSQLiteに保存したSource/Chunk/Embedding Metadataから再構築でき、Index欠損時も正本データを失わず明示的なDegraded状態になる |
 | AC-032 | `executing` RunのReady Taskを取得したWorkerが、Lease更新中に明示設定済みの認証済みLocal RuntimeでText生成し、公開結果または正規化ErrorをTask Attemptへ一度だけCommitでき、Lease喪失・取消・Process再起動では未確定Attemptを安全に再取得できる |
 | AC-033 | `executing` Runでrunning/ready Taskがなくなったとき、全Task成功かつ唯一のDAG終端Taskに公開生成結果があれば回答候補参照、`criticizing`遷移、現work完了、Review work作成を原子的に行い、Task失敗時は残Task取消、Run/work失敗を原子的に行う。未完了、候補曖昧、Lease喪失、取消、再送、再起動で重複候補/Event/Outbox/workを作らない |
+| AC-034 | `run.review.v1`の有効Lease所有者だけが保護された`critic-context-v1`を取得し、`critic-result-v1`をCommitできる。受理は`verifying`とVerify work、修正要求はRevision予算消費と`revising`/Revision work、重大Safety拒否または予算枯渇はRun失敗となり、取消、Lease喪失、同時再送、応答断、再起動でCritique、Event、Outbox、次workを重複しない |
 
 ## 13. Requirement priority
 

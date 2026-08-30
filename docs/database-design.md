@@ -404,6 +404,12 @@ Terminal commitは既存`task-result-v1`またはText生成用`task-generation-r
 
 `app_run_task_outcomes`は`id`, `work_item_id`, `run_id`, `committed_by_worker_id`, `outcome_schema_version='run-task-outcome-v1'`, `outcome_kind='review_pending|failed'`, `outcome_hash`, `answer_candidate_id` nullable, `response_json`, `created_at`を持ち、`run_id`と`work_item_id`をそれぞれUniqueとする。Outcome hashとResponseはCommit後Response断のExact replay正本である。成功OutcomeはCandidate、Run=`criticizing`、current work=`completed`、`run.review.v1` work、Event/Outboxを同一Transactionで作る。失敗Outcomeは残Task取消、Run/work=`failed`、Event/Outboxを同一Transactionで作り、Candidate/Review workを作らない。
 
+### 9.5.2 `app.critic_reviews`
+
+`app_critic_reviews`は`id`, `project_id`, `run_id`, `work_item_id`, `answer_candidate_id`, `committed_by_worker_id`, `result_schema_version='critic-result-v1'`, `decision='accepted|revision_required|rejected'`, `findings_json`, `review_hash`, `response_json`, `next_work_item_id` nullable, `created_at`を持ち、`work_item_id`をUniqueとする。`findings_json`は1..16件のCanonical finding配列で、`finding_key`, `category`, `severity`, `code`, `evidence_gap`, 任意の`revision_instruction`を保持する。Instruction本文は保護対象であり公開Event/Outboxへ複製しない。
+
+Critic ContextはRun request Message、Candidate source Attempt、Plan/Taskの正本から都度構成し、別のContext本文Rowへ複製しない。Critic commitはReview row、Run state/version/revision count、current `run.review.v1` work終端化、任意の`run.verify.v1`または`run.revision.v1` work、`critic.review.recorded.v1`と後続Phase/Failure Event/Outboxを同一Transactionで保存する。`accepted`はRun=`verifying`、`revision_required`かつ`revision_count < max_revisions`はcountを1増やしてRun=`revising`、重大Safety `rejected`は`completion_reason=critic_rejected`、Revision予算枯渇は`completion_reason=revision_limit_exhausted`でRun=`failed`とする。Review hash/Responseは同時再送と応答断のExact replay正本である。
+
 ### 9.6 `app.checkpoints`
 
 | Column | Type | Description |

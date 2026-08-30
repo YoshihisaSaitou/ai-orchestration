@@ -401,6 +401,14 @@ Post-Task outcomeは`POST /api/v1/worker/work-items/{work_item_id}/run-outcome`�
 
 Task失敗が1件以上なら残る`pending|ready` Taskを取消し、Run=`failed`, `completion_reason=task_attempts_exhausted`、work=`failed`として、回答候補/Review workを作らない。running/ready Taskまたは失敗のないpending Taskが残る場合は409 `RUN_OUTCOME_NOT_READY`、終端Taskが0/複数なら409 `RUN_ANSWER_CANDIDATE_AMBIGUOUS`、終端Taskに有効な公開生成結果がなければ409 `RUN_ANSWER_CANDIDATE_UNAVAILABLE`とする。成功Eventは`answer.candidate.created.v1`の後に`run.phase.changed.v1`、失敗Eventは取消Taskの`task.state.changed.v1`後に`run.failed.v1`を追加し、それぞれ対応Outboxを同一TransactionでCommitする。公開Payloadに本文、Model ID、Prompt、Reasoningを含めない。同じCanonical outcomeの再送は保存済みResponseを返し、Hash違いは409 `RUN_OUTCOME_CONFLICT`とする。
 
+Review work取得は既存`POST /api/v1/worker/work-items/acquire`の任意`work_types`へ`run.review.v1`を明示する。省略時は互換性のため`run.execute.v1`だけを対象とし、既存Production Workerが未実装Reviewを誤取得しない。`run.review.v1`はRun=`criticizing`のqueuedまたはLease失効running workだけを取得できる。
+
+`POST /api/v1/worker/work-items/{work_item_id}/critic/context`へ`worker_id`, `run_id`, `expected_run_version`, `context_schema_version=critic-context-v1`を送る。有効Review Lease、Run=`criticizing`、Version、Candidate scope/hashを再検査し、保護ResponseとしてCandidate ID/hash/公開本文、元Request本文、Canonical Task順のTask key/objective/acceptance criteria、`revision_count`, `max_revisions`を返す。この本文群は通常Log、Event、Outbox、SSE、診断Bundleへ複製しない。Context取得は永続状態を変更しない。
+
+`POST /api/v1/worker/work-items/{work_item_id}/critic/result`は`worker_id`, `run_id`, `expected_run_version`, `answer_candidate_id`, `answer_candidate_output_hash`, `result_schema_version=critic-result-v1`, `decision`, `findings`を受ける。Findingは1..16件、`finding_key`は一意な1..100文字safe key、`category=requirement|factual|logical|format|safety`, `severity=info|warning|blocking|critical`, `code`は1..100文字safe code、`evidence_gap`はbool、`revision_instruction`はnullまたは1..1000文字とする。`accepted`はblocking/critical Finding禁止、`revision_required`は1件以上のblocking Findingと各blocking FindingのInstructionを必須かつcritical禁止、`rejected`は1件以上の`category=safety,severity=critical`を必須とする。
+
+CommitはCritiqueを保存し、`accepted`ならRun=`verifying`、review work=`completed`、`run.verify.v1`をqueuedとする。`revision_required`かつ`revision_count < max_revisions`ならcountを1増やしRun=`revising`、review work=`completed`、`run.revision.v1`をqueuedとする。予算枯渇ならRun=`failed`, `completion_reason=revision_limit_exhausted`、重大Safety `rejected`ならRun=`failed`, `completion_reason=critic_rejected`とし、いずれもreview workは`completed`、次workは作らない。`critic.review.recorded.v1`を先に、`run.phase.changed.v1`または`run.failed.v1`を後に同一TransactionでEvent/Outboxへ追加し、Finding本文/Instruction/Candidate本文/Model/Prompt/Reasoningを公開Payloadへ含めない。同じCanonical review hashの再送は保存Responseを返し、Hash違いは409 `CRITIC_REVIEW_CONFLICT`、Schema不正は422 `CRITIC_RESULT_SCHEMA_INVALID`、Context不一致は409 `CRITIC_CONTEXT_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`とする。Run取消が先にCommitした場合は取消Authorityを維持する。
+
 ## 7. Approval API
 
 | Method | Path | Purpose |

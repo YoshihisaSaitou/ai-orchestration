@@ -23,6 +23,8 @@ The first Worker generation slice uses the same Attempt as the generation idempo
 
 The bounded post-Task fold remains Local Host-owned. When all Tasks succeed, exactly one DAG sink with a successful public generation result becomes a persisted answer-candidate reference; the Run advances only to `criticizing`, the execution work completes, and one review work item is queued atomically. This does not bypass Critic, Verifier, Judge, or final-answer authority. When a Task exhausts its attempts, remaining nonrunning Tasks are cancelled and the Run/execution work fail atomically. A versioned Run-task outcome row is the exact replay authority for response-loss recovery.
 
+The first Critic boundary is also Local Host-owned and provider-independent. A Worker must explicitly acquire `run.review.v1`; default execution acquisition does not consume Review work. The valid lease owner may read a protected, derived `critic-context-v1` and commit one canonical `critic-result-v1`. Accepted critique queues verification, a repairable blocking critique consumes one bounded Run revision and queues revision, and a critical safety rejection or exhausted revision budget fails the Run. Critique persistence, Run/work state, next work, Event, and Outbox are atomic, while protected text is excluded from public payloads. Model invocation, revision execution, verification, judging, and final-answer publication remain separate boundaries.
+
 ## Consequences
 
 - Workflow behavior is deterministic and recoverable from the SQLite source of truth.
