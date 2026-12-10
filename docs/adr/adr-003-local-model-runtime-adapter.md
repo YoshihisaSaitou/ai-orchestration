@@ -31,7 +31,15 @@ The application starts `llama-server` only with explicit argument-list entries, 
 
 The first Worker generation consumer is limited to an explicitly enabled application-owned Supervisor, one explicitly configured Runtime Model ID, Text streaming, `model_default`, no JSON Schema, and bounded output/deadline settings. It never installs, downloads, selects a fallback model, or changes Runtime-specific Reasoning controls. Task/Prompt bodies and public output are excluded from Adapter logs; the Worker commits only the bounded public result or a normalized safe error through the authenticated Local Host workflow port.
 
+The first Planner consumer reuses that authenticated application-owned Runtime and remains prompt-constrained because structured-output capability is not yet approved for the adapter. It requests JSON-only `task-plan-v1`, applies strict local parsing and the existing Host DAG/policy validation, and permits at most one repair generation within one total deadline. Planner and Task generation may share the owned Runtime only when their explicitly configured Model IDs match. This is orchestration-contract support, not real-model structured-output quality approval.
+
+The first Critic consumer follows the same prompt-constrained boundary: it reads lease-protected `critic-context-v1`, separates the request, candidate, and per-Task requirements into bounded messages, requests JSON-only `critic-result-v1`, applies the existing decision/finding validation, and permits at most one structural repair within one total deadline. Invalid output, oversized context, and normalized Runtime failure use a distinct durable generation-failure path and are never represented as a safety rejection. One Worker process may share the owned Runtime only when every enabled Planner, Task, and Critic Model ID matches; a dedicated Critic Worker process may use a different explicit model. This is orchestration-contract evidence, not real-model Critic quality approval.
+
+For the application-owned llama.cpp runtime, the adapter validates the Critic's logical messages and size limits before serializing them. Some GGUF chat templates require alternating user and assistant turns. For initial and repair requests, consecutive Critic messages from the same user or assistant role are serialized as a single turn, with their complete texts in order separated by blank lines. System instructions retain their own role. The schema, deadline, validation and publication rules apply to both requests.
+
 ## Consequences
+
+The managed llama.cpp adapter includes a per-request `reasoning_budget_tokens` limit for the Judge's structured generation. This reserves part of the existing total token budget for the score object on thinking models. The model retains its default reasoning mode. Private tokens are discarded at the adapter boundary.
 
 - Domain and Application remain independent of a concrete Runtime SDK and model family.
 - Users must install or select a supported local Runtime until a later ADR approves a bundled implementation.

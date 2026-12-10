@@ -1,0 +1,31 @@
+work_item_id: AO-LIBRARY-CHAT-009
+summary: Installed model switching and chat lifecycle
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-MDL-027, FR-CHT-013]
+acceptance_criteria: [LIB-1 list existing complete offline installs and verify hashes, LIB-2 switch between work items and restore on failure and restart, CHAT-1 rename and refresh versioned history, CHAT-2 confirmed archive hides chat and rejects active runs]
+test_ids: [LIB-1, LIB-2, CHAT-1, CHAT-2]
+documentation: {action: update, update_required: true, affected_docs: *docs, updated_docs: *docs, reason: New API and user operations, status: complete}
+decisions_needed: []
+risks: [Memory pressure, unsupported GGUF, concurrent writes]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Model library and chat controls], review: [Check recovery and concurrency], test: [Solution and runtime verification], human_verification: [Operational judgment]}
+findings: [RV-LC1 duplicate requirement ID corrected to FR-CHT-013 during review, RV-LC2 late worker completion after expiry, RV-LC3 distinguish identical file names across revisions]
+defects: [UI-LIB-1 native WinUI two-way selection recurses on equal selection when library opens and Desktop exits with stack overflow]
+loop_control: {phase_return_count: 2, same_cause_failure_count: 0}
+implementation_evidence:
+  changed_files: [ChatConversation.cs, IConversationRepository.cs, ConversationService.cs, SqliteConversationRepository.cs, ConversationEndpoints.cs, LocalApiClient.cs, LocalApiClient.ModelCatalog.cs, RuntimeStatus.cs, HubDownload.cs, InstalledModelLibrary.cs, LocalHostOptions.cs, LocalHostApplication.cs, GgufVariants.cs, ModelCatalogTests.cs, ModelCatalogEndpoints.cs, ModelSwitchQueue.cs, RuntimeModelRegistry.cs, SwitchableRuntime.cs, RuntimeStatusReporter.cs, OrchestrationWorker.cs, Orchestrator.Worker/Program.cs, ChatViewModel.cs, ChatViewModel.History.cs, ModelSearchViewModel.cs, MainWindow.xaml, MainWindow.xaml.cs, ModelSearchWindow.xaml, ModelSearchWindow.xaml.cs, InstalledModelSwitchTests.cs, RuntimeModelStatusTests.cs, LlamaCppRuntimeSupervisor.cs, CurrentModelViewModel.cs, LocalHostConversationApiTests.cs, ModelSearchViewModelTests.cs, ChatViewModelTests.cs, CliApplicationTests.cs, ConversationServiceTests.cs]
+  commands: ['dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/LibraryChat/', 'dotnet test integration project --filter InstalledModelSwitchTests or TitleAndArchivePersist', 'dotnet test desktop project --filter ChangingTitleAndDeleting or LibrarySelects']
+  test_results: [Final build zero warnings and errors, 3 integration and 2 presentation tests passed including actual native generation with switched model, Post-correction targeted integration suite 9 passed]
+review_evidence: {reviewed_revision: ed6f8ba plus AO-LIBRARY-CHAT-009 changes, recommendation: pass, findings: [RV-LC1 closed, RV-LC2 closed, RV-LC3 closed, UI-LIB-1 closed and auxiliary load guards approved]}
+test_evidence:
+  build_identity: ed6f8ba plus reviewed working tree, Debug bin/LibraryChatRelease on Windows x64
+  commands: ['dotnet build solution --no-restore -m:1 -p:OutputPath=bin/LibraryChatRelease/', 'dotnet test solution --no-build --no-restore -m:1 -p:OutputPath=bin/LibraryChatRelease/ with live catalog and real CPU runtime']
+  results: [Final build zero warnings and errors, Full solution 259 passed 0 failed and 1 pre-existing explicit skip, Native library on the target machine opened with two downloads and an explicitly labeled auxiliary GGUF and default selection, Real isolated switch generated output and restored previous model on failure and persisted across restart, Chat rename and logical delete verified through presentation and authenticated API against temporary SQLite database, Chat settings actions were enabled on a real opened conversation before final auxiliary-only correction, Final Host Worker Desktop running and connected using original 3B Qwen model]
+  mandatory_not_run: [Human visual accessibility and final release sign-off pending]
+human_evidence: {decision: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Verify visual usability on the deployed desktop and record human release decision}
+progress_reporting: {current: All three features deployed. Native library verified and automated integration suite passed. Human verification pending.}

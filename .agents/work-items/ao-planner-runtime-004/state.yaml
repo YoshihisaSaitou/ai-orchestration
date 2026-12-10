@@ -1,0 +1,472 @@
+work_item_id: AO-PLANNER-RUNTIME-004
+summary: "Integrate bounded local Planner Runtime generation with the existing task-plan-v1 validation and durable commit boundary"
+status: done
+current_phase: human_verification
+current_role: human
+
+initiated_by:
+  type: explicit_human_request
+  decision: "Implement Planner Runtime integration as the next feature."
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes:
+    - "The prior AO-CAPABILITY-EXPANSION-003 work-item artifacts were not modified by this Planner slice."
+
+profiles:
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-api.md
+  - .agents/profiles/local-model-runtime.md
+  - .agents/profiles/agent-orchestration.md
+  - .agents/profiles/sqlite-local-storage.md
+
+spec_refs:
+  - docs/requirements-specification.md
+  - docs/basic-design.md
+  - docs/detailed-design.md
+  - docs/api-and-external-integration-specification.md
+  - docs/database-design.md
+  - docs/operations-and-maintenance-guide.md
+  - docs/adr/adr-002-durable-workflow-engine.md
+  - docs/adr/adr-003-local-model-runtime-adapter.md
+
+requirements:
+  - AO-PLANNER-REQ-001
+
+acceptance_criteria:
+  - AO-PLANNER-AC-001
+  - AO-PLANNER-AC-002
+  - AO-PLANNER-AC-003
+  - AO-PLANNER-AC-004
+  - AO-PLANNER-AC-005
+
+acceptance_criteria_details:
+  AO-PLANNER-AC-001: "A valid planning Run and run.execute.v1 Lease yield protected planner-context-v1, one bounded local generation, strict task-plan-v1 parsing, existing Host validation, and an atomic planning-to-executing Plan commit without manual API use."
+  AO-PLANNER-AC-002: "The first structurally invalid model output receives at most one repair generation within the same total deadline; a second invalid output fails with PLANNER_INVALID_OUTPUT and creates no Plan or Task."
+  AO-PLANNER-AC-003: "Normalized Runtime failure and unsupported Reasoning fail the Run/work once with a safe code, one run.failed.v1 Event/Outbox pair, and no prompt, request, raw output, secret, or private reasoning in public data or logs."
+  AO-PLANNER-AC-004: "Run cancellation, Lease loss, Worker stop, or restart cancels in-flight generation and prevents stale Plan/failure commits; identical committed Plan or failure replay does not duplicate durable state."
+  AO-PLANNER-AC-005: "Planner and Task generation are independently opt-in, share one authenticated application-owned Runtime only with the same explicit Model ID, and fake-runtime success remains separate from real-runtime quality evidence."
+
+test_ids:
+  - AO-PLANNER-TC-001
+  - AO-PLANNER-TC-002
+  - AO-PLANNER-TC-003
+  - AO-PLANNER-TC-004
+  - AO-PLANNER-TC-005
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+  reason: "The existing documents explicitly exclude production Planner Runtime generation; the new model input, structured output, failure, lease, cancellation, replay, and operator configuration behavior must be normative before implementation."
+  status: complete
+  updated_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+
+decisions_needed: []
+risks:
+  - "Untrusted model output must not bypass task-plan-v1 validation or capability and safety gates."
+  - "Lease loss, cancellation, or restart during generation must not allow stale Plan commits or duplicate durable state."
+  - "Planner request and output bodies may contain protected user content and must not be copied into public events or logs."
+  - "Real-model structured-output quality remains environment-dependent and must not be inferred from fake-runtime tests."
+
+phase_tasks:
+  specification:
+    - id: SPEC-PLANNER-001
+      status: complete
+      description: "Define bounded local Planner generation input/output, validation, lease/cancellation/replay, configuration, errors, documentation, and acceptance evidence"
+  implementation:
+    - id: IMP-PLANNER-001
+      status: complete
+      description: "Implement Planner generation and durable task-plan-v1 commit through the authenticated Local Host"
+    - id: IMP-PLANNER-002
+      status: complete
+      description: "Correct the Desktop Debug launch/deployment configuration so Human verification does not run the MSIX Deployment Manager auto-initializer in an unpackaged process"
+  review:
+    - id: REV-PLANNER-001
+      status: complete
+      description: "Independently review Planner generation security, lifecycle, validation, and persistence boundaries"
+    - id: REV-PLANNER-002
+      status: complete
+      description: "Independently verify RV-PLANNER-001 cleanup, message bounds, recovery regression, and sibling Task generation path"
+    - id: REV-PLANNER-003
+      status: complete
+      description: "Independently verify HUM-PLANNER-DEF-001 Debug/Release packaging separation, auto-initializer exclusion, self-contained artifacts, launch profile guidance, and regression coverage"
+  test:
+    - id: TEST-PLANNER-001
+      status: complete
+      description: "Independently execute specified normal, failure, cancellation, replay, restart, and privacy scenarios"
+    - id: TEST-PLANNER-002
+      status: complete
+      description: "Independently execute the Desktop unpackaged Debug regression, real WinUI launch, and Release MSIX/signing checks after HUM-PLANNER-DEF-001"
+  human_verification:
+    - id: HUM-PLANNER-001
+      status: complete
+      description: "Verify an explicitly configured local Planner can advance a Chat Run from planning to executing without manual Plan API use"
+
+findings:
+  - id: RV-PLANNER-001
+    severity: High
+    title: "Planner generation exceptions can orphan Lease renewal and prevent recovery"
+    location:
+      - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs:186
+      - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs:197
+      - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs:212
+      - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlannerGenerationExecutor.cs:201
+      - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs:322
+    violated:
+      - AO-PLANNER-AC-002
+      - AO-PLANNER-AC-004
+      - FR-AGT-015
+      - "ADR-002 requirement that cancellation or Lease loss cancels generation and permits durable recovery"
+      - "Local Runtime contract limiting every input Message to 32768 characters"
+    reproducible_scenario: "Use a valid planning Run and Lease, then have the first Planner generation return a structurally invalid output large enough that the repair User Message exceeds 32768 characters (or use a request whose initial Planner User Message exceeds that limit). OpenAiCompatibleLocalModelRuntime.ValidateGeneration throws ArgumentException before streaming. GeneratePlanWithLeaseAsync then rethrows while awaiting generation before it cancels and awaits renewal; disposing the linked CancellationTokenSource does not signal cancellation, so the detached renewal loop can continue extending the work Lease. No safe Planner failure is committed and expiry-based recovery can remain unavailable."
+    required_outcome: "Cancel and await the renewal Task in a finally path for every generation outcome, including non-cancellation exceptions. Bound both initial and repair Planner Messages to the approved Runtime limits and convert any locally unrepresentable/invalid request into an approved safe terminal Planner outcome without leaving renewal active. Add deterministic regression coverage that forces this exception path, proves renewal stops, proves no stale Plan/failure commit occurs, and proves the work becomes recoverable after Lease expiry."
+    status: closed_verified
+    evidence:
+      - "Static control-flow inspection: cancellation is performed only after a successful await of the generation Task; the exceptional await at OrchestrationWorker.cs:212 bypasses lines 213-220."
+      - "Boundary inspection: Planner repair embeds up to 65536 output characters plus request/prefix in one User Message, while OpenAiCompatibleLocalModelRuntime rejects any Message over 32768 characters with ArgumentException."
+      - "Existing Planner tests exercise normal cancellation and short repair output but do not exercise a generation exception while Lease renewal is active or the 32768-character Runtime Message boundary."
+      - "Implementation fix: OrchestrationWorker.RunWithLeaseRenewalAsync now cancels and awaits renewal in finally for Planner and sibling Task generation success, cancellation, and exception paths."
+      - "Implementation fix: PlannerGenerationExecutor bounds every Runtime Message to 32768 characters, truncates invalid repair output, and safely returns PLANNER_INVALID_OUTPUT when the initial request cannot fit."
+      - "Regression evidence: 10 Planner-focused tests pass, including a delayed unexpected exception followed by Lease expiry and acquisition by a different Worker with no stale Plan or run.failed event."
+      - "Independent verification: shared RunWithLeaseRenewalAsync invokes both Planner and sibling Task operations inside try and unconditionally cancels/awaits renewal in finally, including synchronous delegate throw, faulted Task, success, and cancellation paths."
+      - "Independent verification: initial and repair Runtime Messages are bounded to 32768 characters; oversized initial request returns PLANNER_INVALID_OUTPUT without a Runtime call, and repair invalid output is truncated to remaining Message capacity."
+      - "Independent verification: targeted 30 tests and the full 154-test suite passed; the delayed unexpected-exception recovery test reacquired the planning work with another Worker after expiry and found no Plan or run.failed event."
+defects:
+  - id: HUM-PLANNER-DEF-001
+    classification: implementation_defect
+    status: closed_verified
+    title: "Desktop Unpackaged Debug executes the MSIX Deployment Manager auto-initializer"
+    observed: "During Visual Studio Human verification, expanding/initializing Microsoft.Windows.ApplicationModel.WindowsAppRuntime.DeploymentInitializeOptions produced a COMException before the WinUI window was created. The selected launch profile was Desktop (Unpackaged), while evaluated MSBuild properties remained WindowsPackageType=MSIX and WindowsAppSdkDeploymentManagerInitialize=true."
+    required_outcome: "Make the supported Debug launch explicitly unpackaged and Windows App SDK self-contained so it neither invokes the packaged Deployment Manager initializer nor depends on a separately registered Windows App Runtime. Preserve Release as signed self-contained MSIX and verify the effective MSBuild properties, complete solution build/tests, and a real Desktop launch."
+    evidence:
+      - "Independent Review: effective Debug x64 properties are WindowsPackageType=None, AppxPackage=false, WindowsAppSDKSelfContained=true, and SelfContained=true; Bootstrap and Deployment Manager initializer properties are unset."
+      - "Independent Review: effective Release x64 properties remain WindowsPackageType=MSIX, AppxPackage=true, WindowsAppSDKSelfContained=true, and SelfContained=true; the normative signed self-contained MSIX policy and package manifest Publisher remain present."
+      - "Independent Review: a complete isolated Debug x64 solution build passed with 0 warnings and 0 errors, and the Desktop output contained AiOrchestration.Desktop.exe/.dll, Microsoft.UI.Xaml.dll, Microsoft.WindowsAppRuntime.dll, coreclr.dll, and hostfxr.dll."
+      - "Independent Review: evaluated Debug Compile items and generated source inspection found no Deployment Manager or Bootstrap auto-initializer source compiled into the Desktop project."
+      - "Independent Review: launch profile names/commandName values and the operations guide consistently designate Project for Desktop (Unpackaged Debug) and MsixPackage for Desktop (Package - Release only)."
+      - "Independent Review accepted ProjectReferenceTests as a narrow source-level regression guard only; effective-property, artifact, package, and launch checks remain separate evidence and are not inferred from that test."
+
+loop_control:
+  phase_return_count: 2
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "The Desktop Unpackaged launch profile used an MSIX-compiled Debug executable, causing the packaged Deployment Manager WinRT initializer to run without package identity; the installed shared Windows App Runtime also did not satisfy the generated 2.4 minimum dependency."
+
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/Properties/launchSettings.json
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Common/ApplicationAbstractions.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IPlanRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlannerGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlannerService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalApiPipeline.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerGenerationExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerRuntimeIntegrationTests.cs
+  commands:
+    - "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-restore --filter FullyQualifiedName~Planner"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore"
+    - "git diff --check"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-restore --filter FullyQualifiedName~Planner (RV-PLANNER-001 fix)"
+    - "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore (RV-PLANNER-001 fix)"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore (RV-PLANNER-001 fix)"
+    - "dotnet msbuild AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj -getProperty:WindowsPackageType -getProperty:WindowsAppSdkBootstrapInitialize -getProperty:WindowsAppSdkDeploymentManagerInitialize -getProperty:WindowsAppSDKSelfContained -getProperty:SelfContained -getProperty:AppxPackage -p:Configuration=Debug -p:Platform=x64"
+    - "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug -p:Platform=x64 -p:BaseOutputPath=<isolated-temp-output> --no-restore -m:1"
+    - "Launch the isolated self-contained AiOrchestration.Desktop.exe for five seconds, verify Responding=true and a nonzero MainWindowHandle, then stop only that probe process"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore"
+    - "git diff --check -- <HUM-PLANNER-DEF-001 changed files>"
+  test_results:
+    - "Pass: solution build completed with 0 warnings and 0 errors."
+    - "Pass: 7 Planner-focused fake-Runtime unit/integration tests, including automatic Plan-to-Task execution."
+    - "Pass: final full suite 151 passed, 1 skipped, 0 failed across Domain, Application, Contract, Security, Desktop, CLI, and Integration projects."
+    - "Pass: git diff --check reported no whitespace errors; repository-wide LF/CRLF notices are pre-existing Git configuration warnings."
+    - "Pass: 10 Planner-focused tests after RV-PLANNER-001 fix; 0 failed."
+    - "Pass: post-fix solution build completed with 0 warnings and 0 errors."
+    - "Pass: post-fix full suite 154 passed, 1 skipped, 0 failed."
+    - "Pass: effective Debug properties are WindowsPackageType=None, AppxPackage=false, WindowsAppSDKSelfContained=true, SelfContained=true, with no Deployment Manager or Bootstrap auto-initializer enabled or compiled."
+    - "Pass: isolated complete Debug x64 solution build completed with 0 warnings and 0 errors while preserving the Human-owned Visual Studio process."
+    - "Pass: isolated self-contained Desktop launch remained alive and responsive and created a nonzero WinUI MainWindow handle; the DeploymentInitializeOptions COMException did not recur."
+    - "Pass: Desktop configuration regression suite 16 passed, 0 failed; final full suite 155 passed, 1 explicitly environment-dependent real-Runtime test skipped, 0 failed."
+    - "Pass: scoped git diff --check for HUM-PLANNER-DEF-001 files reported no whitespace error; unrelated Human-edited Worker launchSettings still has existing trailing-whitespace findings and was not modified."
+  transition_matrix_refs:
+    - AO-PLANNER-TRANSITION-MATRIX
+  known_limitations:
+    - "The authenticated real llama.cpp Runtime and an actual model were not started; fake-Runtime success is implementation evidence, not Planner quality evidence."
+    - "Independent Test passed; Human verification with an explicitly configured authenticated Runtime/model remains pending."
+    - "The previously running Visual Studio Desktop process still contains the old MSIX-compiled Debug image; Human must stop debugging, rebuild, and select Desktop (Unpackaged Debug) before re-verification."
+
+transition_matrix:
+  id: AO-PLANNER-TRANSITION-MATRIX
+  authoritative_writer: "Authenticated Local Host single SQLite writer; Planner model calls occur outside every transaction"
+  rows:
+    - "planning + valid execute Lease + valid generated Plan -> atomic Plan/Tasks/Dependencies + Run executing + ordered task/phase Event/Outbox"
+    - "planning + first invalid output -> no durable mutation; one repair generation inside the same deadline and Lease"
+    - "planning + second invalid output or normalized Runtime/Reasoning failure -> atomic Run failed + work failed + one run.failed.v1 Event/Outbox"
+    - "planning + cancellation/Lease loss/Worker stop during generation -> cancel Runtime call; no Plan/failure commit"
+    - "executing + identical Plan replay at current/current-minus-one version -> return persisted Snapshot; no duplicate rows/events/outbox"
+    - "failed + identical Planner failure replay at current/current-minus-one version -> return terminal Snapshot; no duplicate event/outbox"
+    - "changed Plan/error, stale version, wrong owner, expired Lease, or terminal cancellation -> reject without mutation"
+
+review_evidence:
+  reviewed_revision: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the uncommitted AO-PLANNER-RUNTIME-004 worktree files listed in implementation_evidence; unrelated pre-existing worktree changes were not attributed to this slice"
+  independence: "Review completed by delegated independent subagent; no Production code, tests, or normative documents were modified by Review."
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/database-design.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+  production_and_test_scope_checked:
+    - "All files listed in implementation_evidence.changed_files"
+    - "PlannerGenerationExecutor and PlannerService new files"
+    - "PlannerGenerationExecutorTests and PlannerRuntimeIntegrationTests new files"
+    - "Existing OpenAI-compatible Runtime Message validation and Run work Lease renewal behavior used by the Planner path"
+  checks:
+    - "Pass: dotnet --version -> 10.0.400"
+    - "Pass: dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore -> 0 warnings, 0 errors"
+    - "Pass: dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-restore --filter FullyQualifiedName~Planner|FullyQualifiedName~OpenAiCompatibleLocalModelRuntime -> 22 passed, 0 failed"
+    - "Pass: git diff --check -> no whitespace errors; only configured LF/CRLF conversion warnings"
+    - "Fail: exceptional Planner generation path does not unconditionally cancel/await Lease renewal"
+    - "Superseded after fix: independent control-flow re-review verified finally-based renewal cancellation/await for Planner and sibling Task generation, including synchronous delegate exceptions."
+    - "Pass: independent dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore -> 0 warnings, 0 errors"
+    - "Pass: independent targeted Planner/Worker generation/OpenAI Runtime tests -> 30 passed, 0 failed"
+    - "Pass: independent full solution tests -> 154 passed, 1 environment-dependent real-runtime test skipped, 0 failed"
+    - "Pass: independent git diff --check -> no whitespace errors; configured LF/CRLF conversion warnings only"
+    - "REV-PLANNER-003 Pass: independent MSBuild property evaluation for Debug x64 returned WindowsPackageType=None, AppxPackage=false, WindowsAppSDKSelfContained=true, SelfContained=true, and unset Bootstrap/Deployment Manager initializer properties."
+    - "REV-PLANNER-003 Pass: independent MSBuild property evaluation for Release x64 returned WindowsPackageType=MSIX, AppxPackage=true, WindowsAppSDKSelfContained=true, and SelfContained=true; signed self-contained MSIX remains the normative Release policy."
+    - "REV-PLANNER-003 Pass: complete isolated Debug x64 solution build finished with 0 warnings and 0 errors."
+    - "REV-PLANNER-003 Pass: isolated Desktop output included the native WinUI/Windows App SDK and .NET self-contained dependencies; evaluated Compile items/generated sources contained no Deployment Manager or Bootstrap auto-initializer source."
+    - "REV-PLANNER-003 Pass: launchSettings uses Project for Desktop (Unpackaged Debug) and MsixPackage for Desktop (Package - Release only), matching the operations guide."
+    - "REV-PLANNER-003 Pass with bounded limitation: ProjectReferenceTests is source-structure-sensitive but is an acceptable narrow regression guard because Review did not treat it as effective-MSBuild or runtime proof."
+    - "REV-PLANNER-003 Not Run: Review did not repeat the real Desktop launch because Implementation already recorded a responsive nonzero-window-handle launch and the parent directed the bounded Review to avoid additional long-running execution; independent Test owns this runtime recheck."
+    - "REV-PLANNER-003 Not Run: a signed Release MSIX package was not produced because no approved signing certificate/release artifact was configured; policy/effective MSIX properties passed, while package signature verification remains an environment-dependent Test action."
+    - "REV-PLANNER-003 Not Run: a fresh Desktop test run reached test discovery but did not complete within the bounded Review window; prior Implementation evidence remains 16 passed and independent Test must rerun it rather than Review promoting an incomplete run to Pass."
+    - "REV-PLANNER-003 Pass: scoped git diff --check found no whitespace error; Worker launchSettings SHA-256 remained 39248BF931EC90AD1E5370C9461293B1C61E5C07A4CD3044382CF25391E21093 and the untracked llama directory remained 51 files/45914909 bytes."
+  findings:
+    - "RV-PLANNER-001: closed_verified"
+    - "HUM-PLANNER-DEF-001: closed_verified"
+  recommendation: "pass_to_test"
+
+test_evidence:
+  build_identity: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the uncommitted AO-PLANNER-RUNTIME-004 worktree files listed in implementation_evidence; unrelated pre-existing worktree changes were preserved"
+  tester: "delegated independent Test subagent /root/planner_independent_test; separate from Implementation and Review actors"
+  executed_at: "2026-08-31T06:55:08.6072643Z"
+  environment:
+    - "Windows 11 x64 build 26200; win-x64"
+    - ".NET SDK 10.0.400; MSBuild 18.9.6; .NET Runtime 10.0.11"
+    - "SQLite integration tests used isolated temporary current-user databases and authenticated loopback Local Host instances"
+    - "Planner orchestration scenarios used deterministic fake ILocalModelRuntime implementations; no real-model quality or performance claim is made"
+    - "AIORCH_LLAMA_EXECUTABLE, AIORCH_LLAMA_MODEL, and AIORCH_LLAMA_MODEL_ID were all unconfigured"
+  results:
+    - id: AO-PLANNER-TC-001
+      linked_acceptance:
+        - AO-PLANNER-AC-001
+      status: pass
+      command: "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~Planner|FullyQualifiedName~OrchestrationWorkerGeneration|FullyQualifiedName~OpenAiCompatibleLocalModelRuntime|FullyQualifiedName~WorkerQueueApiTests"
+      expected: "A valid planning Run and execute Lease expose protected planner-context-v1, produce a strict canonical Plan, atomically advance to executing, then allow Task generation and post-Task handoff without a manual Plan API call."
+      actual: "Pass within the 48-test targeted integration run: authenticated context returned the request/reasoning mode; EnabledWorkerPlansAndExecutesWithoutManualPlanApi reached criticizing and persisted exactly one Plan, one succeeded Task, and one answer candidate; Plan commit replay kept Plan/Task/Event/Outbox counts stable."
+    - id: AO-PLANNER-TC-002
+      linked_acceptance:
+        - AO-PLANNER-AC-002
+      status: pass
+      command: "same targeted 48-test integration run"
+      expected: "The first invalid output receives exactly one repair under the original deadline; a second invalid output fails safely and creates no Plan or Task."
+      actual: "Pass: the repair request was issued once with the same deadline; unknown fields/Markdown remained invalid; two invalid outputs returned PLANNER_INVALID_OUTPUT. The atomic failure integration query observed zero app_run_plans and zero app_tasks. Runtime Messages remained at or below 32768 characters, including a 65536-character invalid response, and an unrepresentable initial request made zero Runtime calls."
+    - id: AO-PLANNER-TC-003
+      linked_acceptance:
+        - AO-PLANNER-AC-003
+      status: pass
+      command: "same targeted 48-test integration run plus static review of PlannerGenerationExecutor, PlannerService, OrchestrationWorker logging, and CommitPlannerFailureAsync"
+      expected: "Runtime/reasoning failure atomically fails Run/work exactly once with a safe code, one matching run.failed.v1 Event/Outbox pair, and no protected content in public payloads or logs."
+      actual: "Pass: provider-private Runtime failure normalized to PLANNER_RUNTIME_FAILED; unsupported reasoning normalized without a Runtime call; failure/replay left work=failed, one run.failed.v1 Event, one matching Outbox, no Plan/Task, and no protected request in public Event payloads. Production logging uses only safe ErrorCode/RunId placeholders and excludes request/output bodies."
+    - id: AO-PLANNER-TC-004
+      linked_acceptance:
+        - AO-PLANNER-AC-004
+      status: pass
+      command: "same targeted 48-test integration run, including cancellation, expired-Lease recovery, Host restart, concurrent replay, and unexpected-exception regression cases"
+      expected: "Cancellation, Lease loss, Worker stop, unexpected exception, and restart prevent stale terminal commits; expired work recovers; exact success/failure replay creates no duplicates."
+      actual: "Pass: cancellation propagated and prevented late terminal commit; cancelled/expired/stale Lease operations were rejected; a delayed unexpected Planner exception stopped renewal and another Worker reacquired the unchanged planning Run after expiry with zero Plan and zero run.failed event; Host restart replay kept one Plan/Task and stable Event/Outbox counts; concurrent/same success and failure replay returned the persisted response without duplicate durable rows."
+    - id: AO-PLANNER-TC-005
+      linked_acceptance:
+        - AO-PLANNER-AC-005
+      status: pass
+      command: "worker entry-point configuration run with Task ModelId=task-model and Planner ModelId=planner-model, plus source/configuration inspection and full-suite real-Runtime skip audit"
+      expected: "Planner and Task generation are independently opt-in and a shared application-owned Runtime rejects differing explicit Model IDs; fake evidence remains separate from real-runtime quality evidence."
+      actual: "Pass for configuration/orchestration contract: separate Enabled keys default false, each execution path checks its own option, Runtime starts only when either is enabled, and differing simultaneous Model IDs exited with code 1 before any Task acquisition. The real managed Runtime test remained explicitly skipped and is recorded below as Not Run rather than inferred from fake tests."
+    - id: AO-PLANNER-AUTOMATED-GATES
+      linked_acceptance:
+        - AO-PLANNER-AC-001
+        - AO-PLANNER-AC-002
+        - AO-PLANNER-AC-003
+        - AO-PLANNER-AC-004
+        - AO-PLANNER-AC-005
+      status: pass
+      command: "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore; dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore; targeted SQLite migration/rollback tests; git diff --check"
+      expected: "The complete solution builds, affected and surrounding tests pass, SQLite atomic/migration invariants hold, dependency directions remain valid, and the worktree has no whitespace errors."
+      actual: "Pass: build 0 warnings/0 errors; targeted Planner/Worker/Runtime/Queue integration 48 passed; Planner Domain transition 1 passed; full solution 154 passed, 1 explicitly environment-dependent real-Runtime test skipped, 0 failed; fresh DB, v1-to-v11 idempotent migration, and rollback-on-constraint 3 passed; project-reference inspection found no new prohibited dependency edge; git diff --check reported only configured LF/CRLF conversion warnings and no whitespace error."
+  mandatory_not_run:
+    - id: AO-PLANNER-TC-005-REAL-RUNTIME-QUALITY
+      status: not_run
+      classification: environment_blocker
+      reason: "No approved authenticated llama.cpp executable/model/model ID was configured, so actual Planner JSON quality, Runtime compatibility for this Planner prompt, latency, token usage, RAM/VRAM, and hardware behavior were not executed. The explicitly gated RealManagedRuntimeRequiresAuthenticationRestrictsCorsAndStopsCleanly test remained skipped."
+      substitution: "None; deterministic fake-runtime results were not promoted to real-runtime quality, performance, or compatibility evidence."
+      owner: human
+  desktop_regression:
+    tester: "delegated independent Test subagent /root/desktop_debug_independent_test; separate from Implementation and Review actors"
+    executed_at: "2026-08-31T12:51:34.0794376Z"
+    build_identity: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current uncommitted AO-PLANNER-RUNTIME-004 worktree; unrelated changes were preserved"
+    environment:
+      - "Windows 11 x64 10.0.26200.9278; win-x64"
+      - ".NET SDK 10.0.400; MSBuild 18.9.6; .NET Runtime 10.0.11"
+      - "Microsoft.WindowsAppSDK 2.4.0; Microsoft.Windows.SDK.BuildTools 10.0.28000.2526; TargetFramework net10.0-windows10.0.26100.0"
+      - "An existing Visual Studio 2026 process was preserved; the full Debug x64 build used a unique temporary BaseOutputPath and single-node MSBuild"
+    results:
+      - id: TEST-PLANNER-002-DESKTOP-TESTS
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-restore -m:1 --logger console;verbosity=normal"
+        expected: "The Desktop regression project builds fresh and every current test, including the Debug packaging/profile guard, completes successfully."
+        actual: "Pass: 16 passed, 0 failed, 0 skipped; DesktopDebugProfileIsSelfContainedAndUnpackaged passed."
+      - id: TEST-PLANNER-002-DEBUG-BUILD
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug -p:Platform=x64 -p:BaseOutputPath=<unique-temporary-output> --no-restore -m:1"
+        expected: "The complete Debug x64 solution builds into an output isolated from the existing Visual Studio process with zero warnings and zero errors."
+        actual: "Pass: exit code 0 after 00:02:22.59 with 0 warnings and 0 errors; the isolated Desktop output contained the executable, Microsoft.UI.Xaml.dll, Microsoft.WindowsAppRuntime.dll, coreclr.dll, and hostfxr.dll."
+      - id: TEST-PLANNER-002-DEBUG-EFFECTIVE-CONFIG
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "dotnet msbuild AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj -p:Configuration=Debug -p:Platform=x64 -getProperty:WindowsPackageType -getProperty:WindowsAppSdkBootstrapInitialize -getProperty:WindowsAppSdkDeploymentManagerInitialize -getProperty:WindowsAppSDKSelfContained -getProperty:SelfContained -getProperty:AppxPackage -getProperty:RuntimeIdentifier -getItem:Compile"
+        expected: "Debug x64 evaluates as unpackaged self-contained and compiles no Windows App SDK Bootstrap or Deployment Manager auto-initializer."
+        actual: "Pass: WindowsPackageType=None, AppxPackage=false, WindowsAppSDKSelfContained=true, SelfContained=true, RuntimeIdentifier=win-x64; both initializer properties were unset and the three evaluated Compile items were only App.xaml.cs, MainWindow.xaml.cs, and DispatcherQueueUiDispatcher.cs."
+      - id: TEST-PLANNER-002-DEBUG-REAL-LAUNCH
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "Launch the isolated AiOrchestration.Desktop.exe for eight seconds; inspect the exact process and Application event log; stop only the recorded probe PID"
+        expected: "The rebuilt unpackaged Desktop remains alive and responsive, creates a nonzero WinUI MainWindow handle, emits no matching Application Error, and does not reproduce the DeploymentInitializeOptions/Deployment Manager COMException."
+        actual: "Pass: the isolated process remained alive with Responding=True and MainWindowHandle=2690870; zero matching Application Error/Desktop/Deployment events were present; only probe PID 32152 was stopped. No existing Visual Studio process was stopped."
+      - id: TEST-PLANNER-002-RELEASE-POLICY
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "Evaluate Release x64 MSBuild properties and inspect Package.appxmanifest plus win-x64.pubxml"
+        expected: "Release x64 remains self-contained MSIX, uses the committed package identity/publisher policy, and does not weaken the signed-package requirement."
+        actual: "Pass for effective policy only: WindowsPackageType=MSIX, AppxPackage=true, WindowsAppSDKSelfContained=true, SelfContained=true, RuntimeIdentifier=win-x64; Package.appxmanifest retains Identity 1f5968b0-7e95-4787-8d0e-38455852c1d9 and Publisher CN=yoshihisa; win-x64.pubxml is self-contained. Signature/package execution is separately Not Run below."
+      - id: TEST-PLANNER-002-SCOPED-DIFF
+        linked_acceptance:
+          - AO-PLANNER-AC-001
+        status: pass
+        command: "git diff --check -- <HUM-PLANNER-DEF-001 files>; hash Worker launchSettings; count and total bytes of untracked llama directory"
+        expected: "The Desktop fix scope has no whitespace errors, and Test does not modify Human-owned Worker Runtime settings or the untracked llama directory."
+        actual: "Pass: scoped diff check exit 0 with only configured LF/CRLF notices; Worker launchSettings SHA-256 remained 39248BF931EC90AD1E5370C9461293B1C61E5C07A4CD3044382CF25391E21093; llama directory remained 51 files and 45914909 bytes."
+    mandatory_not_run:
+      - id: TEST-PLANNER-002-SIGNED-RELEASE-MSIX
+        status: not_run
+        classification: environment_blocker
+        reason: "No approved code-signing certificate, signed Release MSIX artifact, or release packaging environment was supplied; Cert:\\CurrentUser\\My contained zero code-signing certificates."
+        substitution: "None; effective Release MSIX/self-contained properties and manifest inspection are policy evidence only and were not promoted to signed-package creation, signature validation, install, launch, update, or uninstall evidence."
+        owner: human
+
+human_evidence:
+  release_candidate: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current uncommitted AO-PLANNER-RUNTIME-004 worktree observed on 2026-09-01"
+  environments:
+    - "Human-reported Visual Studio Desktop-to-Local Host connection on the same Windows PC; exact Visual Studio build and Runtime/model details were not supplied."
+    - "Human reviewed the current maximized Desktop Run Inspector after the real local Runtime run and explicitly reported no problem."
+  measurements:
+    - "The first UI snapshot five seconds after submission already showed sequence 10 and Review/verifying; this is a bounded observation, not a performance benchmark."
+    - "After the run, llama-server Working Set was approximately 566 MB and Private Memory approximately 240 MB; no peak RAM/VRAM measurement was taken."
+  scenarios:
+    - id: HUM-PLANNER-LOCAL-HOST-CONNECTION
+      status: pass
+      observed_at: "2026-09-01"
+      source: "explicit Human report"
+      actual: "Desktop connected successfully to Local Host."
+      scope: "Connectivity only; this does not verify the authenticated model Runtime, Planner output quality, planning-to-executing transition, performance, or protected-content non-exposure."
+    - id: HUM-PLANNER-REAL-RUNTIME-AGENT-ASSISTED
+      status: observed_pending_human_decision
+      observed_at: "2026-09-01"
+      source: "Agent-operated through Computer Use in the Human's current Visual Studio session; this is real local Runtime evidence but not the Human's final acceptance decision."
+      environment:
+        - "Visual Studio Debug | x64 multi-project launch: Desktop (Unpackaged Debug), Local Host, and Orchestrator Worker."
+        - "Windows build 26200.9278 x64; CPU 11th Gen Intel Core i7-1185G7."
+        - "llama.cpp build 10715, commit 662a0b012, Clang 20.1.8, Windows x86_64 CPU build."
+        - "Qwen/Qwen2.5-0.5B-Instruct-GGUF qwen2.5-0.5b-instruct-q4_k_m.gguf; 491400032 bytes; SHA-256 74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB."
+      checks:
+        - "Pass: exact configured Runtime and Model files existed, Planner and Task generation used the same explicit Model ID, and the model size/hash matched the approved candidate artifact."
+        - "Pass: Host, Worker, Desktop, and Worker-owned llama-server processes started; llama-server listened only on 127.0.0.1:18080."
+        - "Pass: unauthenticated GET /v1/models and POST /v1/chat/completions each returned HTTP 401; Desktop connected safely through the Local Host."
+        - "Pass for AO-PLANNER-AC-001 transition evidence: the real request produced ordered public Events run.accepted.v1, planning run.phase.changed.v1, routing events, task.created.v1, executing run.phase.changed.v1, Task state changes, answer.candidate.created.v1, and reviewing/verifying run.phase.changed.v1 without a manual Plan API call."
+        - "Pass for visible public Event descriptions: the Run Inspector showed only safe state/event descriptions and did not display Planner prompt, raw model output, credential, or private reasoning in Event descriptions. No visible application error was present."
+        - "Quality observation requiring Human judgment: although the request explicitly asked for three dependent stages, the accepted Plan emitted one task.created.v1 Event, so the 0.5B model's decomposition quality may be insufficient even though schema validation and planning-to-executing succeeded."
+        - "Lifecycle observation requiring follow-up: before this run, the prior Visual Studio debug stop had left an authenticated llama-server PID listening on 127.0.0.1:18080 after Host, Worker, and Desktop exited. The exact orphan PID/path was verified and stopped before relaunch; the clean relaunch then used a new Runtime PID."
+      measurements:
+        - "The first UI snapshot five seconds after submission already showed sequence 10 and Review/verifying; this is a bounded observation, not a performance acceptance benchmark."
+        - "After the run, llama-server Working Set was approximately 566 MB and Private Memory approximately 240 MB; no peak RAM/VRAM measurement was taken."
+      scope: "The planning-to-executing path and visible Event redaction were observed with a real local model. Human must still judge one-task decomposition acceptability, confirm public Log non-exposure, and decide whether the orphan Runtime after debugger stop requires an implementation change."
+  decision: "Approve"
+  approver: "Human (repository owner)"
+  approved_at: "2026-09-01T08:15:28.6934639+09:00"
+  rationale: "The Human explicitly confirmed there was no problem after reviewing the current real-Runtime Visual Studio/Desktop evidence. Approval covers the identified HEAD plus current AO-PLANNER-RUNTIME-004 worktree, llama.cpp b10715 with the verified Qwen2.5-0.5B Q4_K_M artifact, authenticated loopback startup, and the observed planning -> executing -> reviewing/verifying path. The Human accepts the observed one-Task decomposition and prior debugger-stop orphan Runtime observation for this approval; historical Not Run evidence and the separate signed Release MSIX boundary are not rewritten as Pass."
+
+handoff:
+  from_role: human
+  to_role: none
+  gate_result: approve
+  evidence_refs:
+    - .agents/work-items/ao-planner-runtime-004/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/Properties/launchSettings.json
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlannerGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerGenerationExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerRuntimeIntegrationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+  unresolved:
+    - "Signed Release MSIX creation, signature verification, install, update, and uninstall remain an unchanged, separately scoped environment-dependent Not Run boundary; Human approval of this Planner Runtime slice does not convert it to Pass."
+  first_next_action: "No further action is required for the approved AO-PLANNER-RUNTIME-004 slice. If debugger-stop process-tree cleanup or stricter multi-Task decomposition quality becomes a required product behavior, start a separately scoped work item through Specification."
+
+progress_reporting:
+  current: "Human approved AO-PLANNER-RUNTIME-004 on 2026-09-01 for HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current worktree: llama.cpp b10715 and verified Qwen2.5-0.5B Q4_K_M started as an authenticated loopback Runtime, and the real Desktop request advanced planning -> executing -> reviewing/verifying without manual Plan API use or visible protected-content exposure in public Event descriptions. The one-Task decomposition and prior debugger-stop orphan Runtime observation were explicitly accepted for this approval; historical Not Run boundaries remain unchanged."

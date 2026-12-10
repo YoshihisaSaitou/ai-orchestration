@@ -1,9 +1,9 @@
 {
   "profiles": {
-    "Desktop (Package)": {
+    "Desktop (Package - Release only)": {
       "commandName": "MsixPackage"
     },
-    "Desktop (Unpackaged)": {
+    "Desktop (Unpackaged Debug)": {
       "commandName": "Project"
     }
   }

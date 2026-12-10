@@ -28,6 +28,8 @@ public sealed record LocalModelRuntimeProbe(
 
 public sealed record LocalModelMessage(string Role, string PublicText);
 
+public enum RoleOutputFormat { Planner, Critic, Judge }
+
 public sealed record LocalModelGenerationRequest(
     string RequestId,
     string ModelId,
@@ -35,7 +37,10 @@ public sealed record LocalModelGenerationRequest(
     LocalModelReasoningMode ReasoningMode,
     int MaxOutputTokens,
     string? JsonSchema,
-    DateTimeOffset Deadline);
+    DateTimeOffset Deadline)
+{
+    public RoleOutputFormat? OutputFormat { get; init; }
+}
 
 public sealed record LocalModelUsage(int InputTokens, int OutputTokens, int TotalTokens);
 

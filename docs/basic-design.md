@@ -113,7 +113,9 @@ MVPの最初のWorker生成Sliceでは、Orchestrator Workerが認証済みLocal
 
 このSliceは固定の`worker-task-text-v1` Prompt Template、`model_default`、Text-only、逐次1 Attemptに限定する。後続のTask outcome Sliceは、全Task成功時に唯一のDAG終端Taskの保存済み公開結果を回答候補として参照し、Runを`criticizing`へ渡す。Task試行上限失敗時だけRunを`failed`へ終端化する。
 
-最初のCritic SliceはProvider非依存の`critic-context-v1`と`critic-result-v1`に限定する。Local Hostは`run.review.v1` Lease所有者へ、元Request、回答候補、Task要件を保護Contextとして返し、構造化FindingのCommit時にCritique、Run、current work、次work、Event、Outboxを1 Transactionで更新する。`accepted`は`verifying`、修正可能な`revision_required`はRun revision予算を1消費して`revising`、重大Safety拒否または予算枯渇は`failed`へ進む。Critic Model Prompt/実行、Revision実行、Verifier、Judge、最終回答公開は後続Sliceとする。
+Provider非依存の`critic-context-v1`と`critic-result-v1`は引き続きLocal Hostの唯一のReview Authorityとする。明示的にCritic生成を有効化したOrchestrator Workerだけが`run.review.v1`を取得し、Leaseを更新しながら保護Contextを固定`critic-review-v1` PromptでApplication所有Local Runtimeへ渡す。初回の構造不正は同一Deadline内で最大1回だけ修復し、厳格に検証済みの結果だけを既存Commit境界へ渡す。Context上限、最終不正、Runtime障害は安全な失敗CodeでRun/review workを原子的に失敗終端化する。`accepted`は`verifying`、修正可能な`revision_required`はRun revision予算を1消費して`revising`、重大Safety拒否または予算枯渇は`failed`へ進む。
+
+最初のVerifier SliceはModel Runtime、Network、任意Commandを使用しない。`Verifier:Enabled=true`のWorkerだけが`run.verify.v1`を取得し、有効Lease下で回答候補を`verification-context-v1`として読む。候補全体を1件のbounded Claimとし、全体がDecimal算術式なら`decimal-arithmetic-v1`、JSON Object/Array候補なら`json-syntax-v1`で検査し、それ以外は`unsupported-v1/not_run`とする。Local Hostは`verification-result-v1`を再検証し、Batch/Claim/Verification、Run=`judging`、verify work完了、`run.judge.v1`、公開件数Event/Outboxを原子的に保存する。JSON Schema、SQL、Code、URL、File、RAG、Citation、複数Claim抽出、Revision実行は後続Sliceとする。Judge実行と最終回答公開は下記の Chat 最終回答経路で扱う。
 
 ## 6. Process architecture
 
@@ -277,6 +279,8 @@ flowchart TD
     J -->|Rejected| L["Cancelled"]
 ```
 
+Standard/Complex routeでは、Orchestrator Workerが有効なRun work Leaseを更新しながらLocal Hostから保護された依頼Contextを取得し、明示設定済みのApplication所有Local Runtimeへ固定Planner Promptを送る。モデル呼出しはDB transaction外で行い、JSON出力は既存`task-plan-v1`境界でDAG、上限、Capability、Riskを再検証する。構造不正の修復は最大1回とし、検証済みPlanだけを`planning -> executing`へCommitする。取消またはLease喪失は生成を中止し、最終不正/Runtime失敗は本文を保存せず安全なCodeでRun/workを失敗終端化する。
+
 ### 10.2 Model installation
 
 ```mermaid
@@ -349,6 +353,9 @@ MainWindow
 ```
 
 ### 11.2 Screen list
+
+Chatは左側に検索可能な履歴とProject/Folder操作、上部に実行Profile、中央に会話、下端に入力と接続案内を配置する。Run Inspectorは初期状態で閉じ、狭幅では履歴をオーバーレイ、詳細を会話と切替表示する。役割ごとのモデルが実行前に未確定ならその旨を示す。
+
 
 | Screen | Main information/actions |
 |---|---|
@@ -602,3 +609,18 @@ Mock ModelだけのPassを実Modelの品質Passとして扱わない。Device/GP
 - Tool Worker isolation: Windows Job Object only, AppContainer, Hyper-V/WSL2 sandbox
 - MSIX update source and code-signing operations
 - Redis-compatible Adapter implementation and activation threshold
+
+### Chat の最終回答
+
+実モデル用の Worker は Verifier と Judge を有効にする。Judge は受理済み Critic と検証結果を参照し、採用した候補を Host が元の会話ブランチに公開する。
+
+### Model Search の実行経路
+
+Desktop → typed Client → 認証済み Local Host → Catalog Port → Hugging Face。カタログを開くまで通信しない。モデル保存は選択した配布版だけを対象とし、Catalog と独立した取得処理が担当する。
+
+Workerは所有するランタイムを独立した周期でProbeし、認証済みLocal Hostへ観測結果を送る。Hostは短命の観測値をプロセス内で集約し、Desktopの両画面は同じ表示状態を参照する。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+モデル検索画面からローカルの保存済みモデルと起動時のモデルを選択できる。切り替え中と実際に利用中のモデルを区別する。チャット名の変更と削除は会話ヘッダーから行う。

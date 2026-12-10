@@ -1,3 +1,4 @@
+using AiOrchestration.Application.Ports;
 using AiOrchestration.Application.Routing;
 using AiOrchestration.Application.Runs;
 using AiOrchestration.Contracts.Runs;
@@ -13,11 +14,37 @@ public static class WorkerEndpoints
         app.MapPost("/api/v1/worker/work-items/{workItemId}/routing", StartRoutingAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/routing/decision", DecideRoutingAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/plan", CommitPlanAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/planner/context", GetPlannerContextAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/plan/failure", CommitPlanFailureAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/tasks/acquire", AcquireTaskAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/task-attempts/{attemptId}/complete", CompleteTaskAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/run-outcome", CommitRunOutcomeAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/context", GetCriticContextAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/result", CommitCriticResultAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/failure", CommitCriticFailureAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/judge/context",
+            (string workItemId, WorkerRoutingRequestV1 request, IJudgeRepository repo, CancellationToken ct) =>
+                repo.ReadJudgeContextAsync(workItemId, request, ct));
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/judge/result",
+            CommitJudgeResultAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/verifier/context", GetVerifierContextAsync);
+        app.MapPost("/api/v1/worker/work-items/{workItemId}/verifier/result", CommitVerifierResultAsync);
+    }
+
+    private static async Task<IResult> CommitJudgeResultAsync(string workItemId, HttpRequest http,
+        IJudgeRepository repository, CancellationToken cancellationToken)
+    {
+        JudgeResultV1? result;
+        try
+        {
+            result = await http.ReadFromJsonAsync<JudgeResultV1>(JudgeJson.Strict, cancellationToken);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            throw new ArgumentException("Invalid Judge result JSON.");
+        }
+        if (result is null) throw new ArgumentException("Judge result is required.");
+        return Results.Ok(await repository.CommitJudgeAsync(workItemId, result, cancellationToken));
     }
 
     private static async Task<IResult> AcquireAsync(
@@ -57,6 +84,20 @@ public static class WorkerEndpoints
         CancellationToken cancellationToken) =>
         Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
 
+    private static async Task<IResult> GetPlannerContextAsync(
+        string workItemId,
+        WorkerPlannerContextRequestV1 request,
+        PlannerService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.GetContextAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> CommitPlanFailureAsync(
+        string workItemId,
+        WorkerPlanFailureRequestV1 request,
+        PlannerService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.FailAsync(workItemId, request, cancellationToken));
+
     private static async Task<IResult> AcquireTaskAsync(
         string workItemId,
         WorkerTaskAcquireRequestV1 request,
@@ -90,6 +131,27 @@ public static class WorkerEndpoints
         string workItemId,
         WorkerCriticResultRequestV1 request,
         CriticReviewService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> CommitCriticFailureAsync(
+        string workItemId,
+        WorkerCriticFailureRequestV1 request,
+        CriticReviewService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.FailGenerationAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> GetVerifierContextAsync(
+        string workItemId,
+        WorkerVerifierContextRequestV1 request,
+        VerifierService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.GetContextAsync(workItemId, request, cancellationToken));
+
+    private static async Task<IResult> CommitVerifierResultAsync(
+        string workItemId,
+        WorkerVerifierResultRequestV1 request,
+        VerifierService service,
         CancellationToken cancellationToken) =>
         Results.Ok(await service.CommitAsync(workItemId, request, cancellationToken));
 }

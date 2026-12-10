@@ -1,8 +1,8 @@
 work_item_id: AO-LM-STUDIO-REMOVAL-002
 summary: "Remove LM Studio integration and migration scope from project documentation and derived profiles"
-status: in_review
-current_phase: review
-current_role: review
+status: done
+current_phase: human_verification
+current_role: human
 
 initiated_by:
   type: explicit_human_decision
@@ -76,15 +76,15 @@ phase_tasks:
       description: "Confirm that no production implementation changes are needed"
   review:
     - id: REV-LMS-001
-      status: pending
+      status: complete
       description: "Independently verify that LM Studio scope is removed without weakening generic local model behavior"
   test:
     - id: TEST-LMS-001
-      status: pending
+      status: complete
       description: "Validate textual removal, links, headings, and cross-document consistency"
   human_verification:
     - id: HUM-LMS-001
-      status: pending
+      status: complete
       description: "Confirm the resulting scope matches the human decision"
 
 findings: []
@@ -140,30 +140,77 @@ implementation_evidence:
     - "Independent review, Test-role execution, and Human verification remain pending."
 
 review_evidence:
-  reviewed_revision: null
-  documentation_checked: []
+  reviewed_revision: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current working tree observed at 2026-09-01T08:49:28.8906071+09:00"
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/dotnet-winui.md
+    - .agents/profiles/local-model-runtime.md
   findings: []
-  recommendation: null
+  recommendation: "pass_to_test"
+  checks:
+    - id: REV-LMS-ABSENCE
+      result: pass
+      evidence: "Case-insensitive scans of all five affected documents, both derived profiles, and 179 current non-generated source/test files found no LM Studio product name or adapter identifier. The generic OpenAI-compatible Adapter tests use arbitrary loopback port 1234 only as protocol and endpoint-validation test data and contain no product-specific behavior."
+    - id: REV-LMS-GENERIC-CAPABILITIES
+      result: pass
+      evidence: "Requirements, basic design, detailed design, API contract, operations guide, and local-model-runtime profile retain provider-neutral Model Center search, explicit Download/Install, capability probing, Load/Unload, role assignment, and loopback-only local inference behavior."
+    - id: REV-LMS-EXCLUSION-BOUNDARY
+      result: pass
+      evidence: "Requirements, detailed design, API integration contract, and local-model-runtime profile consistently exclude product-specific external Runtime management integration and import/reconcile/migrate behavior without prohibiting application-owned manifests, database migration, workflow recovery, or generic Runtime adapters."
+    - id: REV-LMS-SCOPED-DIFF
+      result: pass
+      evidence: "git diff --check passed for the five documents and two profiles; only configured LF/CRLF conversion notices were reported."
 
 test_evidence:
-  build_identity: null
-  environment: []
-  results: []
+  build_identity: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current working tree observed at 2026-09-01T08:51:10.2249194+09:00"
+  environment:
+    - "Microsoft Windows NT 10.0.26200.0"
+    - "PowerShell 7.6.5"
+  results:
+    - id: AO-LMS-TC-001
+      linked_acceptance:
+        - AO-LMS-AC-001
+      status: pass
+      command: "PowerShell case-insensitive SimpleMatch scan of the five affected documents and two profiles for the product name, product URL/identifier variants, product API v0 paths, and product-default loopback endpoint patterns"
+      expected: "No LM Studio name, URL, adapter identifier, product-specific API mapping, or product-default endpoint remains in the seven reviewed targets."
+      actual: "Pass: zero matches across all seven targets."
+    - id: AO-LMS-TC-002
+      linked_acceptance:
+        - AO-LMS-AC-002
+      status: pass
+      command: "PowerShell assertions for four authoritative external-Runtime exclusion boundaries plus a cross-target provider-specific import/reconcile/migrate/API/adapter scan"
+      expected: "Product-specific external Runtime management, settings/state synchronization, import, reconciliation, and migration remain excluded without treating generic database/workflow operations as removed scope."
+      actual: "Pass: all four exclusion boundaries were present and no provider-specific management contract remained."
+    - id: AO-LMS-TC-003
+      linked_acceptance:
+        - AO-LMS-AC-003
+      status: pass
+      command: "PowerShell retained-contract, required-profile-heading, relative-Markdown-link, balanced-code-fence validation, followed by git diff --check on the seven targets"
+      expected: "Provider-neutral catalog, explicit Download/Install, capability Probe, Load/Unload, role assignment, and loopback-only inference remain consistent; structure and relative links are valid."
+      actual: "Pass: 34 retained-contract assertions, 14 profile-heading assertions, 47 relative links, all code fences, and scoped diff validation passed. Git emitted only configured LF/CRLF conversion notices."
   mandatory_not_run: []
+  non_applicable:
+    - id: TEST-LMS-PRODUCT-BUILD-RUNTIME
+      reason: "The approved change is limited to Markdown normative documentation and derived agent profiles; production code, project/package inputs, schemas, runtime configuration, and executable behavior were not changed, so build, UI, Runtime, restart/recovery, concurrency, and permission execution scenarios are not applicable to this work item."
 
 human_evidence:
-  release_candidate: null
-  environments: []
+  release_candidate: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current working tree approved at 2026-09-01T08:53:57.8253879+09:00"
+  environments:
+    - "Human scope review in the current task; no separate device, Runtime, UI, packaging, or performance environment was required for this documentation/profile-only work item."
   measurements: []
-  decision: null
-  approver: null
-  approved_at: null
-  rationale: null
+  decision: "Approve"
+  approver: "Human"
+  approved_at: "2026-09-01T08:53:57.8253879+09:00"
+  rationale: "The Human explicitly approved the reviewed and tested scope: LM Studio-specific integration, API compatibility, import, reconciliation, and migration remain excluded, while provider-neutral local model catalog, installation, management, capability probing, load/unload, and loopback-only inference behavior remain in scope. The approval does not convert non-applicable product Build/Runtime/UI checks into Pass or claim unperformed environment or performance evidence."
 
 handoff:
-  from_role: implementation
-  to_role: review
-  gate_result: pass
+  from_role: human
+  to_role: none
+  gate_result: approve
   evidence_refs:
     - .agents/work-items/ao-lm-studio-removal-002/state.yaml
     - docs/requirements-specification.md
@@ -174,10 +221,10 @@ handoff:
     - .agents/profiles/dotnet-winui.md
     - .agents/profiles/local-model-runtime.md
   unresolved: []
-  first_next_action: "Independently compare the five changed documents and two profiles with the human scope decision, checking both complete removal and preservation of provider-neutral local model behavior."
+  first_next_action: "No further action is required for AO-LM-STUDIO-REMOVAL-002. Any future change to external Runtime product integration scope must start a separately scoped work item through Specification."
 
 progress_reporting:
-  current: "Documentation and profiles are updated and awaiting independent review"
+  current: "Human approved AO-LM-STUDIO-REMOVAL-002 on 2026-09-01 for HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current working tree. Review had zero findings and AO-LMS-TC-001 through AO-LMS-TC-003 passed; product-specific LM Studio integration remains excluded while provider-neutral local model management remains in scope."
   history:
     - phase: intake
       result: pass
@@ -188,3 +235,12 @@ progress_reporting:
     - phase: implementation
       result: pass
       summary: "Confirmed no production or test implementation contains the removed integration and no code change or build is required."
+    - phase: review
+      result: pass
+      summary: "Independently reviewed all five affected documents, both profiles, and the current source/test inventory; found zero product-specific references or contract contradictions and confirmed provider-neutral Model Center and local Runtime behavior remains intact."
+    - phase: test
+      result: pass
+      summary: "Validated zero provider-specific target references, four explicit external-Runtime exclusion boundaries, 34 retained generic capability assertions, 14 profile headings, 47 relative links, balanced code fences, and a clean scoped diff check."
+    - phase: human_verification
+      result: approve
+      summary: "The Human explicitly approved the resulting documentation/profile scope for the identified HEAD plus current working tree; no unperformed device, Runtime, UI, packaging, or performance evidence was claimed."

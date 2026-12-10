@@ -139,6 +139,29 @@ public sealed class ChatViewModelTests
     }
 
     [Fact]
+    public async Task FailedCancelCanBeRetriedForTheSameActiveRun()
+    {
+        var client = new FakeLocalApiClient
+        {
+            RunContext = new("run_test", "executing", 3),
+            StreamMode = FakeStreamMode.WaitForCancellation,
+            CancelException = new HttpRequestException("Host unavailable"),
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        await vm.CancelRunCommand.ExecuteAsync();
+        Assert.Equal("LOCAL_HOST_UNAVAILABLE", vm.ErrorCode);
+        Assert.True(vm.CancelRunCommand.CanExecute(null));
+
+        client.CancelException = null;
+        await vm.CancelRunCommand.ExecuteAsync();
+        await vm.CurrentStreamTask;
+        Assert.Equal(2, client.CancelCalls);
+        Assert.Equal("cancelled", vm.RunState);
+        Assert.Empty(vm.ErrorCode);
+    }
+
+    [Fact]
     public async Task DisposeStopsLocalSubscriptionWithoutCancellingHostRun()
     {
         var client = new FakeLocalApiClient
@@ -361,6 +384,329 @@ public sealed class ChatViewModelTests
         Assert.Equal("PRECONDITION_FAILED", viewModel.ErrorCode);
     }
 
+    [Fact]
+    public async Task HistorySearchAndInspectorKeepTheLoadedConversation()
+    {
+        var client = new FakeLocalApiClient
+        {
+            History = [new("cht_test", "設計レビュー", "Alpha", "Drafts"), new("cht_other", "Notes", "Beta", null)],
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        foreach (var query in new[] { "設計", "alpha", "DRAFT" })
+        {
+            vm.HistoryQuery = query;
+            Assert.Equal("cht_test", Assert.Single(vm.FilteredHistory).Id);
+        }
+        vm.HistoryQuery = "未分類";
+        Assert.Equal("cht_other", Assert.Single(vm.FilteredHistory).Id);
+        vm.PendingChatId = "cht_other";
+        Assert.Equal("cht_test", vm.ChatId);
+        vm.Prompt = "下書き";
+        Assert.Equal("conversation", vm.SelectedPane);
+        await vm.ShowRunPaneCommand.ExecuteAsync();
+        vm.SetCompactLayout(true);
+        Assert.Equal("run", vm.SelectedPane);
+        await vm.ShowConversationPaneCommand.ExecuteAsync();
+        Assert.Equal("下書き", vm.Prompt);
+    }
+
+    [Fact]
+    public async Task FailedHistoryOpenKeepsTheCurrentChatAndDraft()
+    {
+        var client = new FakeLocalApiClient();
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "keep";
+        vm.PendingChatId = "cht_missing";
+        await vm.LoadChatCommand.ExecuteAsync();
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("keep", vm.Prompt);
+        Assert.Equal("CHAT_NOT_FOUND", vm.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstDestinationKeepsPretypedMessage(bool create)
+    {
+        await using var vm = CreateViewModel(new FakeLocalApiClient());
+        vm.Prompt = "書きかけの本文";
+        vm.PendingChatId = "cht_test";
+        await (create ? vm.CreateConversationCommand : vm.LoadChatCommand).ExecuteAsync();
+
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("書きかけの本文", vm.Prompt);
+        Assert.True(vm.SendMessageCommand.CanExecute(null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FolderReadFailureOrCancellationKeepsEntireWorkspace(bool cancel)
+    {
+        var client = new FakeLocalApiClient { ChatResponse = CreateAdvancedChat() };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var message = vm.Messages[0];
+        vm.SelectedMessage = message;
+        vm.EditContent = "editing A";
+        vm.Prompt = "draft A";
+        var originalFolder = vm.SelectedChatFolder;
+        client.ChatResponse = CreateAdvancedChat() with { Id = "cht_B", ProjectId = "prj_B", Title = "B" };
+        vm.PendingChatId = "cht_B";
+        var folders = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.FolderRead = token => folders.Task.WaitAsync(token);
+        using var cts = new CancellationTokenSource();
+
+        var loading = vm.LoadChatCommand.ExecuteAsync(cts.Token);
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+        Assert.False(vm.CanSwitchChat);
+        if (cancel)
+            cts.Cancel();
+        else
+            folders.SetException(new HttpRequestException("Folders unavailable"));
+        await loading;
+
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("prj_test", vm.ProjectId);
+        Assert.Equal("Advanced Chat", vm.ActiveChatTitle);
+        Assert.Equal("draft A", vm.Prompt);
+        Assert.Same(message, vm.SelectedMessage);
+        Assert.Equal("editing A", vm.EditContent);
+        Assert.Same(originalFolder, vm.SelectedChatFolder);
+        Assert.True(vm.CanSwitchChat);
+        if (!cancel)
+            Assert.Equal("LOCAL_HOST_UNAVAILABLE", vm.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("executing", true)]
+    [InlineData("awaiting_approval", true)]
+    [InlineData("completed", false)]
+    public async Task OpenRestoresHostRunStateAndWatchesOnlyNonterminalRuns(string state, bool active)
+    {
+        var client = new FakeLocalApiClient
+        {
+            RunContext = new("run_test", state, 17),
+            StreamMode = FakeStreamMode.WaitForCancellation,
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "next";
+
+        Assert.Equal("run_test", vm.RunId);
+        Assert.Equal(state, vm.RunState);
+        Assert.Equal(17, vm.LastAppliedSequence);
+        Assert.Equal(active, vm.CancelRunCommand.CanExecute(null));
+        Assert.Equal(!active, vm.SendMessageCommand.CanExecute(null));
+        Assert.Equal(!active, vm.CanSwitchChat);
+        if (active)
+        {
+            Assert.Equal([17L], client.StreamCursors);
+            await vm.CancelRunCommand.ExecuteAsync();
+            Assert.Equal(1, client.CancelCalls);
+        }
+        else
+        {
+            Assert.Empty(client.StreamCursors);
+        }
+    }
+
+    [Theory]
+    [InlineData("brn_test")]
+    [InlineData("brn_other_client")]
+    public async Task CompletionLoadsHostActiveBranchWithoutReopeningOrLosingDraft(string branch)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeLocalApiClient
+        {
+            RunContext = new("run_answer", "judging", 5),
+            FinishStreamFor = "run_answer",
+            SnapshotState = "completed",
+            BeforeStream = (_, token) => release.Task.WaitAsync(token),
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "次の質問";
+        var chat = (await client.GetChatAsync(vm.ChatId)).Value;
+        client.ChatResponse = chat with
+        {
+            Version = chat.Version + 1,
+            ActiveBranchId = branch,
+            ActiveConversation = [new("msg_reply", branch, "msg_request", null,
+                "assistant", "2 + 3 = 5", "internal", DateTimeOffset.UnixEpoch, [])],
+        };
+        client.RunContext = new("run_answer", "completed", 6);
+        release.SetResult();
+        await vm.CurrentStreamTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("2 + 3 = 5", Assert.Single(vm.Messages).Content);
+        Assert.Equal(client.ChatResponse.Version, vm.ChatVersion);
+        Assert.Equal(branch, vm.ActiveBranchId);
+        Assert.Equal("次の質問", vm.Prompt);
+        Assert.Equal("completed", vm.RunState);
+    }
+
+    [Fact]
+    public async Task CompletedRunHandsOffToRemainingRunAndCancellationTargetsIt()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeLocalApiClient
+        {
+            RunContext = new("run_new", "executing", 20),
+            StreamMode = FakeStreamMode.WaitForCancellation,
+            SnapshotState = "completed",
+        };
+        client.BeforeStream = async (id, token) =>
+        {
+            if (id == "run_new")
+                await finish.Task.WaitAsync(token);
+            else
+                subscribed.TrySetResult();
+        };
+        client.FinishStreamFor = "run_new";
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "next";
+        client.RunContext = new("run_old", "executing", 3);
+        finish.SetResult();
+        await subscribed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("run_old", vm.RunId);
+        Assert.Equal(3, vm.LastAppliedSequence);
+        Assert.Equal([20L, 3L], client.StreamCursors);
+        Assert.Empty(vm.RunEvents);
+        Assert.True(vm.IsWatching);
+        Assert.True(vm.CancelRunCommand.CanExecute(null));
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+        Assert.False(vm.CanSwitchChat);
+        await vm.CancelRunCommand.ExecuteAsync();
+        await vm.CurrentStreamTask;
+        Assert.Equal("run_old", client.CancelledRunId);
+        Assert.Equal("cancelled", vm.RunState);
+        Assert.True(vm.SendMessageCommand.CanExecute(null));
+        Assert.True(vm.CanSwitchChat);
+    }
+
+    [Fact]
+    public async Task FailedTerminalLookupKeepsCommandsGuardedAndCanBeRetried()
+    {
+        var client = new FakeLocalApiClient { StreamMode = FakeStreamMode.WaitForCancellation };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "start";
+        await vm.SendMessageCommand.ExecuteAsync();
+        vm.Prompt = "next";
+        var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.RunContextRead = token => lookup.Task.WaitAsync(token);
+        await vm.CancelRunCommand.ExecuteAsync();
+        Assert.False(vm.CanSwitchChat);
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+        lookup.SetException(new HttpRequestException("Host unavailable"));
+        await vm.CurrentStreamTask;
+        Assert.False(vm.CanSwitchChat);
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+        Assert.True(vm.ReconnectEventsCommand.CanExecute(null));
+
+        client.RunContextRead = null;
+        client.RunContext = new("run_other", "accepted", 4);
+        await vm.ReconnectEventsCommand.ExecuteAsync();
+        Assert.Equal("run_other", vm.RunId);
+        Assert.Equal(4, client.StreamCursors.Last());
+        Assert.True(vm.CancelRunCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task RunContextMustBeKnownBeforeCommittingTheSelection()
+    {
+        var client = new FakeLocalApiClient();
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "draft";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.RunContextRead = token => release.Task.WaitAsync(token);
+        client.ChatResponse = CreateAdvancedChat() with { Id = "cht_other" };
+        vm.PendingChatId = "cht_other";
+        var opening = vm.LoadChatCommand.ExecuteAsync();
+        Assert.False(vm.CanSwitchChat);
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+        release.SetException(new HttpRequestException("Run state unavailable"));
+        await opening;
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("draft", vm.Prompt);
+        Assert.Equal("LOCAL_HOST_UNAVAILABLE", vm.ErrorCode);
+    }
+
+    [Fact]
+    public async Task OlderManualHistoryReadCannotOverwriteANewerRefreshAfterCreate()
+    {
+        var client = new FakeLocalApiClient();
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.HistoryRead = token => release.Task.WaitAsync(token);
+        var older = vm.RefreshHistoryCommand.ExecuteAsync();
+        try
+        {
+            client.HistoryRead = null;
+            client.History = [new("cht_test", "New Chat", "Project", null)];
+            await vm.CreateInProjectCommand.ExecuteAsync();
+            Assert.Equal(client.History, vm.FilteredHistory);
+        }
+        finally
+        {
+            release.SetResult();
+            await older;
+        }
+        Assert.Equal(client.History, vm.FilteredHistory);
+    }
+
+    [Fact]
+    public async Task RunCanBeCancelledWhileHistoryReadIsPending()
+    {
+        var client = new FakeLocalApiClient { StreamMode = FakeStreamMode.WaitForCancellation };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "start";
+        await vm.SendMessageCommand.ExecuteAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.HistoryRead = token => release.Task.WaitAsync(token);
+        var reading = vm.RefreshHistoryCommand.ExecuteAsync();
+        try
+        {
+            Assert.False(reading.IsCompleted);
+            Assert.False(vm.RefreshHistoryCommand.CanExecute(null));
+            Assert.True(vm.CancelRunCommand.CanExecute(null));
+            await vm.CancelRunCommand.ExecuteAsync();
+            Assert.Equal(1, client.CancelCalls);
+            Assert.Equal("cancelled", vm.RunState);
+        }
+        finally
+        {
+            release.SetResult();
+            await reading;
+        }
+    }
+
+    [Fact]
+    public async Task ChangingTitleAndDeletingCurrentChatRefreshesHistoryAndClearsComposer()
+    {
+        var client = new FakeLocalApiClient { History = [new("cht_test", "旧タイトル", "Project", null)] };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        await vm.ChangeChatAsync(vm.ChatId, vm.ChatVersion, "新タイトル");
+        Assert.Equal("新タイトル", vm.ActiveChatTitle);
+        Assert.Equal("新タイトル", Assert.Single(vm.FilteredHistory).Title);
+        vm.Prompt = "未送信";
+        await vm.ChangeChatAsync(vm.ChatId, vm.ChatVersion, null);
+        Assert.Empty(vm.ChatId);
+        Assert.Empty(vm.FilteredHistory);
+        Assert.Empty(vm.Prompt);
+        Assert.False(vm.CanManageChat);
+        Assert.False(vm.SendMessageCommand.CanExecute(null));
+    }
+
     private static ChatViewModel CreateViewModel(FakeLocalApiClient client) => new(
         _ => Task.FromResult<ILocalApiClient>(client),
         new ImmediateDispatcher(),
@@ -369,7 +715,7 @@ public sealed class ChatViewModelTests
     private static async Task ConnectAndLoadAsync(ChatViewModel viewModel)
     {
         await viewModel.ConnectCommand.ExecuteAsync();
-        viewModel.ChatId = "cht_test";
+        viewModel.PendingChatId = "cht_test";
         await viewModel.LoadChatCommand.ExecuteAsync();
         Assert.True(viewModel.IsConnected);
     }
@@ -430,11 +776,28 @@ public sealed class ChatViewModelTests
 
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
+        public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token)
+        {
+            ChatResponse = (ChatResponse ?? CreateChat()) with { Title = title, Version = version + 1 };
+            History = History.Select(item => item.Id == id ? item with { Title = title } : item).ToArray();
+            return Task.FromResult(new LocalApiResponse<ChatResponseV1>(ChatResponse, version + 1, "cor_test"));
+        }
+        public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token)
+        {
+            History = History.Where(item => item.Id != id).ToArray();
+            return Task.FromResult(new LocalApiResponse<bool>(true, null, "cor_test"));
+        }
         private readonly DateTimeOffset _now = new(2026, 8, 24, 0, 0, 0, TimeSpan.Zero);
 
         public int AppendCalls { get; private set; }
 
         public int CancelCalls { get; private set; }
+        public Exception? CancelException { get; set; }
+        public string? CancelledRunId { get; private set; }
+        private TaskCompletionSource _hostTerminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string SnapshotState { get; init; } = "cancelled";
+        public string? FinishStreamFor { get; set; }
+        public Func<string, CancellationToken, Task>? BeforeStream { get; set; }
 
         public List<long> StreamCursors { get; } = [];
 
@@ -454,7 +817,11 @@ public sealed class ChatViewModelTests
 
         public Exception? MoveException { get; init; }
 
-        public ChatResponseV1? ChatResponse { get; init; }
+        public ChatResponseV1? ChatResponse { get; set; }
+
+        public Func<CancellationToken, Task>? FolderRead { get; set; }
+
+        public Func<CancellationToken, Task>? HistoryRead { get; set; }
 
         public AppendMessageRequestV1? LastAppendRequest { get; private set; }
 
@@ -469,6 +836,16 @@ public sealed class ChatViewModelTests
         public FakeStreamMode StreamMode { get; init; }
 
         public bool StreamCancellationObserved { get; private set; }
+
+        public IReadOnlyList<ChatHistoryItemV1> History { get; set; } = [];
+
+        public async Task<LocalApiResponse<ChatHistoryPageV1>> ListHistoryAsync(string? cursor, CancellationToken cancellationToken = default)
+        {
+            var snapshot = History;
+            if (HistoryRead is not null)
+                await HistoryRead(cancellationToken);
+            return new(new(snapshot, null), null, null);
+        }
 
         public Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
             CreateProjectRequestV1 request,
@@ -486,18 +863,33 @@ public sealed class ChatViewModelTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new LocalApiResponse<ChatResponseV1>(CreateChat(), 0, "cor_test"));
 
+        public ChatRunContextV1 RunContext { get; set; } = ChatRunContextV1.Empty;
+
+        public Func<CancellationToken, Task>? RunContextRead { get; set; }
+
+        public async Task<LocalApiResponse<ChatRunContextV1>> GetChatRunContextAsync(string chatId, CancellationToken cancellationToken = default)
+        {
+            if (RunContextRead is not null)
+                await RunContextRead(cancellationToken);
+            return new(RunContext, null, "cor_test");
+        }
+
         public Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
             string chatId,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult(new LocalApiResponse<ChatResponseV1>(ChatResponse ?? CreateChat(), 0, "cor_test"));
+            chatId == "cht_missing"
+                ? throw new LocalApiException(System.Net.HttpStatusCode.NotFound,
+                    new ApiErrorV1("CHAT_NOT_FOUND", "Chat not found.", false, "cor_test", new Dictionary<string, object?>()))
+                : Task.FromResult(new LocalApiResponse<ChatResponseV1>(ChatResponse ?? CreateChat(), 0, "cor_test"));
 
-        public Task<LocalApiResponse<ChatFolderListResponseV1>> ListChatFoldersAsync(
+        public async Task<LocalApiResponse<ChatFolderListResponseV1>> ListChatFoldersAsync(
             string projectId,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new LocalApiResponse<ChatFolderListResponseV1>(
-                new ChatFolderListResponseV1([.. FolderItems]),
-                null,
-                "cor_test"));
+            CancellationToken cancellationToken = default)
+        {
+            if (FolderRead is not null)
+                await FolderRead(cancellationToken);
+            return new(new([.. FolderItems]), null, "cor_test");
+        }
 
         public Task<LocalApiResponse<ChatFolderResponseV1>> CreateChatFolderAsync(
             string projectId,
@@ -604,8 +996,8 @@ public sealed class ChatViewModelTests
                     "accepted",
                     "/api/v1/runs/run_test/events",
                     "brn_test",
-                    1),
-                1,
+                    expectedVersion + 1),
+                expectedVersion + 1,
                 "cor_test");
         }
 
@@ -673,7 +1065,8 @@ public sealed class ChatViewModelTests
         public Task<LocalApiResponse<RunSnapshotResponseV1>> GetRunAsync(
             string runId,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult(new LocalApiResponse<RunSnapshotResponseV1>(CreateSnapshot("cancelled"), 1, "cor_test"));
+            Task.FromResult(new LocalApiResponse<RunSnapshotResponseV1>(
+                CreateSnapshot(runId == CancelledRunId ? "cancelled" : SnapshotState) with { RunId = runId }, 1, "cor_test"));
 
         public Task<LocalApiResponse<RunSnapshotResponseV1>> CancelRunAsync(
             string runId,
@@ -681,8 +1074,14 @@ public sealed class ChatViewModelTests
             CancellationToken cancellationToken = default)
         {
             CancelCalls++;
+            if (CancelException is not null)
+                throw CancelException;
+            CancelledRunId = runId;
+            if (RunContext.RunId == runId)
+                RunContext = RunContext with { State = "cancelled" };
+            _hostTerminal.TrySetResult();
             return Task.FromResult(new LocalApiResponse<RunSnapshotResponseV1>(
-                CreateSnapshot("cancelled"),
+                CreateSnapshot("cancelled") with { RunId = runId },
                 1,
                 "cor_test"));
         }
@@ -692,8 +1091,16 @@ public sealed class ChatViewModelTests
             long afterSequence = 0,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            _hostTerminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
             StreamCursors.Add(afterSequence);
             StreamStarted.TrySetResult();
+            if (BeforeStream is not null)
+                await BeforeStream(runId, cancellationToken);
+            if (FinishStreamFor == runId)
+            {
+                yield return new RunEventV1(afterSequence + 1, "run.phase.changed.v1", "{\"phase\":\"completed\"}");
+                yield break;
+            }
             if (StreamMode == FakeStreamMode.AlwaysDisconnect)
             {
                 throw new HttpRequestException("simulated persistent disconnect");
@@ -703,13 +1110,14 @@ public sealed class ChatViewModelTests
             {
                 try
                 {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    await _hostTerminal.Task.WaitAsync(cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     StreamCancellationObserved = true;
+                    yield break;
                 }
-
+                yield return new RunEventV1(afterSequence + 1, "run.phase.changed.v1", "{\"phase\":\"cancelled\"}");
                 yield break;
             }
 

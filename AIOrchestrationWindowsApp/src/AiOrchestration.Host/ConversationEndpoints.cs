@@ -14,7 +14,20 @@ public static class ConversationEndpoints
         app.MapPost("/api/v1/projects/{projectId}/chat-folders", CreateChatFolderAsync);
         app.MapPatch("/api/v1/chat-folders/{folderId}", UpdateChatFolderAsync);
         app.MapDelete("/api/v1/chat-folders/{folderId}", DeleteChatFolderAsync);
+        app.MapGet("/api/v1/chats", (string? cursor, ConversationService service, CancellationToken token) =>
+            service.ListHistoryAsync(cursor, token));
         app.MapGet("/api/v1/chats/{chatId}", GetChatAsync);
+        app.MapGet("/api/v1/chats/{chatId}/current-run", (string chatId, ConversationService service, CancellationToken token) =>
+            service.GetChatRunContextAsync(chatId, token));
+        app.MapPut("/api/v1/chats/{chatId}/title", async (HttpContext context, string chatId, CreateChatRequestV1 request,
+            ConversationService service, CancellationToken token) =>
+        {
+            var chat = await service.RenameChatAsync(chatId, ReadIfMatch(context), request.Title, token);
+            context.Response.Headers.ETag = $"\"{chat.Version}\"";
+            return Results.Ok(chat);
+        });
+        app.MapDelete("/api/v1/chats/{chatId}", (HttpContext context, string chatId, ConversationService service, CancellationToken token) =>
+            service.ArchiveChatAsync(chatId, ReadIfMatch(context), token));
         app.MapPatch("/api/v1/chats/{chatId}", MoveChatAsync);
         app.MapPost("/api/v1/chats/{chatId}/system-prompts", AddSystemPromptAsync);
         app.MapPost("/api/v1/chats/{chatId}/messages", AppendMessageAsync);

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 
 using AiOrchestration.Application.Ports;
+using AiOrchestration.Application.Runs;
 using AiOrchestration.Infrastructure.Models;
 using AiOrchestration.Orchestrator.Worker;
 
@@ -12,15 +13,60 @@ var generationOptions = new WorkerGenerationOptions(
     configuration["OrchestrationWorker:Generation:ModelId"]?.Trim(),
     ReadInt(configuration, "OrchestrationWorker:Generation:MaxOutputTokens", 2048),
     TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Generation:TimeoutSeconds", 120)));
+var plannerEnabled = ReadBool(configuration, "OrchestrationWorker:Planner:Enabled", false);
+var plannerOptions = new PlannerGenerationOptions(
+    plannerEnabled,
+    configuration["OrchestrationWorker:Planner:ModelId"]?.Trim(),
+    ReadInt(configuration, "OrchestrationWorker:Planner:MaxOutputTokens", 4096),
+    TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Planner:TimeoutSeconds", 120)));
+var criticEnabled = ReadBool(configuration, "OrchestrationWorker:Critic:Enabled", false);
+var criticOptions = new CriticGenerationOptions(
+    criticEnabled,
+    configuration["OrchestrationWorker:Critic:ModelId"]?.Trim(),
+    ReadInt(configuration, "OrchestrationWorker:Critic:MaxOutputTokens", 2048),
+    TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Critic:TimeoutSeconds", 120)));
+var verifierOptions = new VerifierExecutionOptions(
+    ReadBool(configuration, "OrchestrationWorker:Verifier:Enabled", false));
+var judgeEnabled = ReadBool(configuration, "OrchestrationWorker:Judge:Enabled", false);
+var judgeModel = configuration["OrchestrationWorker:Judge:ModelId"]?.Trim();
+if (judgeEnabled && string.IsNullOrWhiteSpace(judgeModel)) throw new InvalidOperationException("Judge model is required.");
+var runtimeEnabled = judgeEnabled || generationEnabled || plannerEnabled || criticEnabled;
 
-LlamaCppRuntimeSession? runtimeSession = null;
+SwitchableRuntime? runtimeSession = null;
 ILocalModelRuntime runtime = new UnconfiguredLocalModelRuntime();
-if (generationEnabled)
+if (runtimeEnabled)
 {
     try
     {
-        generationOptions.ValidateEnabled();
-        var modelId = generationOptions.ModelId
+        if (generationEnabled)
+        {
+            generationOptions.ValidateEnabled();
+        }
+        if (plannerEnabled)
+        {
+            plannerOptions.ValidateEnabled();
+        }
+        if (criticEnabled)
+        {
+            criticOptions.ValidateEnabled();
+        }
+
+        var enabledModelIds = new[]
+            {
+                generationEnabled ? generationOptions.ModelId : null,
+                plannerEnabled ? plannerOptions.ModelId : null,
+                criticEnabled ? criticOptions.ModelId : null,
+                judgeEnabled ? judgeModel : null,
+            }
+            .Where(value => value is not null)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (enabledModelIds.Length != 1)
+        {
+            throw new InvalidOperationException("All enabled generation roles in one Worker process must use the same explicit Runtime model identifier.");
+        }
+
+        var modelId = enabledModelIds[0]
             ?? throw new InvalidOperationException("The Worker Runtime model identifier is missing.");
         var credentialDirectory = configuration["OrchestrationWorker:Runtime:CredentialDirectoryPath"];
         if (string.IsNullOrWhiteSpace(credentialDirectory))
@@ -31,7 +77,9 @@ if (generationEnabled)
                 "runtime");
         }
 
-        runtimeSession = await LlamaCppRuntimeSession.StartAsync(
+        var startupSeconds = ReadInt(configuration, "OrchestrationWorker:Runtime:StartupTimeoutSeconds", 30);
+        if (startupSeconds is < 1 or > 300) throw new InvalidOperationException("The Worker Runtime startup timeout is invalid.");
+        runtimeSession = new SwitchableRuntime(
             new LlamaCppRuntimeLaunchOptions(
                 configuration["OrchestrationWorker:Runtime:ExecutablePath"] ?? string.Empty,
                 configuration["OrchestrationWorker:Runtime:ModelPath"] ?? string.Empty,
@@ -43,11 +91,10 @@ if (generationEnabled)
                 ReadInt(configuration, "OrchestrationWorker:Runtime:BatchThreads", 4),
                 1,
                 TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:ShutdownGraceSeconds", 2))),
-            CancellationToken.None);
-        await WaitForHealthyRuntimeAsync(
-            runtimeSession,
-            modelId,
-            TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:StartupTimeoutSeconds", 30)));
+            new InstalledModelLibrary(InstalledModelLibrary.DefaultRoot),
+            TimeSpan.FromSeconds(startupSeconds));
+        await runtimeSession.StartAsync(CancellationToken.None);
+        builder.Services.AddSingleton(runtimeSession);
         runtime = runtimeSession;
     }
     catch (Exception exception)
@@ -63,14 +110,28 @@ if (generationEnabled)
 }
 
 builder.Services.AddSingleton(new HttpClient());
+builder.Services.AddHostedService(s => new RuntimeStatusReporter(s.GetRequiredService<HttpClient>(),
+    configuration["OrchestrationWorker:EndpointFilePath"], null, null,
+    s.GetRequiredService<ILogger<RuntimeStatusReporter>>(), runtimeSession));
 builder.Services.AddSingleton(new OrchestrationWorkerOptions(
-    configuration["OrchestrationWorker:EndpointFilePath"],
+    EndpointFilePath: configuration["OrchestrationWorker:EndpointFilePath"],
     LeaseDurationSeconds: 30,
     IdlePollInterval: TimeSpan.FromSeconds(1),
-    generationOptions));
+    Generation: generationOptions,
+    Planner: plannerOptions,
+    Critic: criticOptions,
+    Verifier: verifierOptions,
+    JudgeEnabled: judgeEnabled));
 builder.Services.AddSingleton(generationOptions);
+builder.Services.AddSingleton(plannerOptions);
+builder.Services.AddSingleton(criticOptions);
+builder.Services.AddSingleton(verifierOptions);
 builder.Services.AddSingleton(runtime);
+if (judgeEnabled) builder.Services.AddSingleton(new JudgeExecutor(runtime, judgeModel!));
 builder.Services.AddSingleton<TaskGenerationExecutor>();
+builder.Services.AddSingleton<PlannerGenerationExecutor>();
+builder.Services.AddSingleton<CriticGenerationExecutor>();
+builder.Services.AddSingleton<DeterministicVerifierExecutor>();
 builder.Services.AddHostedService<OrchestrationWorker>();
 
 var host = builder.Build();
@@ -108,30 +169,6 @@ static int ReadInt(IConfiguration configuration, string key, int defaultValue)
     return int.TryParse(configured, out var value)
         ? value
         : throw new InvalidOperationException($"The {key} configuration value is invalid.");
-}
-
-static async Task WaitForHealthyRuntimeAsync(
-    LlamaCppRuntimeSession runtime,
-    string modelId,
-    TimeSpan timeout)
-{
-    if (timeout < TimeSpan.FromSeconds(1) || timeout > TimeSpan.FromSeconds(300))
-    {
-        throw new InvalidOperationException("The Worker Runtime startup timeout is invalid.");
-    }
-
-    using var startup = new CancellationTokenSource(timeout);
-    while (true)
-    {
-        var probe = await runtime.ProbeAsync(
-            new LocalModelProbeRequest(modelId, TimeSpan.FromSeconds(1)),
-            startup.Token);
-        if (string.Equals(probe.Health, "healthy", StringComparison.Ordinal))
-        {
-            return;
-        }
-        await Task.Delay(TimeSpan.FromMilliseconds(250), startup.Token);
-    }
 }
 
 file sealed class UnconfiguredLocalModelRuntime : ILocalModelRuntime

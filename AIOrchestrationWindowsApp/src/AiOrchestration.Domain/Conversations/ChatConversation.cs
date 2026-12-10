@@ -39,7 +39,13 @@ public sealed class ChatConversation
 
     public string ProjectId { get; }
 
-    public string Title { get; }
+    public string Title { get; private set; }
+
+    public void Rename(string title)
+    {
+        Title = NormalizeTitle(title);
+        Version++;
+    }
 
     public string ActiveBranchId { get; private set; }
 

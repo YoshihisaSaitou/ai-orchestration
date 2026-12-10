@@ -101,6 +101,32 @@ public sealed record WorkerPlanCommitResponseV1(
     [property: JsonPropertyName("run_version")] long RunVersion,
     [property: JsonPropertyName("tasks")] IReadOnlyList<WorkerPlanTaskResponseV1> Tasks);
 
+public sealed record WorkerPlannerContextRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion);
+
+public sealed record WorkerPlannerContextResponseV1(
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("request_text")] string RequestText,
+    [property: JsonPropertyName("reasoning_mode")] string ReasoningMode);
+
+public sealed record WorkerPlanFailureRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+    [property: JsonPropertyName("error_code")] string ErrorCode);
+
+public sealed record WorkerPlanFailureResponseV1(
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("work_item_state")] string WorkItemState,
+    [property: JsonPropertyName("error_code")] string ErrorCode);
+
 public sealed record WorkerTaskAcquireRequestV1(
     [property: JsonPropertyName("worker_id")] string WorkerId,
     [property: JsonPropertyName("run_id")] string RunId,
@@ -222,3 +248,59 @@ public sealed record WorkerCriticResultResponseV1(
     [property: JsonPropertyName("next_work_item_id")] string? NextWorkItemId,
     [property: JsonPropertyName("next_work_type")] string? NextWorkType,
     [property: JsonPropertyName("completion_reason")] string? CompletionReason);
+
+public sealed record WorkerCriticFailureRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+    [property: JsonPropertyName("error_code")] string ErrorCode);
+
+public sealed record WorkerCriticFailureResponseV1(
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("work_item_state")] string WorkItemState,
+    [property: JsonPropertyName("error_code")] string ErrorCode);
+
+public sealed record WorkerVerifierContextRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion);
+
+public sealed record WorkerVerifierContextResponseV1(
+    [property: JsonPropertyName("context_schema_version")] string ContextSchemaVersion,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("answer_candidate_id")] string AnswerCandidateId,
+    [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
+    [property: JsonPropertyName("candidate_text")] string CandidateText,
+    [property: JsonPropertyName("source_review_id")] string SourceReviewId);
+
+public sealed record WorkerVerificationClaimV1(
+    [property: JsonPropertyName("claim_key")] string ClaimKey,
+    [property: JsonPropertyName("claim_text")] string ClaimText,
+    [property: JsonPropertyName("claim_type")] string ClaimType,
+    [property: JsonPropertyName("method")] string Method,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("observed")] string? Observed);
+
+public sealed record WorkerVerifierResultRequestV1(
+    [property: JsonPropertyName("worker_id")] string WorkerId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
+    [property: JsonPropertyName("answer_candidate_id")] string AnswerCandidateId,
+    [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
+    [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
+    [property: JsonPropertyName("verifier_version")] string VerifierVersion,
+    [property: JsonPropertyName("claims")] IReadOnlyList<WorkerVerificationClaimV1> Claims);
+
+public sealed record WorkerVerifierResultResponseV1(
+    [property: JsonPropertyName("verification_batch_id")] string VerificationBatchId,
+    [property: JsonPropertyName("verification_hash")] string VerificationHash,
+    [property: JsonPropertyName("run_state")] string RunState,
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("work_item_state")] string WorkItemState,
+    [property: JsonPropertyName("next_work_item_id")] string NextWorkItemId,
+    [property: JsonPropertyName("next_work_type")] string NextWorkType,
+    [property: JsonPropertyName("status_counts")] IReadOnlyDictionary<string, int> StatusCounts);

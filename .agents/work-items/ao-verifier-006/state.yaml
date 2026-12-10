@@ -1,0 +1,299 @@
+work_item_id: AO-VERIFIER-006
+summary: "Implement the durable run.verify.v1 Verifier execution foundation after accepted Critic review"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+initiated_by:
+  type: explicit_human_request
+  decision: "Develop the Verifier execution foundation as the next feature."
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes:
+    - "Preserve completed Planner and Critic Runtime slices and unrelated working-tree changes."
+
+profiles:
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-api.md
+  - .agents/profiles/agent-orchestration.md
+  - .agents/profiles/sqlite-local-storage.md
+  - .agents/profiles/rag-evidence-evaluation.md
+spec_refs:
+  - docs/requirements-specification.md
+  - docs/basic-design.md
+  - docs/detailed-design.md
+  - docs/database-design.md
+  - docs/api-and-external-integration-specification.md
+  - docs/operations-and-maintenance-guide.md
+  - docs/adr/adr-002-durable-workflow-engine.md
+requirements:
+  - AO-VERIFIER-REQ-001
+  - FR-AGT-004
+  - FR-AGT-009
+  - FR-AGT-015
+  - FR-VRF-001
+  - FR-VRF-007
+  - FR-STA-001
+acceptance_criteria:
+  - AC-005
+  - AC-015
+  - AC-017
+  - AC-034
+  - AC-037
+  - AO-VERIFIER-AC-001
+  - AO-VERIFIER-AC-002
+  - AO-VERIFIER-AC-003
+  - AO-VERIFIER-AC-004
+  - AO-VERIFIER-AC-005
+test_ids:
+  - AO-VERIFIER-TC-001
+  - AO-VERIFIER-TC-002
+  - AO-VERIFIER-TC-003
+  - AO-VERIFIER-TC-004
+  - AO-VERIFIER-TC-005
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+  reason: "The Verifier adds a protected API contract, deterministic result semantics, durable tables, a new queue consumer, a verifying-to-judging transition, recovery rules, and operator configuration."
+  status: complete
+  updated_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+
+decisions_needed: []
+decisions:
+  - id: AO-VERIFIER-DEC-001
+    status: approved_by_specification
+    decision: "The first Verifier slice treats the complete answer candidate as one bounded claim and supports only whole-candidate decimal arithmetic and JSON syntax checks; every other candidate is persisted as not_run."
+    rationale: "This provides an honest durable execution boundary without inventing sentence-level claim extraction or external evidence capabilities."
+  - id: AO-VERIFIER-DEC-002
+    status: approved_by_specification
+    decision: "Verifier is a deterministic Worker capability controlled by OrchestrationWorker:Verifier:Enabled and does not start or require a Model Runtime."
+  - id: AO-VERIFIER-DEC-003
+    status: approved_by_specification
+    decision: "A completed verification advances the Run to judging even when the result is not_run; Judge remains responsible for interpreting uncertainty in a later slice."
+  - id: AO-VERIFIER-DEC-004
+    status: approved_by_specification
+    decision: "The Local Host remains the authority for result validation, canonical hashing, persistence, replay, and the verifying-to-judging transition."
+risks:
+  - id: AO-VERIFIER-RISK-001
+    status: accepted_for_slice
+    description: "Whole-candidate classification cannot verify mixed prose or multiple embedded claims; it must remain not_run instead of implying support."
+  - id: AO-VERIFIER-RISK-002
+    status: mitigated_by_design
+    description: "Claim and observed text are protected data and must not enter public Events, Outbox, SSE, normal logs, or diagnostics."
+  - id: AO-VERIFIER-RISK-003
+    status: accepted_for_slice
+    description: "Judge execution, external evidence, JSON Schema, SQL, URL, code, file, RAG, and citation verification remain unavailable and cannot be counted as Pass."
+
+phase_tasks:
+  specification:
+    - id: SPEC-VERIFIER-001
+      status: completed
+      description: "Discover repository context and define the Verifier context/result, deterministic checks, persistence, transitions, replay, recovery, privacy, and evidence contract"
+  implementation:
+    - id: IMP-VERIFIER-001
+      status: completed
+      description: "Implement the approved run.verify.v1 Verifier foundation without adding Judge or final-answer authority"
+  review:
+    - id: REV-VERIFIER-001
+      status: completed
+      description: "Independently verify Verifier authority, deterministic result semantics, concurrency, privacy, and documentation alignment"
+  test:
+    - id: TEST-VERIFIER-001
+      status: completed
+      description: "Execute normal, boundary, invalid-input, recovery, restart, replay, compatibility, and privacy scenarios"
+  human_verification:
+    - id: HUM-VERIFIER-001
+      status: pending
+      description: "Verify a real Run advances from verifying to judging without manual Verifier API use and exposes only safe public status"
+
+findings:
+  - id: RV-VERIFIER-001
+    severity: Medium
+    status: resolved
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/012_verifier_execution.sql
+    violated_invariant: "AO-VERIFIER-TM-001 requires exactly one Verify and Judge work item per Run; aggregate invariants must be protected in both Application and DB constraints."
+    scenario: "A future sibling writer or defect could insert a second run.verify.v1 or run.judge.v1 row even though the current service path is atomic and replay-protected."
+    required_outcome: "Add partial unique indexes for (run_id, work_type) covering run.verify.v1 and run.judge.v1 and verify fresh/upgrade migration plus full tests."
+    verification_evidence: "Migration 012 now has ux_ops_work_items_one_run_verify and ux_ops_work_items_one_run_judge; fresh/Version 1 upgrade/Verifier replay tests passed."
+defects: []
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "Database defense-in-depth omitted uniqueness constraints for Verifier/Judge work types."
+
+implementation_evidence:
+  changed_files:
+    - .agents/work-items/ao-verifier-006/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Common/ApplicationAbstractions.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IVerificationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/DeterministicVerifierExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/VerifierService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/WorkerQueueService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalApiPipeline.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/012_verifier_execution.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/DeterministicVerifierExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+  commands:
+    - "dotnet restore AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --locked-mode"
+    - "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/AiOrchestration.Application.Tests.csproj -c Debug --no-build --filter FullyQualifiedName~DeterministicVerifierExecutorTests"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/AiOrchestration.Domain.Tests.csproj -c Debug --no-build --filter FullyQualifiedName~CompletedVerification"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj -c Debug --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj -c Debug --no-restore --filter FreshDatabase|VersionOneDatabase|VerifierCommit"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore"
+    - "git diff --check -- <AO-VERIFIER-006 affected files>"
+  test_results:
+    - id: AO-VERIFIER-TC-001
+      outcome: Pass
+      evidence: "DeterministicVerifierExecutorTests: 6 passed for verified/contradicted/error arithmetic, valid/invalid JSON syntax, and unsupported not_run."
+    - id: AO-VERIFIER-TC-002
+      outcome: Pass
+      evidence: "RunExecution domain test passed for verifying-to-judging and illegal repeat rejection."
+    - id: AO-VERIFIER-TC-003
+      outcome: Pass
+      evidence: "WorkerQueue API test passed for schema rejection, wrong-owner Lease rejection, concurrent exact replay, restart replay, changed-result conflict, ordered private Event payloads, and one Batch/Claim/Verification/Judge work."
+    - id: AO-VERIFIER-TC-004
+      outcome: Pass
+      evidence: "Verifier-enabled Worker advanced a real local test Run to judging without manual Verifier API calls and without invoking the configured fake Model Runtime."
+    - id: AO-VERIFIER-TC-005
+      outcome: Pass
+      evidence: "Full Debug solution build passed with 0 warnings/0 errors; full test suite passed 177 tests with one pre-existing real managed Runtime test skipped."
+    - id: AO-VERIFIER-TEST-FAILURE-001
+      outcome: corrected
+      evidence: "Initial build exposed four constructor call sites missing the new deterministic executor; all sibling call sites were updated."
+    - id: AO-VERIFIER-TEST-FAILURE-002
+      outcome: corrected
+      evidence: "Initial full suite exposed schema-version 11 fixture assumptions; Version 12 upgrade/drop/table-count coverage was updated and the full suite passed."
+  transition_matrix_refs:
+    - id: AO-VERIFIER-TM-001
+      before: "verifying + running run.verify.v1 + valid matching Lease/context"
+      action: "commit valid verification-result-v1"
+      after: "Batch/Claim/Verification persisted, verify work completed, Run=judging version+1, one run.judge.v1 queued, ordered Event/Outbox"
+      replay: "same worker/context/hash and current-or-prior version returns stored response without mutation"
+    - id: AO-VERIFIER-TM-002
+      before: "verifying + unsupported candidate"
+      action: "deterministic verifier returns unsupported-v1/not_run"
+      after: "same successful atomic transition as TM-001 with explicit not_run count"
+      replay: "same as TM-001"
+    - id: AO-VERIFIER-TM-003
+      before: "cancelled/terminal/changed context or expired/wrong-owner Lease"
+      action: "context or result request"
+      after: "no mutation"
+      replay: "cancellation, optimistic version, and Lease ownership remain authoritative"
+    - id: AO-VERIFIER-TM-004
+      before: "committed verification followed by lost HTTP response or Host restart"
+      action: "identical result resubmission"
+      after: "stored response replay; no duplicate Batch/Claim/Verification/Judge work/Event/Outbox"
+      replay: "different canonical hash conflicts"
+  known_limitations:
+    - "One whole-candidate Claim only; mixed prose and multiple claims are not extracted."
+    - "Only complete decimal arithmetic expressions and JSON syntax are checked. JSON Schema, SQL, code, URL, file, RAG, evidence, and citation verification are Not Run."
+    - "Judge execution, Revision execution, and final-answer publication remain out of scope."
+
+review_evidence:
+  reviewed_revision: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus AO-VERIFIER-006 working-tree paths"
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+  findings:
+    - "RV-VERIFIER-001 Medium resolved: partial unique indexes now enforce one Verify and one Judge work per Run."
+  recommendation: "Pass to Test. No open Critical, High, Medium, or Low findings. Verify focused negative/recovery cases and the full regression suite from the reviewed worktree."
+
+test_evidence:
+  build_identity: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus AO-VERIFIER-006 working-tree paths"
+  commands:
+    - "dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore --verbosity quiet"
+    - "git diff --check -- <AO-VERIFIER-006 affected files>"
+  environment:
+    - "Windows 11, .NET 10 Debug, local SQLite test databases"
+    - "Verifier-enabled integration Worker with an injected fake Model Runtime used to prove the Verifier path does not start or call the Runtime"
+  results:
+    - id: AO-VERIFIER-TC-001
+      outcome: Pass
+      evidence: "Six deterministic executor tests passed for arithmetic verified/contradicted/error, JSON verified/contradicted, and unsupported not_run behavior."
+    - id: AO-VERIFIER-TC-002
+      outcome: Pass
+      evidence: "Domain transition tests passed for verifying-to-judging completion and repeat-transition rejection."
+    - id: AO-VERIFIER-TC-003
+      outcome: Pass
+      evidence: "API/persistence tests passed for invalid schema, wrong Lease owner, concurrent and restart replay, changed-result conflict, privacy, ordered events, and exactly one Batch/Claim/Verification/Judge work item."
+    - id: AO-VERIFIER-TC-004
+      outcome: Pass
+      evidence: "The Verifier-enabled Worker acquired run.verify.v1 and advanced a local integration Run from verifying to judging without a manual Verifier API call or Model Runtime invocation."
+    - id: AO-VERIFIER-TC-005
+      outcome: Pass
+      evidence: "Debug solution build passed with 0 warnings and 0 errors; final full solution regression run passed 177 tests with 0 failures."
+    - id: AO-VERIFIER-COMPAT-001
+      outcome: Pass
+      evidence: "Migration 012 passed fresh-database and Version 1 upgrade coverage; existing Planner, Critic, CLI, Desktop, Contract, Domain, Security, and Integration suites remained green."
+  mandatory_not_run:
+    - id: RealManagedRuntimeRequiresAuthenticationRestrictsCorsAndStopsCleanly
+      outcome: Not Run
+      reason: "The exact external managed Runtime opt-in and evidence environment is not configured in the default test run. This existing Runtime acceptance scenario is separate from the deterministic Verifier slice and its Skip is not counted as Pass."
+
+human_evidence:
+  release_candidate: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus AO-VERIFIER-006 working-tree paths"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: passed
+  evidence_refs:
+    - .agents/work-items/ao-verifier-006/state.yaml
+  unresolved: []
+  first_next_action: "Enable OrchestrationWorker:Verifier:Enabled in the intended local environment, allow a Critic-accepted real Run to reach verifying, and confirm it advances automatically to judging while public status remains free of candidate, claim, and observed-value content."
+
+progress_reporting:
+  current: "Implementation, independent Review, and Test are complete; 177 automated tests passed, one unrelated external Runtime scenario is explicitly Not Run, and Human Verification is awaiting approval."

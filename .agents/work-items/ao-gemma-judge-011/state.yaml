@@ -1,0 +1,40 @@
+work_item_id: AO-GEMMA-JUDGE-011
+summary: Preserve output space for the Gemma 4 E4B Judge score object
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/local-model-runtime.md]
+spec_refs: [docs/requirements-specification.md, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+requirements: [FR-AGT-005]
+acceptance_criteria: [J1 managed Judge reserves half of existing generation budget for structured response, J2 preserve strict validation and existing failure for exhausted or malformed results, J3 switched Gemma 4 E4B publishes Japanese capital answer in native Desktop]
+test_ids: [J1, J2, J3]
+documentation: {action: update, update_required: true, affected_docs: &docs [docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], updated_docs: *docs, reason: Define managed Judge reasoning budget and preserve publication criteria, status: complete}
+decisions_needed: []
+risks: [Scoring remains model dependent]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Transport budget and regression tests], review: [Check scope and refusal of partial output], test: [Run regression and real desktop], human_verification: [Release decision]}
+findings: []
+defects: [JUDGE-1 thinking model exhausts full generation budget before structured output]
+loop_control: {phase_return_count: 0, same_cause_failure_count: 0}
+implementation_evidence: {changed_files: [OpenAiCompatibleLocalModelRuntime.cs, OpenAiCompatibleLocalModelRuntimeTests.cs, JudgeExecutorTests.cs, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], commands: ['dotnet build solution --no-restore -m:1 -p:OutputPath=bin/GemmaJudge/', 'dotnet test --no-build in Application.Tests and Integration.Tests filtered for JudgeExecutorTests and OpenAiCompatibleLocalModelRuntimeTests'], test_results: [Build zero warnings and errors, 32 focused tests passed], state_changes: None. Request serialization only.}
+review_evidence: {reviewed_revision: ed6f8ba plus J1 and J2 working tree changes, documentation_checked: [ADR-003, detailed-design], findings: [], recommendation: pass, evidence: Independent reviewer verified managed Judge scope and rejection of empty or nonempty length-terminated output}
+test_evidence:
+  baseline: Replayed original failed capital-question Judge context with b10715 and the actual Gemma 4 E4B Q4_0 weights. Out of 256 tokens the unbounded reasoning used the entire generation and public text length was zero. Finish reason length.
+  experiment: With total 256 and reasoning budget 128 the same input stopped normally at 183 tokens with valid JSON passing all five checks. Only structural metrics recorded.
+  build_identity: ed6f8ba plus reviewed changes in bin/GemmaJudge on Windows x64. Host Worker and Desktop restarted.
+  commands: ['dotnet test solution --no-build --no-restore -m:1 -p:OutputPath=bin/GemmaJudge/ with local runtime and catalog tests enabled', 'Desktop installed-model selector and chat send', 'GET current-run and run snapshot from loopback Host']
+  results: [264 passed 0 failed 1 pre-existing explicit skip, J3 pass on the deployed build after retry, First native attempt failed before Judge with PLANNER_RUNTIME_FAILED while full tests were running]
+  native_verification:
+    source: google/gemma-4-E4B-it-qat-q4_0-gguf
+    revision: 4b4a2c1d584be7264f87aac328a1bc739ce81b6c
+    file: gemma-4-E4B_q4_0-it.gguf
+    runtime: llama.cpp b10715 on Windows x64 CPU with context 4096 and four threads and one slot
+    hardware: Intel Core i7-1185G7 with 32 GiB RAM and observed runtime peak working set of at least 5207 MiB
+    model_switch: Gemma 3 4B to Gemma 4 E4B via installed-model selector on the corrected Desktop
+    question: 日本の首都はどこですか。日本語で一文だけ答えてください。
+    assistant: 日本の首都は東京です。
+    outcome: Native Desktop displayed Assistant reply and completed state. Host completed with judge_accepted at sequence 15.
+  mandatory_not_run: [Human release sign-off pending]
+human_evidence: {decision: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Review the deployed E4B chat and record human release decision}
+progress_reporting: {current: Root cause reproduced and corrected. J3 confirmed on native Desktop. Human release decision pending.}

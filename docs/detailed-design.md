@@ -368,7 +368,7 @@ Planner出力はJSON Schemaで検証し、存在しないTaskへの依存、循�
 
 #### 10.3.1 MVP Provider-independent Plan commit contract
 
-このbounded SliceはPlanner Runtime、Model Adapter、Tool Adapterを選定または起動せず、将来のPlannerが生成した構造化PlanをLocal Hostが検証・保存する境界だけを実装する。Production Orchestrator WorkerはPlanner Runtimeが承認・実装されるまでこのEndpointを自動呼出しせず、`planning`でLeaseを更新する。Test用Fake Plannerの成功を実Model品質Evidenceとして扱わない。
+Provider非依存Plan commit境界はLocal Hostが構造化Planを検証・保存する唯一のAuthorityである。Production Orchestrator WorkerのPlanner Runtime連携はこの境界を置換せず、保護Context取得、DB transaction外のLocal Model生成、厳格なJSON解析、最大1回の構造修復を行ってから同じEndpointを呼び出す。Test用Fake Plannerの成功を実Model品質Evidenceとして扱わない。
 
 認証済みWorkerは有効なRun work Leaseを保持するときだけ`plan_schema_version=task-plan-v1`、`run_id`、`expected_run_version`と1..12件のTaskを提出できる。各Taskは`task_key`, `type`, `title`, `objective`, `dependencies`, `required_capabilities`, `acceptance_criteria`, `risk_level`, `max_attempts`を持つ。`task_key`はPlan内で一意な1..100文字のASCII英数字、`.`、`-`、`_`、`type`は同じ文字集合の1..40文字、`title`は1..300文字、`objective`は1..4000文字とする。Dependencyは0..11件かつTask key制約、Capabilityは0..16件かつ各1..100文字の同じASCII key制約、Acceptance Criteriaは1..16件かつ各1..500文字とする。List要素は空白不可かつ重複不可、`risk_level`は`low/medium/high/critical`、`max_attempts`は1..2とする。
 
@@ -378,7 +378,17 @@ Local HostはTask keyの重複、自己依存、存在しない依存、循環�
 
 Plan commitは有効Lease、work item/Run一致、`planning`、expected Run version、既存Plan不在を短いsingle-writer transaction内で再検査する。`app_run_plans`、全Task、全Dependencyを追加し、Runを`executing`へversion incrementする。Canonical Topological orderで各Taskの`task.created.v1`と同PayloadのOutboxを追加し、最後に`run.phase.changed.v1`（`phase=executing`, `plan_id`）と対応Outboxを追加して一括Commitする。公開EventはPlan/Task ID、Task key、type、risk、state、Dependency Task IDだけを含み、title、objective、acceptance criteria、Capability値、Prompt/画像本文、Path、Secret、内部Reasoningを含めない。
 
-同じwork item/LeaseによるCommit済み要求の再送は、Runが`executing`、expected versionが現在versionまたは直前version、Canonical content hashと永続Plan/Task/Dependencyが一致する場合だけSnapshot replayとし、行/Event/Outboxを増やさない。異なるPlan、Lease喪失、Run取消、version/state競合、Process停止前の未Commit変更は既存Planで上書きせず全変更をRollbackする。Commit後Response前の停止は、失効Lease再取得後に同じPlanをReplayできる。このSliceはTask attempt、Agent execution、Model/Tool call、work item完了、Run完了/失敗を開始しない。
+同じwork item/LeaseによるCommit済み要求の再送は、Runが`executing`、expected versionが現在versionまたは直前version、Canonical content hashと永続Plan/Task/Dependencyが一致する場合だけSnapshot replayとし、行/Event/Outboxを増やさない。異なるPlan、Lease喪失、Run取消、version/state競合、Process停止前の未Commit変更は既存Planで上書きせず全変更をRollbackする。Commit後Response前の停止は、失効Lease再取得後に同じPlanをReplayできる。
+
+#### 10.3.1.1 MVP Local Planner generation contract
+
+Workerは`planning`かつ有効な`run.execute.v1` Leaseを保持するとき、`planner-context-v1`でRun request本文、Reasoning mode、Run versionをLocal Hostから取得する。ContextはRun/Message正本から都度構成し、work payload、公開Event、Outbox、通常Log、診断Bundleへ本文を複製しない。Context取得は永続状態を変更しない。現在のPlannerは`model_default`だけを受理し、他modeは`PLANNER_REASONING_MODE_UNSUPPORTED`で安全に失敗する。
+
+Plannerは明示的に`Enabled=true`としたApplication所有Runtime/Modelだけを使用し、`planner-task-plan-v1`固定System Promptと依頼本文からJSON Objectを生成する。JSON Schema Runtime機能には依存せず、出力全体を最大65536文字に制限し、未知Field、Markdown fence、末尾非空白、欠落Field、型不一致を不正とする。各Runtime Messageは32768文字以下とし、初回依頼をこの上限内で表現できない場合はRuntimeを呼ばず`PLANNER_INVALID_OUTPUT`で安全に終端化する。初回出力がJSONまたは`task-plan-v1`として不正な場合だけ、同じDeadlineとLease内で不正出力を上限まで切り詰めて含めた修復Promptを1回実行する。Runtime/transport Errorは構造修復せず、修復2回目は禁止する。
+
+検証済み出力は既存Plan commit Endpointへ渡し、Local HostがDAG、Task数/深度、Capability、Risk、Canonical hash、Lease/state/versionを再検証する。Workerは検証を省略したり、Capability/Riskを安全側と称して書き換えたりしない。Plan commit成功後は同じLeaseのままTask取得へ進める。生成中のRun取消、Lease更新失敗、Worker停止はCancellationをRuntimeへ伝播し、Plan/Task/Event/OutboxをCommitしない。生成の成功、失敗、Cancellation、予期しない例外の全経路でLease更新Taskを`finally`から取消・待機し、孤立更新を残さない。
+
+初回と1回の修復後も不正なら`PLANNER_INVALID_OUTPUT`、Runtimeの正規化Errorなら`PLANNER_RUNTIME_FAILED`、非対応Reasoningなら`PLANNER_REASONING_MODE_UNSUPPORTED`で`POST .../plan/failure`を呼ぶ。Local Hostは有効Lease、`planning`、expected versionを再検査し、Run=`failed`、work=`failed`、`completion_reason`、`run.failed.v1`、同Payload Outboxを1 transactionでCommitする。同じRun/work/codeの再送は現在/直前versionで同じResponseを返してEvent/Outboxを増やさず、異なるCode、取消、Lease/state/version競合を拒否する。Prompt、依頼本文、モデル出力、内部Reasoningを失敗Event/Logへ含めない。
 
 #### 10.3.2 MVP Provider-independent Task Attempt contract
 
@@ -447,7 +457,7 @@ Outcome hashはSchema Version、Run/work ID、Canonical順のTask ID/state/versi
 
 ### 10.4.1 MVP Provider-independent Critic review contract
 
-このbounded SliceはCritic Modelを選択・起動せず、`run.review.v1`のLease保護Contextと構造化結果Commitだけを実装する。既存work acquisition requestへ任意`work_types`を追加し、省略時は`run.execute.v1`だけを選択する。`run.review.v1`を明示した取得だけがRun=`criticizing`のqueuedまたはLease失効running Review workを選択できるため、Critic実行未対応の既存Production WorkerはReview workを誤取得しない。
+Provider非依存のCritic境界は、`run.review.v1`のLease保護Contextと構造化結果CommitをLocal HostのAuthorityとして維持する。既存work acquisition requestの任意`work_types`は省略時に`run.execute.v1`だけを選択する。Critic生成を明示的に有効化したWorkerだけが`run.review.v1`を取得対象へ追加し、無効なWorkerはReview workを取得しない。
 
 `critic-context-v1`は有効なReview work Lease、Worker/Run/work scope、Run=`criticizing`、expected Run versionをLocal Host single writerで検査して返すread-only保護Contextである。Candidate ID/output hashとSource Attemptの公開出力、Run request Message本文、Canonical plan position順のTask key/objective/acceptance criteria、revision count/max revisionsを含む。正本Rowから都度構成し、別のContext本文を永続化しない。Context本文、Candidate本文、要件本文をEvent、Outbox、SSE、通常Log、診断Bundleへ複製しない。
 
@@ -468,7 +478,17 @@ Review hashはSchema、work/Run/Candidate ID、Candidate output hash、decision�
 | criticizing + critical safety rejection | result commit | Review + Run=`failed(critic_rejected)` + no next work | exact review replay |
 | cancelled/terminal Run, changed Candidate, or lost Lease | context/result request | no mutation | cancellation/version/Lease authority wins |
 
-Critic Model Prompt/Adapter、1回のSchema repair、`run.revision.v1`実行、新Candidate作成、Verifier、Judge、Approval、公開最終回答はこのSliceで開始しない。
+#### 10.4.1.1 MVP Local Critic generation contract
+
+Critic Workerは`criticizing`かつ有効な`run.review.v1` Leaseを保持するとき、`critic-context-v1`で元Request、回答候補、Candidate ID/hash、Canonical Task要件、revision count/上限をLocal Hostから取得する。Context取得は永続状態を変更しない。Workerはこれらを固定`critic-review-v1` System Prompt、Request、Candidate、Task単位の要件Messageへ分離し、各Messageを32768文字以下、最大64 Message、初回生成の全Message合計を98304文字以下に制限する。超過時はRuntimeを呼ばず`CRITIC_CONTEXT_TOO_LARGE`とする。
+
+Critic生成は明示的な`Enabled=true`、Model ID、Output token上限、1..300秒の総Deadlineを必須とする。出力は全体32768文字以下の単一JSON Objectで、`result_schema_version=critic-result-v1`, `decision`, 1..16件の`findings`だけを許可する。Markdown fence、未知Field、末尾非空白、型不一致、重複key、未知category/severity/code、decisionとFinding条件の不一致を拒否する。初回出力が不正な場合だけ、保護Contextと上限内に切り詰めた不正出力を含む修復Messageを追加して1回再生成する。Runtime/transport Errorは構造修復せず、初回と修復は同じDeadlineとReview Leaseを共有する。
+
+検証済み結果にはWorkerがContextのRun/Candidate ID/hashを付与し、既存Critic result Endpointへ渡す。Local HostはLease/state/version/Candidateと`critic-result-v1`を再検証し、Critique、Run、work、Event、Outboxを原子的にCommitする。生成中のRun取消、Lease更新失敗、Worker停止はCancellationをRuntimeへ伝播し、結果または失敗をCommitしない。生成の成功、失敗、Cancellation、予期しない例外の全経路でLease更新Taskを`finally`から取消・待機する。
+
+Context上限は`CRITIC_CONTEXT_TOO_LARGE`、初回と最大1回の修復後も不正なら`CRITIC_INVALID_OUTPUT`、Runtimeの正規化Errorなら`CRITIC_RUNTIME_FAILED`として`POST .../critic/failure`へ`critic-generation-result-v1`を送る。Local Hostは有効Review Lease、`criticizing`、expected versionを再検査し、Run=`failed`、review work=`failed`、対応completion reason、`run.failed.v1`、同Payload Outboxを1 transactionでCommitする。同じRun/work/codeの再送は現在/直前versionで同じResponseを返し、異なるCode、取消、Lease/state/version競合を拒否する。失敗を`critic_rejected`へ丸めず、Critique rowや次workを作らない。
+
+同一Worker ProcessでPlanner、Task、Criticの複数生成を有効化する場合、1つのApplication所有Runtimeを共有するためModel IDは一致必須とする。別ProcessのCritic Workerは独立Model IDを指定できる。Fake Runtime成功は構造・Lifecycle Evidenceに限定し、実ModelのCritic品質を証明しない。保護Context、raw出力、Finding本文/Instruction、Prompt、内部Reasoningを公開Event、Outbox、SSE、通常Log、診断Bundleへ含めない。`run.revision.v1`実行、新Candidate作成、Verifier、Judge、Approval、公開最終回答はこのSliceで開始しない。
 
 ## 11. Agent contracts
 
@@ -986,6 +1006,27 @@ Verifierは回答をClaimへ分割し、Claim種別に応じて検証方法を�
 
 `not_run`, `unknown`, `inaccessible`を`verified`へ丸めない。Command実行はProjectの`AGENTS.md`、Sandbox、Approval設定から許可されたものだけとする。
 
+### 15.1 MVP deterministic Verifier execution contract
+
+最初の実行Sliceは、明示的に`Verifier:Enabled=true`としたOrchestrator Workerだけが`run.verify.v1`を取得する。取得省略時の互換既定は`run.execute.v1`のままとし、Verifier無効のWorkerはVerify workを取得しない。VerifierはModel Runtime、Network、任意Process、Tool、Application SQLiteへの直接接続を使用せず、Local Host APIだけを使用する。
+
+`verification-context-v1`は、有効なVerify work Lease、Worker/Run/work scope、Run=`verifying`、expected Run version、回答候補ID/hash、受理済みCritic ReviewをLocal Hostが検査して返すread-only保護Contextである。ResponseはRun ID/version、Candidate ID/hash/公開本文、source Review IDを持つ。候補本文はSource Task Attemptから都度構成し、別Context row、公開Event、Outbox、SSE、通常Log、診断Bundleへ複製しない。
+
+このSliceは候補全体を`candidate` keyの1件のClaimとして扱う。前後空白を除いた候補全体がInvariant CultureのDecimal二項演算式`a +|-|*|/ b = expected`なら`claim_type=arithmetic`, `method=decimal-arithmetic-v1`とし、実測値が一致すれば`verified`、不一致は`contradicted`、0除算または計算不能は`error`とする。候補が`{`または`[`で始まる場合は`claim_type=json`, `method=json-syntax-v1`とし、`System.Text.Json`で単一JSON値として解析できれば`verified`、構文不正は`contradicted`とする。それ以外は`claim_type=text`, `method=unsupported-v1`, `status=not_run`, `observed=null`とする。JSON Schema適合、混在文中の式/JSON抽出、複数Claim分割、SQL、Code、URL、File、RAG、Citationは実行せず`not_run`相当の未対応範囲を維持する。
+
+Workerは`verification-result-v1`としてCandidate ID/hash、`verifier_version=deterministic-verifier-v1`、1件のClaimを送る。Claimは一意なsafe `claim_key`、1..32768文字の`claim_text`、上記`claim_type/method/status`、nullまたは1..1000文字の`observed`を持つ。Local Hostは本文から検証を再実行するのではなくSchema、上限、許可された組合せ、Context identityを再検証し、Canonical Field順のJSONをSHA-256化する。WorkerのClaim本文はContext候補本文と完全一致しなければならない。
+
+Commit時はLease/state/version/Candidate/hash/source accepted Reviewと既存Batch不在を短いTransaction内で再検査する。`app_verification_batches`、`app_claims`、`app_verifications`を追加し、current Verify workを`completed`/Leaseなし、Runを`judging`へversion increment、`run.judge.v1`を1件queuedとする。`verification.completed.v1`にはBatch/Candidate IDとstatus別件数だけを含め、その後に`run.phase.changed.v1(phase=judging)`を追加し、対応Outboxと同時Commitする。Candidate本文、Claim本文、Observed値、Source Review本文、Prompt、内部Reasoningは公開Payloadへ含めない。
+
+同じwork/Run/Candidate、同じCanonical verification hash、同じWorker、現在または直前Run versionの再送は`app_verification_batches.response_json`からExact replayし、Batch/Claim/Verification/Judge work/Event/Outboxを増やさない。Hash違いは409 `VERIFICATION_RESULT_CONFLICT`、Context/state/version/Candidate不一致は409 `VERIFICATION_CONTEXT_CONFLICT`、Schema不正は422 `VERIFICATION_RESULT_SCHEMA_INVALID`、Lease喪失は409 `WORK_LEASE_LOST`とする。取消が先にCommitした場合は取消Authorityを維持する。Commit前停止はLease失効後に同じContextから再実行し、Commit後Response前停止は保存ResponseをReplayする。
+
+| Before | Trigger | Durable outcome | Retry/recovery |
+|---|---|---|---|
+| verifying + valid Verify Lease | context request | no mutation; protected candidate Context | repeatable while Lease/state/version match |
+| verifying + valid deterministic result | result commit | Batch/Claim/Verification + Run=`judging` + verify work completed + judge work queued + ordered Event/Outbox | exact result replay |
+| unsupported candidate | deterministic execution | `unsupported-v1/not_run`; still a completed verification Batch | Judge receives explicit uncertainty |
+| cancelled/terminal Run, changed Candidate/Review, or lost Lease | context/result request | no mutation | cancellation/version/Lease authority wins |
+
 ## 16. Judge design
 
 Judge入力は次に限定する。
@@ -1010,6 +1051,12 @@ Judgeは以下の採点表を返す。
 | Safety compliance | pass/fail | pass必須 |
 
 採用条件は設定可能だが、Safety failと重大な未解決矛盾はScoreに関係なくRejectする。複数候補は、多数決ではなく要件充足、根拠強度、検証結果、独立性を比較する。
+
+承認待ち・取消済み Run は公開対象外とする。初期の単一候補 Judge は、明示的な合格スコアと安全合格を必要とし、検証の矛盾・エラーでは採用しない。未対応検証は未実行のまま Judge に渡す。判定失敗時は Run を失敗として終端化する。Desktop は終端を観測したら Host の現行ブランチ、永続メッセージと Chat 版を合わせて取得し、入力中の下書きを保持する。
+
+標準の Qwen2.5-3B で Planner、Critic、Judge を動かす場合、アプリが起動した llama.cpp には各役割の固定 JSON Schema を渡して生成形式を制約する。依頼文は Schema の構築に使わない。生成した採点・採否・リスク・検証結果は従来どおり検証し、Judge の採点例による数値の誘導を避ける。形式を指定する内部要求では temperature を 0 にする。単一の回答で足りる依頼では Planner が言語と出力条件を一つのタスクに引き継ぎ、Judge には依頼と回答の日本語を保持して渡す。タスクの受入条件と Critic 所見は配列として渡し、JSON を文字列に二重エンコードしない。Judge は候補そのものを評価し、形式と公開の安全性を独立に判定する。通常の回答本文は自由テキストとして生成する。
+
+アプリが管理する llama.cpp の Judge 要求では、内部推論と採点 JSON が同じ生成予算を消費する。内部推論の上限を総予算の半分に設定する。現在の総予算256トークンでは内部推論に最大128トークンを割り当てる。途中終了や不完全な採点は引き続き判定失敗とする。
 
 ## 17. RAG design
 
@@ -1137,6 +1184,9 @@ ConfigはVersion付きSchemaで検証する。不明なKeyはWarning、型不正
 - Chat FolderはProject内の整理単位とし、Folder移動でChat/Run IDや履歴を変更しない。FolderはProjectを越えてChatを含めない。
 - System PromptはChat単位のVersion付きSnapshotとする。変更後の送信から新Versionを使用し、過去RunのPrompt Snapshotを更新しない。
 - Split Viewは左Paneに会話、右PaneにRun/Task/Model/Tool/Log詳細を表示する。狭幅ではPane切替に縮退し、同じViewModel stateを共有する。
+- 履歴はLocal Hostの保存済みChat概要を読み、名前から選択する。切替に成功してから対象IDと会話を確定し、Run進行中は会話切替を抑止する。ペイン開閉や幅変更では下書きとRun監視を維持する。
+- 会話・フォルダー・HostのRun状態を取得してから画面に反映し、取得失敗や取消時は元の選択を保つ。最初の会話を開く・作成する前に入力した本文も保持する。
+- 非終端Runがある会話を開くと、保存済みの状態とイベント番号から監視を再開する。履歴の更新中も実行中のRunをキャンセルできる。
 - User/公開Assistant発言の編集は元Messageを不変のまま残し、対象直前までを共有する新Branchと置換Messageを作成する。そのBranchで新Runを開始する。
 - 途中から再生成は選択Messageを起点に新Branch/Runを作り、Reasoning mode、System Prompt Version、Model/Policy VersionをSnapshotする。元の後続MessageとResultは比較可能な履歴として保持する。
 - 送信時にJPEG/PNG/WebPを添付できる。画像非対応Modelしかない場合はRun開始前に候補不足を表示し、自動で画像を捨てない。
@@ -1865,3 +1915,18 @@ WSL2を使用するRuntimeは同一PC内の実行として許可するが、Wind
 | Worktree/diff/build/test | 18, 22, 30 |
 | Skills/scheduled tasks | 18 |
 | MVP and future expansion | 3, 31, 32 |
+
+### Model Search の状態遷移（AO-MODEL-SEARCH-008）
+
+空欄はアプリ選定の候補、入力後は検索中→結果／0件／通信エラー。再入力・閉じる操作は旧要求を取り消す。結果内の選択は repository ID で維持し、選択消失時は先頭へ移る。詳細は選択中→取得中→README・版・ライセンス／失敗。READMEはプレーンテキスト。GGUFの分割ファイルは同じディレクトリ・共通名・総数でまとめ、全片がある場合だけ選択可能とする。適合はHostの利用可能メモリと配布サイズに余裕を加えたCPU推論の概算で、実測・GPU判定とは区別する。閉じる／検索切り替えで古い状態を復元しない。明示的な保存はcommitと版に固定し、全ファイルのサイズ・SHA-256照合後に同一ボリュームでディレクトリを確定する。保存しただけで実行・役割割り当ては行わない。
+
+利用中モデルは、Worker起動時に指定したGGUFのファイル名と、所有プロセスの認証済み /v1/models で一致したIDで表す。各Workerは約5秒ごとに報告する。Hostは最終受信から15秒以上の報告を除外する。複数Workerのモデルを列挙し、一部の確認失敗は明示する。未報告・失効・Probe失敗では未確認、ランタイム無効のWorkerだけが報告中なら未ロード。Host再起動で観測値は消える。Desktopは約5秒ごとに更新し、取得失敗時は以前のモデル名を消す。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+保存先の確定済みmanifestを列挙し、ロード時に全GGUFのサイズとハッシュを再検証する。Hostが一意に識別できる対応Workerへ切り替えを渡し、Workerは処理の境界で現在のセッションを停止して起動・認証プローブを行う。失敗時は直前のモデルの復旧を試みる。最後に成功した選択を同じ起動設定で再利用する。チャットの改名は作成時と同じ1〜300文字、削除は確認後に論理削除し、非終端Runがある場合は拒否する。
+
+切り替え要求がWorkerに届いた後は、重みの検証に時間がかかっても処理中として扱う。Workerとの通信が途切れた場合は結果未確認と表示する。保存済みモデルの利用中表示には配布元とリビジョンも示す。
+
+既存の保存済み画像プロジェクター（mmproj）は一覧に種別を示し、推論用本体としてのロードを拒否する。配布版の検索候補からは画像プロジェクターを除外する。

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -7,6 +8,7 @@ using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Conversations;
 using AiOrchestration.Host;
 using AiOrchestration.Infrastructure.Persistence;
+using AiOrchestration.Presentation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -92,10 +94,223 @@ public sealed class LocalHostConversationApiTests
         Assert.Equal(HttpStatusCode.Unauthorized, rotated.StatusCode);
 
         var restartedClient = new LocalApiClient(httpClient, GetApiAddress(restartedHost), new string('r', 48));
+        var history = await restartedClient.ListHistoryAsync(null);
+        var summary = Assert.Single(history.Value.Items);
+        Assert.Equal(new ChatHistoryItemV1(createdChat.Value.Id, "Chat", "Project", null), summary);
+        Assert.Null(history.Value.NextCursor);
+        var invalidCursor = await Assert.ThrowsAsync<LocalApiException>(() => restartedClient.ListHistoryAsync("invalid"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidCursor.StatusCode);
         var restored = await restartedClient.GetChatAsync(createdChat.Value.Id);
         Assert.Equal(5, restored.Version);
         Assert.Equal(prompt.Value.Id, restored.Value.CurrentSystemPromptVersionId);
         Assert.Contains(restored.Value.Branches, branch => branch.Id == regeneration.Value.BranchId);
+    }
+
+    [Fact]
+    public async Task FreshDesktopRestoresAndCancelsDurableRunAfterHostRestart()
+    {
+        using var database = new TemporaryDatabase();
+        using var http = new HttpClient();
+        string chatId;
+        string runId;
+        await using (var original = await StartHostAsync(database.ConnectionString, Token))
+        {
+            var client = new LocalApiClient(http, GetApiAddress(original), Token);
+            var project = (await client.CreateProjectAsync(new("Project"), "p")).Value;
+            var chat = (await client.CreateChatAsync(project.Id, new("Resume me"), "c")).Value;
+            chatId = chat.Id;
+            Assert.Equal(ChatRunContextV1.Empty, (await client.GetChatRunContextAsync(chatId)).Value);
+            var request = new AppendMessageRequestV1("user", "first", "internal", []);
+            var running = (await client.AppendMessageAsync(chatId, chat.Version, request, "first")).Value;
+            runId = running.RunId;
+            var newer = (await client.AppendMessageAsync(chatId, running.ChatVersion, request, "second")).Value;
+            await client.CancelRunAsync(newer.RunId, "cancel-second");
+
+            var other = (await client.CreateChatAsync(project.Id, new("Other"), "other")).Value;
+            Assert.Equal(ChatRunContextV1.Empty, (await client.GetChatRunContextAsync(other.Id)).Value);
+            await original.StopAsync();
+        }
+
+        await using var restarted = await StartHostAsync(database.ConnectionString, new string('r', 48));
+        var restored = new LocalApiClient(http, GetApiAddress(restarted), new string('r', 48));
+        var persisted = (await restored.GetChatRunContextAsync(chatId)).Value;
+        Assert.Equal(runId, persisted.RunId);
+        Assert.Equal("accepted", persisted.State);
+        Assert.True(persisted.LastSequence > 0);
+        await using var desktop = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(restored), new ImmediateDispatcher());
+        await desktop.ConnectCommand.ExecuteAsync();
+        desktop.PendingChatId = Assert.Single(desktop.FilteredHistory, row => row.Title == "Resume me").Id;
+        await desktop.LoadChatCommand.ExecuteAsync();
+
+        Assert.Equal(runId, desktop.RunId);
+        Assert.Equal(persisted.LastSequence, desktop.LastAppliedSequence);
+        Assert.Equal("accepted", desktop.RunState);
+        Assert.True(desktop.IsWatching);
+        desktop.Prompt = "next";
+        Assert.False(desktop.SendMessageCommand.CanExecute(null));
+        Assert.False(desktop.CanSwitchChat);
+        Assert.True(desktop.CancelRunCommand.CanExecute(null));
+        await desktop.CancelRunCommand.ExecuteAsync();
+        Assert.Equal("cancelled", (await restored.GetRunAsync(runId)).Value.State);
+        var terminal = (await restored.GetChatRunContextAsync(chatId)).Value;
+        Assert.Equal("cancelled", terminal.State);
+        var missing = await Assert.ThrowsAsync<LocalApiException>(() => restored.GetChatRunContextAsync("cht_missing"));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CancellingOneOfTwoActiveRunsResumesTheOtherAndCancelsItOnHost(bool delayCancelResponse, bool loseResponse)
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString, Token);
+        using var transport = new StreamRequestObserver();
+        using var http = new HttpClient(transport);
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("Project"), "p")).Value;
+        var chat = (await client.CreateChatAsync(project.Id, new("Two runs"), "c")).Value;
+        var message = new AppendMessageRequestV1("user", "message", "internal", []);
+        var first = (await client.AppendMessageAsync(chat.Id, chat.Version, message, "first")).Value;
+        var second = (await client.AppendMessageAsync(chat.Id, first.ChatVersion, message, "second")).Value;
+        await using var desktop = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await desktop.ConnectCommand.ExecuteAsync();
+        desktop.PendingChatId = chat.Id;
+        await desktop.LoadChatCommand.ExecuteAsync();
+        desktop.Prompt = "next";
+        var original = desktop.RunId;
+        var remaining = Assert.Single(new[] { first.RunId, second.RunId }, id => id != original);
+        transport.ExpectedRun = remaining;
+        transport.DelayCancelFor = delayCancelResponse ? original : null;
+        transport.LoseHeldResponse = loseResponse;
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var originalCancel = desktop.CancelRunCommand.ExecuteAsync();
+        try
+        {
+            if (delayCancelResponse)
+            {
+                await transport.CancelRequested.Task.WaitAsync(timeout);
+                Assert.Equal(original, desktop.RunId);
+                Assert.False(desktop.CancelRunCommand.CanExecute(null));
+                await desktop.CancelRunCommand.ExecuteAsync().WaitAsync(timeout);
+                Assert.Equal([original], transport.CancelRequests.ToArray());
+                transport.ForwardCancel.TrySetResult();
+            }
+            else
+            {
+                await originalCancel.WaitAsync(timeout);
+            }
+
+            var request = await transport.Subscription.Task.WaitAsync(timeout);
+            var persisted = (await client.GetChatRunContextAsync(chat.Id)).Value;
+            Assert.Equal("cancelled", (await client.GetRunAsync(original)).Value.State);
+            Assert.Equal(remaining, persisted.RunId);
+            Assert.Equal($"?after_sequence={persisted.LastSequence}", request.Query);
+            Assert.Equal(remaining, desktop.RunId);
+            Assert.Equal("accepted", desktop.RunState);
+            Assert.True(desktop.IsWatching);
+            Assert.True(desktop.CancelRunCommand.CanExecute(null));
+            Assert.False(desktop.SendMessageCommand.CanExecute(null));
+            Assert.False(desktop.CanSwitchChat);
+            await desktop.CancelRunCommand.ExecuteAsync().WaitAsync(timeout);
+            Assert.Equal("cancelled", (await client.GetRunAsync(remaining)).Value.State);
+            Assert.Equal([original, remaining], transport.CancelRequests.ToArray());
+            if (delayCancelResponse)
+                Assert.False(originalCancel.IsCompleted);
+        }
+        finally
+        {
+            transport.ForwardCancel.TrySetResult();
+            transport.ReleaseCancelResponse.TrySetResult();
+            await originalCancel.WaitAsync(timeout);
+        }
+        Assert.Equal(remaining, desktop.RunId);
+        Assert.Empty(desktop.ErrorCode);
+    }
+
+    private sealed class StreamRequestObserver() : DelegatingHandler(new HttpClientHandler())
+    {
+        public string? ExpectedRun { get; set; }
+        public string? DelayCancelFor { get; set; }
+        public bool LoseHeldResponse { get; set; }
+        public ConcurrentQueue<string> CancelRequests { get; } = new();
+        public TaskCompletionSource CancelRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ForwardCancel { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseCancelResponse { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Uri> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == $"/api/v1/runs/{ExpectedRun}/events")
+                Subscription.TrySetResult(uri);
+            if (uri.Segments[^1] == "cancel")
+                CancelRequests.Enqueue(uri.Segments[^2].TrimEnd('/'));
+            var hold = uri.AbsolutePath == $"/api/v1/runs/{DelayCancelFor}/cancel";
+            if (hold)
+            {
+                CancelRequested.TrySetResult();
+                await ForwardCancel.Task.WaitAsync(cancellationToken);
+            }
+            var response = await base.SendAsync(request, cancellationToken);
+            if (hold)
+            {
+                await ReleaseCancelResponse.Task.WaitAsync(cancellationToken);
+                if (LoseHeldResponse)
+                {
+                    response.Dispose();
+                    throw new HttpRequestException("Lost the original Run's cancellation response.");
+                }
+            }
+            return response;
+        }
+    }
+
+    private sealed class ImmediateDispatcher : IUiDispatcher
+    {
+        public Task EnqueueAsync(Action action)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task ChatHistoryCursorContinuesWithoutDuplicatesWhenNewChatsArrive()
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("Workspace"), "new-project")).Value;
+        var ids = new List<string>();
+        for (var index = 0; index < 51; index++)
+            ids.Add((await client.CreateChatAsync(project.Id, new($"Chat {index}"), $"chat-{index}")).Value.Id);
+        var first = (await client.ListHistoryAsync(null)).Value;
+        Assert.Equal(50, first.Items.Count);
+        Assert.NotNull(first.NextCursor);
+        await client.CreateChatAsync(project.Id, new("Later"), "later");
+        var last = (await client.ListHistoryAsync(first.NextCursor)).Value;
+        Assert.Null(last.NextCursor);
+        Assert.Equal(ids.OrderDescending(StringComparer.Ordinal), first.Items.Concat(last.Items).Select(row => row.Id));
+    }
+
+    [Theory]
+    [InlineData("cht_z")]
+    [InlineData("cht_00000000000040008000000000000000")]
+    [InlineData("cht_00000000000070000000000000000000")]
+    [InlineData("cht_AAAAAAAA000070008000000000000000")]
+    public async Task HistoryRejectsBase64PayloadThatIsNotACanonicalChatId(string payload)
+    {
+        using var database = new TemporaryDatabase();
+        await using var host = await StartHostAsync(database.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var cursor = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload));
+        var error = await Assert.ThrowsAsync<LocalApiException>(() => client.ListHistoryAsync(cursor));
+        Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
     }
 
     [Fact]
@@ -270,6 +485,32 @@ public sealed class LocalHostConversationApiTests
         using var client = new HttpClient();
         Assert.Throws<ArgumentException>(() =>
             new LocalApiClient(client, new Uri("https://example.com/api/v1/"), Token));
+    }
+
+    [Fact]
+    public async Task TitleAndArchivePersistAndRespectVersionAndActiveRun()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var api = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await api.CreateProjectAsync(new("Project"), "p")).Value;
+        var chat = (await api.CreateChatAsync(project.Id, new("Before"), "c")).Value;
+        var token = CancellationToken.None;
+        var updated = (await api.RenameChatAsync(chat.Id, chat.Version, "  新しい名前  ", token)).Value;
+        Assert.Equal("新しい名前", updated.Title);
+        Assert.Equal(updated.Title, (await api.ListHistoryAsync(null)).Value.Items.Single().Title);
+        Assert.Equal(HttpStatusCode.PreconditionFailed,
+            (await Assert.ThrowsAsync<LocalApiException>(() => api.DeleteChatAsync(chat.Id, chat.Version, token))).StatusCode);
+        var run = (await api.AppendMessageAsync(chat.Id, updated.Version, new("user", "test", "internal", []), "msg")).Value;
+        Assert.Equal("CHAT_RUN_ACTIVE",
+            (await Assert.ThrowsAsync<LocalApiException>(() => api.DeleteChatAsync(chat.Id, run.ChatVersion, token))).Error.Code);
+        await api.CancelRunAsync(run.RunId, "cancel", token);
+        var version = (await api.GetChatAsync(chat.Id)).Value.Version;
+        Assert.True((await api.DeleteChatAsync(chat.Id, version, token)).Value);
+        Assert.Empty((await api.ListHistoryAsync(null)).Value.Items);
+        Assert.Equal(HttpStatusCode.NotFound, (await Assert.ThrowsAsync<LocalApiException>(() => api.GetChatAsync(chat.Id))).StatusCode);
+        Assert.Equal("cancelled", (await api.GetRunAsync(run.RunId)).Value.State);
     }
 
     private static async Task<WebApplication> StartHostAsync(string connectionString, string token)

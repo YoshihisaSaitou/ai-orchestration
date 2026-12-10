@@ -1,0 +1,82 @@
+<Window x:Class="AiOrchestration.Desktop.ModelSearchWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="モデル検索 · AI Orchestration">
+    <Grid x:Name="Root" Padding="20" RowSpacing="12" RowDefinitions="Auto,Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <StackPanel Spacing="6">
+            <TextBlock Text="{x:Bind CurrentModel.Label, Mode=OneWay}" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            <Expander Header="ダウンロード済みモデル" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Expanding="OpenLibrary">
+                <StackPanel Spacing="6">
+                    <ComboBox HorizontalAlignment="Stretch" AutomationProperties.Name="利用するモデル" PlaceholderText="モデルを選択"
+                        ItemsSource="{x:Bind ViewModel.Installed, Mode=OneWay}" DisplayMemberPath="Label"
+                        SelectedItem="{x:Bind ViewModel.Installation, Mode=TwoWay}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="このモデルを利用" Click="UseModel" IsEnabled="{x:Bind ViewModel.CanLoad, Mode=OneWay}"/>
+                        <Button Content="一覧を更新" Click="RefreshLibrary"/>
+                    </StackPanel>
+                    <TextBlock Text="{x:Bind ViewModel.LibraryMessage, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </Expander>
+            <TextBox x:Name="Query" Header="モデル検索" PlaceholderText="Hugging Face のモデル名またはリポジトリURL" MaxLength="1024" TextChanged="QueryChanged"/>
+        </StackPanel>
+        <Grid Grid.Row="1" x:Name="FilterGrid" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*" ColumnSpacing="12">
+            <ComboBox x:Name="Sort" SelectedIndex="0" AutomationProperties.Name="並び順" SelectionChanged="SortChanged">
+                <ComboBoxItem Content="ベストマッチ" Tag="match"/><ComboBoxItem Content="いいね順" Tag="likes"/>
+                <ComboBoxItem Content="ダウンロード順" Tag="downloads"/><ComboBoxItem Content="更新日順" Tag="updated"/>
+            </ComboBox>
+            <StackPanel Grid.Column="1" x:Name="Checks" Orientation="Horizontal" Spacing="8">
+                <CheckBox x:Name="Format" Content="GGUF" IsChecked="True" Click="Refresh"/>
+                <CheckBox x:Name="Fits" Content="RAMの目安内" Click="Refresh"/>
+            </StackPanel>
+        </Grid>
+        <Grid Grid.Row="2" RowSpacing="8" ColumnSpacing="16">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="ResultsColumn" Width="2*"/><ColumnDefinition x:Name="DetailColumn" Width="3*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition x:Name="ResultsRow" Height="*"/><RowDefinition x:Name="DetailRow" Height="0"/></Grid.RowDefinitions>
+            <Grid RowDefinitions="Auto,*,Auto" RowSpacing="6">
+                <TextBlock Text="{x:Bind ViewModel.ListStatus, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <ListView x:Name="Rows" Grid.Row="1" AutomationProperties.Name="モデル検索結果" ItemsSource="{x:Bind ViewModel.Results, Mode=OneWay}"
+                    SelectedItem="{x:Bind ViewModel.Selected, Mode=OneWay}" SelectionChanged="Pick">
+                    <ListView.ItemTemplate><DataTemplate><StackPanel Padding="2,6" Spacing="3">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Summary}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap"/>
+                    </StackPanel></DataTemplate></ListView.ItemTemplate>
+                </ListView>
+                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
+                    <Button Content="再検索" Click="Refresh"/><Button Content="次の結果" Click="More" IsEnabled="{x:Bind ViewModel.HasMore, Mode=OneWay}"/>
+                </StackPanel>
+            </Grid>
+            <ScrollViewer x:Name="Details" Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="10" Padding="4">
+                    <TextBlock Text="{x:Bind ViewModel.Heading, Mode=OneWay}" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{x:Bind ViewModel.SourceInfo, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                    <TextBlock Text="{x:Bind ViewModel.Declared, Mode=OneWay}" TextWrapping="Wrap"/>
+                    <HyperlinkButton Content="配布元でライセンスを確認" NavigateUri="{x:Bind ViewModel.ModelCard, Mode=OneWay}"/>
+                    <TextBlock Text="{x:Bind ViewModel.DetailStatus, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <ComboBox Header="配布版" HorizontalAlignment="Stretch" DisplayMemberPath="Label" ItemsSource="{x:Bind ViewModel.Options, Mode=OneWay}"
+                        SelectedItem="{x:Bind ViewModel.Option, Mode=TwoWay}"/>
+                    <TextBlock Text="{x:Bind ViewModel.OptionInfo, Mode=OneWay}" TextWrapping="Wrap"/>
+                    <CheckBox Content="表示されたライセンスの利用条件に同意する" IsChecked="{Binding Accepted, Mode=TwoWay}"/>
+                    <Button Style="{ThemeResource AccentButtonStyle}" Content="ダウンロード" Click="Download" IsEnabled="{x:Bind ViewModel.CanDownload, Mode=OneWay}"/>
+                    <TextBlock Text="README" FontWeight="SemiBold"/>
+                    <TextBlock Text="{x:Bind ViewModel.Readme, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBlock Text="{x:Bind ViewModel.TransferStatus, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+            <Button Grid.Column="1" Content="転送をキャンセル" Click="Cancel" IsEnabled="{x:Bind ViewModel.IsDownloading, Mode=OneWay}"/>
+        </Grid>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState x:Name="Wide"><VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="760"/></VisualState.StateTriggers></VisualState>
+                <VisualState x:Name="Narrow"><VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0"/></VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="ResultsColumn.Width" Value="*"/><Setter Target="DetailColumn.Width" Value="0"/>
+                        <Setter Target="ResultsRow.Height" Value="2*"/><Setter Target="DetailRow.Height" Value="3*"/>
+                        <Setter Target="Details.(Grid.Column)" Value="0"/><Setter Target="Details.(Grid.Row)" Value="1"/>
+                        <Setter Target="Checks.(Grid.Column)" Value="0"/><Setter Target="Checks.(Grid.Row)" Value="1"/>
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+    </Grid>
+</Window>

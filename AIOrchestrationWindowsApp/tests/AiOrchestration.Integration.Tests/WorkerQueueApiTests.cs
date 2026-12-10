@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using AiOrchestration.Client;
+using AiOrchestration.Application.Runs;
 using AiOrchestration.Contracts.Conversations;
 using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Host;
@@ -810,6 +811,52 @@ public sealed class WorkerQueueApiTests
     }
 
     [Fact]
+    public async Task CriticGenerationFailureIsAtomicAndExactReplayDoesNotCreateReview()
+    {
+        using var database = new TemporaryDatabase();
+        const string reviewWorkerId = "worker_critic_failure";
+        CriticizingRun criticizing;
+        WorkerCriticFailureRequestV1 request;
+        WorkerCriticFailureResponseV1 committed;
+
+        await using (var host = await StartHostAsync(database.ConnectionString))
+        {
+            using var httpClient = new HttpClient();
+            var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+            criticizing = await CreateCriticizingRunAsync(client, "worker_critic_setup_failure");
+            var reviewWork = (await client.AcquireWorkerWorkAsync(
+                new WorkerLeaseRequestV1(reviewWorkerId, 30, ["run.review.v1"]))).Value.WorkItem!;
+            request = new WorkerCriticFailureRequestV1(
+                reviewWorkerId,
+                criticizing.RunId,
+                reviewWork.RunVersion,
+                "critic-generation-result-v1",
+                "CRITIC_INVALID_OUTPUT");
+
+            committed = (await client.CommitWorkerCriticFailureAsync(reviewWork.WorkItemId, request)).Value;
+            var replay = (await client.CommitWorkerCriticFailureAsync(reviewWork.WorkItemId, request)).Value;
+            Assert.Equal(committed, replay);
+            Assert.Equal("failed", committed.RunState);
+            Assert.Equal("failed", committed.WorkItemState);
+            Assert.Equal("CRITIC_INVALID_OUTPUT", committed.ErrorCode);
+
+            var changed = await Assert.ThrowsAsync<LocalApiException>(() =>
+                client.CommitWorkerCriticFailureAsync(
+                    reviewWork.WorkItemId,
+                    request with { ErrorCode = "CRITIC_RUNTIME_FAILED" }));
+            Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+            Assert.Equal("CRITIC_GENERATION_RESULT_CONFLICT", changed.Error.Code);
+        }
+
+        var persisted = await ReadCriticReviewSnapshotAsync(database.ConnectionString, criticizing.RunId);
+        Assert.Equal("failed", persisted.RunState);
+        Assert.Equal("failed", persisted.ReviewWorkState);
+        Assert.Equal((0L, 0L, 0L), (persisted.ReviewCount, persisted.VerifyWorkCount, persisted.RevisionWorkCount));
+        Assert.DoesNotContain("Candidate answer", persisted.EventPayloads, StringComparison.Ordinal);
+        Assert.DoesNotContain("critic-result-v1", persisted.EventPayloads, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CriticAcceptedUsesExplicitReviewAcquisitionAndReplaysAfterRestart()
     {
         using var database = new TemporaryDatabase();
@@ -898,6 +945,124 @@ public sealed class WorkerQueueApiTests
         Assert.DoesNotContain("Candidate answer", persisted.EventPayloads, StringComparison.Ordinal);
         Assert.DoesNotContain("FORMAT_OK", persisted.EventPayloads, StringComparison.Ordinal);
         Assert.DoesNotContain("format_ok", persisted.EventPayloads, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifierCommitIsAtomicPrivateAndExactReplaySurvivesRestart()
+    {
+        using var database = new TemporaryDatabase();
+        const string reviewWorkerId = "worker_verifier_review";
+        const string verifierWorkerId = "worker_verifier_execute";
+        WorkerVerifierResultRequestV1 request;
+        WorkerVerifierResultResponseV1 committed;
+        string verifyWorkItemId;
+        string runId;
+
+        await using (var host = await StartHostAsync(database.ConnectionString))
+        {
+            using var httpClient = new HttpClient();
+            var client = new LocalApiClient(httpClient, GetApiAddress(host), Token);
+            var criticizing = await CreateCriticizingRunAsync(
+                client,
+                "worker_verifier_setup",
+                "2 + 3 = 5");
+            var reviewWork = (await client.AcquireWorkerWorkAsync(
+                new WorkerLeaseRequestV1(reviewWorkerId, 30, ["run.review.v1"]))).Value.WorkItem!;
+            var review = await client.CommitWorkerCriticResultAsync(
+                reviewWork.WorkItemId,
+                new WorkerCriticResultRequestV1(
+                    reviewWorkerId,
+                    criticizing.RunId,
+                    reviewWork.RunVersion,
+                    criticizing.CandidateId,
+                    criticizing.CandidateHash,
+                    "critic-result-v1",
+                    "accepted",
+                    [new WorkerCriticFindingV1("verified_next", "factual", "warning", "VERIFY_NEXT", true)]));
+
+            Assert.Null((await client.AcquireWorkerWorkAsync(
+                new WorkerLeaseRequestV1("worker_verifier_default", 30))).Value.WorkItem);
+            var verifyWork = (await client.AcquireWorkerWorkAsync(
+                new WorkerLeaseRequestV1(verifierWorkerId, 30, ["run.verify.v1"]))).Value.WorkItem!;
+            verifyWorkItemId = verifyWork.WorkItemId;
+            runId = verifyWork.RunId;
+            Assert.Equal("verifying", verifyWork.RunState);
+            var context = await client.GetWorkerVerifierContextAsync(
+                verifyWork.WorkItemId,
+                new WorkerVerifierContextRequestV1(
+                    verifierWorkerId,
+                    verifyWork.RunId,
+                    verifyWork.RunVersion,
+                    "verification-context-v1"));
+            Assert.Equal("2 + 3 = 5", context.Value.CandidateText);
+            Assert.Equal(review.Value.ReviewId, context.Value.SourceReviewId);
+
+            request = new DeterministicVerifierExecutor().Execute(verifierWorkerId, context.Value);
+            var invalid = request with
+            {
+                Claims = [request.Claims[0] with { Method = "unsupported-v1" }],
+            };
+            var invalidFailure = await Assert.ThrowsAsync<LocalApiException>(() =>
+                client.CommitWorkerVerifierResultAsync(verifyWork.WorkItemId, invalid));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidFailure.StatusCode);
+            Assert.Equal("VERIFICATION_RESULT_SCHEMA_INVALID", invalidFailure.Error.Code);
+            var wrongOwner = await Assert.ThrowsAsync<LocalApiException>(() =>
+                client.CommitWorkerVerifierResultAsync(
+                    verifyWork.WorkItemId,
+                    request with { WorkerId = "worker_verifier_wrong_owner" }));
+            Assert.Equal(HttpStatusCode.Conflict, wrongOwner.StatusCode);
+            Assert.Equal("WORK_LEASE_LOST", wrongOwner.Error.Code);
+            var concurrent = await Task.WhenAll(
+                client.CommitWorkerVerifierResultAsync(verifyWork.WorkItemId, request),
+                client.CommitWorkerVerifierResultAsync(verifyWork.WorkItemId, request));
+            committed = concurrent[0].Value;
+            Assert.Equal(JsonSerializer.Serialize(committed), JsonSerializer.Serialize(concurrent[1].Value));
+            Assert.Equal("judging", committed.RunState);
+            Assert.Equal("completed", committed.WorkItemState);
+            Assert.Equal("run.judge.v1", committed.NextWorkType);
+            Assert.Equal(1, committed.StatusCounts["verified"]);
+            Assert.Equal(0, committed.StatusCounts["not_run"]);
+        }
+
+        await using (var restartedHost = await StartHostAsync(database.ConnectionString))
+        {
+            using var restartedHttpClient = new HttpClient();
+            var restartedClient = new LocalApiClient(restartedHttpClient, GetApiAddress(restartedHost), Token);
+            var replay = await restartedClient.CommitWorkerVerifierResultAsync(verifyWorkItemId, request);
+            Assert.Equal(JsonSerializer.Serialize(committed), JsonSerializer.Serialize(replay.Value));
+
+            var changed = request with
+            {
+                Claims = [request.Claims[0] with { Status = "contradicted", Observed = "6" }],
+            };
+            var conflict = await Assert.ThrowsAsync<LocalApiException>(() =>
+                restartedClient.CommitWorkerVerifierResultAsync(verifyWorkItemId, changed));
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            Assert.Equal("VERIFICATION_RESULT_CONFLICT", conflict.Error.Code);
+        }
+
+        await using var connection = new SqliteConnection(database.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            select r.state,
+                   (select count(*) from app_verification_batches where run_id = r.id),
+                   (select count(*) from app_claims where run_id = r.id),
+                   (select count(*) from app_verifications v join app_claims c on c.id = v.claim_id where c.run_id = r.id),
+                   (select count(*) from ops_work_items where run_id = r.id and work_type = 'run.judge.v1'),
+                   (select group_concat(payload, '|') from app_run_events where run_id = r.id),
+                   (select group_concat(event_type, '|') from app_run_events where run_id = r.id)
+            from app_runs r where r.id = @run_id
+            """;
+        command.Parameters.AddWithValue("@run_id", runId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal("judging", reader.GetString(0));
+        Assert.Equal((1L, 1L, 1L, 1L), (reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)));
+        var payloads = reader.GetString(5);
+        Assert.DoesNotContain("2 + 3 = 5", payloads, StringComparison.Ordinal);
+        Assert.DoesNotContain("decimal-arithmetic-v1", payloads, StringComparison.Ordinal);
+        Assert.Contains("verification.completed.v1", reader.GetString(6), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1300,7 +1465,10 @@ public sealed class WorkerQueueApiTests
             plan.Value.Tasks);
     }
 
-    private static async Task<CriticizingRun> CreateCriticizingRunAsync(LocalApiClient client, string workerId)
+    private static async Task<CriticizingRun> CreateCriticizingRunAsync(
+        LocalApiClient client,
+        string workerId,
+        string candidateText = "Candidate answer")
     {
         var execution = await CreateExecutingPlanAsync(client, workerId, [CreatePlanTask("answer")]);
         var attempt = (await client.AcquireWorkerTaskAsync(
@@ -1321,7 +1489,7 @@ public sealed class WorkerQueueApiTests
                 null,
                 "local-model",
                 "worker-task-text-v1",
-                "Candidate answer",
+                candidateText,
                 "stop",
                 new WorkerTaskUsageV1(3, 2, 5)));
         var outcome = await client.CommitWorkerRunOutcomeAsync(

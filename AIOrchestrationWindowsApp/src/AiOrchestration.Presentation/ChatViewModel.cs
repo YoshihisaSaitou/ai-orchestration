@@ -9,7 +9,7 @@ using AiOrchestration.Contracts.Runs;
 
 namespace AiOrchestration.Presentation;
 
-public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
+public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
 {
     private const int MaxReconnectAttempts = 3;
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromMilliseconds(250);
@@ -62,6 +62,7 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
     private bool _isConnected;
     private bool _isBusy;
     private bool _isWatching;
+    private bool _needsRunLookup;
     private bool _isCompactLayout;
     private string _selectedPane = "conversation";
     private ChatMessageItemViewModel? _selectedMessage;
@@ -78,21 +79,25 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _delay = delay ?? Task.Delay;
 
+        RefreshHistoryCommand = CreateCommand(RefreshHistoryAsync, () => IsConnected && !_disposed && !IsBusy);
         ConnectCommand = CreateCommand(ConnectAsync, () => !_disposed && !IsConnected && !IsBusy);
-        CreateConversationCommand = CreateCommand(CreateConversationAsync, () => !_disposed && !IsBusy);
-        LoadChatCommand = CreateCommand(LoadChatAsync, () => !_disposed && !IsBusy && !string.IsNullOrWhiteSpace(ChatId));
+        CreateInProjectCommand = CreateCommand(token => CreateConversationAsync(token, true),
+            () => CanSwitchChat && !string.IsNullOrEmpty(ProjectId));
+        CreateConversationCommand = CreateCommand(token => CreateConversationAsync(token, false), () => CanSwitchChat);
+        LoadChatCommand = CreateCommand(LoadChatAsync, () => CanSwitchChat && !string.IsNullOrWhiteSpace(PendingChatId));
         SendMessageCommand = CreateCommand(
             SendMessageAsync,
-            () => !_disposed
+            () => CanSwitchChat
                 && IsConnected
-                && !IsBusy
-                && !IsRunActive
                 && !string.IsNullOrWhiteSpace(ChatId)
                 && !string.IsNullOrWhiteSpace(Prompt));
-        CancelRunCommand = CreateCommand(CancelRunAsync, () => !_disposed && IsConnected && !IsBusy && IsRunActive);
+        CancelRunCommand = new AsyncCommand(
+            () => !_disposed && IsConnected && !IsBusy && IsRunActive ? RunId : null,
+            CancelRunAsync,
+            exception => _ = ShowUnexpectedErrorAsync(exception));
         ReconnectEventsCommand = CreateCommand(
             ReconnectEventsAsync,
-            () => !_disposed && IsConnected && !IsBusy && IsRunActive && !IsWatching);
+            () => !_disposed && IsConnected && !IsBusy && (IsRunActive || _needsRunLookup) && !IsWatching);
         EditMessageCommand = CreateCommand(
             EditMessageAsync,
             () => CanMutateSelectedMessage() && !string.IsNullOrWhiteSpace(EditContent));
@@ -101,10 +106,10 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
             CanMutateSelectedMessage);
         ShowConversationPaneCommand = CreateCommand(
             _ => SelectPaneAsync("conversation"),
-            () => !_disposed && IsCompactLayout && SelectedPane != "conversation");
+            () => !_disposed && SelectedPane != "conversation");
         ShowRunPaneCommand = CreateCommand(
             _ => SelectPaneAsync("run"),
-            () => !_disposed && IsCompactLayout && SelectedPane != "run");
+            () => !_disposed && SelectedPane != "run");
         RefreshChatFoldersCommand = CreateCommand(
             RefreshChatFoldersAsync,
             () => CanManageChatFolders());
@@ -137,6 +142,8 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
     public IReadOnlyList<string> ExecutionProfiles { get; } = ["quality", "balanced", "speed", "low_resource"];
 
     public AsyncCommand ConnectCommand { get; }
+
+    public AsyncCommand CreateInProjectCommand { get; }
 
     public AsyncCommand CreateConversationCommand { get; }
 
@@ -193,7 +200,7 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string ChatId
     {
         get => _chatId;
-        set
+        private set
         {
             if (SetProperty(ref _chatId, value))
             {
@@ -381,10 +388,13 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             if (SetProperty(ref _isConnected, value))
             {
+                OnPropertyChanged(nameof(NeedsConnection));
                 RefreshCommands();
             }
         }
     }
+
+    public bool NeedsConnection => !IsConnected;
 
     public bool IsBusy
     {
@@ -477,8 +487,9 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
                 _client = client;
                 IsConnected = true;
                 ConnectionStatus = "接続済み";
-                StatusMessage = "Local Hostへ安全に接続しました。";
+                StatusMessage = "接続しました。会話履歴を開くか、＋ からチャットを作成してください。";
             });
+            await ReadHistorySafelyAsync(linked.Token);
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
@@ -499,14 +510,14 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private async Task CreateConversationAsync(CancellationToken cancellationToken)
+    private async Task CreateConversationAsync(CancellationToken cancellationToken, bool useCurrentProject)
     {
         if (!await EnsureConnectedAsync(cancellationToken))
         {
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(ProjectName) || string.IsNullOrWhiteSpace(ChatTitle))
+        if ((!useCurrentProject && string.IsNullOrWhiteSpace(ProjectName)) || string.IsNullOrWhiteSpace(ChatTitle))
         {
             await ShowErrorAsync("CHAT_INPUT_INVALID", "Project名とChat名を入力してください。");
             return;
@@ -516,35 +527,46 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         await ClearErrorAsync();
         try
         {
-            var project = await _client!.CreateProjectAsync(
-                new CreateProjectRequestV1(ProjectName.Trim()),
-                NewIdempotencyKey(),
-                cancellationToken);
-            var chat = await _client.CreateChatAsync(
-                project.Value.Id,
+            var projectId = ProjectId;
+            if (!useCurrentProject)
+            {
+                var project = await _client!.CreateProjectAsync(
+                    new CreateProjectRequestV1(ProjectName.Trim()),
+                    NewIdempotencyKey(),
+                    cancellationToken);
+                projectId = project.Value.Id;
+            }
+            // Fetch related data before creating the chat so a failed read cannot leave a duplicate on retry.
+            var folders = useCurrentProject
+                ? (await _client!.ListChatFoldersAsync(projectId, cancellationToken)).Value
+                : new ChatFolderListResponseV1([]);
+            var chat = await _client!.CreateChatAsync(
+                projectId,
                 new CreateChatRequestV1(ChatTitle.Trim()),
                 NewIdempotencyKey(),
                 cancellationToken);
-            await ApplyChatAsync(chat.Value);
-            await RefreshChatFoldersCoreAsync(chat.Value.ChatFolderId, cancellationToken);
             await _dispatcher.EnqueueAsync(() =>
             {
-                ProjectId = project.Value.Id;
+                ApplyWorkspace(chat.Value, folders, ChatRunContextV1.Empty);
                 StatusMessage = "新しいChatを作成しました。";
             });
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await ShowErrorAsync(exception);
+            return;
         }
         finally
         {
             await SetBusyAsync(false);
         }
+        await ReadHistorySafelyAsync(cancellationToken);
     }
 
-    private async Task LoadChatAsync(CancellationToken cancellationToken)
+    private async Task LoadChatAsync(CancellationToken commandToken)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(commandToken, _lifetimeCancellation.Token);
+        var cancellationToken = linked.Token;
         if (!await EnsureConnectedAsync(cancellationToken))
         {
             return;
@@ -554,10 +576,28 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         await ClearErrorAsync();
         try
         {
-            var response = await _client!.GetChatAsync(ChatId.Trim(), cancellationToken);
-            await ApplyChatAsync(response.Value);
-            await RefreshChatFoldersCoreAsync(response.Value.ChatFolderId, cancellationToken);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "Chatを読み込みました。");
+            var chatId = PendingChatId.Trim();
+            var run = (await _client!.GetChatRunContextAsync(chatId, cancellationToken)).Value;
+            var chat = (await _client.GetChatAsync(chatId, cancellationToken)).Value;
+            var folders = (await _client.ListChatFoldersAsync(chat.ProjectId, cancellationToken)).Value;
+
+            await _dispatcher.EnqueueAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ApplyWorkspace(chat, folders, run);
+                StatusMessage = "Chatを読み込みました。";
+            });
+            if (run.RunId is not null && IsRunActive)
+            {
+                await ReplaceWatcherAsync(run.RunId, run.LastSequence);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (!_disposed)
+            {
+                await _dispatcher.EnqueueAsync(() => StatusMessage = "Chatの読み込みをキャンセルしました。");
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -690,11 +730,13 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await ShowErrorAsync(exception);
+            return;
         }
         finally
         {
             await SetBusyAsync(false);
         }
+        await ReadHistorySafelyAsync(cancellationToken);
     }
 
     private async Task DeleteChatFolderAsync(CancellationToken cancellationToken)
@@ -740,33 +782,32 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await ShowErrorAsync(exception);
+            return;
         }
         finally
         {
             await SetBusyAsync(false);
         }
+        await ReadHistorySafelyAsync(cancellationToken);
     }
 
     private async Task RefreshChatFoldersCoreAsync(string? selectedFolderId, CancellationToken cancellationToken)
     {
         var response = await _client!.ListChatFoldersAsync(ProjectId, cancellationToken);
-        await _dispatcher.EnqueueAsync(() =>
-        {
-            ChatFolders.Clear();
-            var unfiled = ChatFolderItemViewModel.Unfiled;
-            ChatFolders.Add(unfiled);
-            foreach (var folder in response.Value.Items)
-            {
-                ChatFolders.Add(new ChatFolderItemViewModel(
-                    folder.Id,
-                    folder.Name,
-                    folder.SortOrder,
-                    folder.Version));
-            }
+        await _dispatcher.EnqueueAsync(() => ApplyFolders(response.Value, selectedFolderId));
+    }
 
-            SelectedChatFolder = ChatFolders.FirstOrDefault(item => item.Id == selectedFolderId) ?? unfiled;
-            OnPropertyChanged(nameof(ChatFolderSummary));
-        });
+    private void ApplyFolders(ChatFolderListResponseV1 folders, string? selectedFolderId)
+    {
+        ChatFolders.Clear();
+        var unfiled = ChatFolderItemViewModel.Unfiled;
+        ChatFolders.Add(unfiled);
+        foreach (var folder in folders.Items)
+        {
+            ChatFolders.Add(new ChatFolderItemViewModel(folder.Id, folder.Name, folder.SortOrder, folder.Version));
+        }
+        SelectedChatFolder = ChatFolders.FirstOrDefault(item => item.Id == selectedFolderId) ?? unfiled;
+        OnPropertyChanged(nameof(ChatFolderSummary));
     }
 
     private async Task EditMessageAsync(CancellationToken cancellationToken)
@@ -910,34 +951,47 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private async Task CancelRunAsync(CancellationToken cancellationToken)
+    private async Task CancelRunAsync(string targetRunId, CancellationToken cancellationToken)
     {
-        if (_client is null || !IsRunActive)
+        if (_client is null || _disposed)
         {
             return;
         }
 
-        await SetBusyAsync(true, "Runをキャンセルしています…");
-        await ClearErrorAsync();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCancellation.Token);
         try
         {
-            var response = await _client.CancelRunAsync(RunId, NewIdempotencyKey(), cancellationToken);
-            await ApplyRunSnapshotAsync(response.Value);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "Runのキャンセルを受け付けました。");
+            await _dispatcher.EnqueueAsync(() =>
+            {
+                if (!_disposed && RunId == targetRunId)
+                {
+                    ClearError();
+                    StatusMessage = "Runをキャンセルしています…";
+                }
+            });
+            var response = await _client.CancelRunAsync(targetRunId, NewIdempotencyKey(), linked.Token);
+            // The stream may already have handed off to the next Run while the request was in flight.
+            await _dispatcher.EnqueueAsync(() =>
+            {
+                if (!_disposed && RunId == targetRunId && IsRunActive)
+                {
+                    ApplyRunSnapshot(response.Value);
+                }
+            });
+            if (!_disposed && RunId == targetRunId && _needsRunLookup && !IsWatching)
+            {
+                await ReplaceWatcherAsync(targetRunId, LastAppliedSequence);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            await ShowErrorAsync(exception);
-        }
-        finally
-        {
-            await SetBusyAsync(false);
+            await ShowErrorAsync(exception, targetRunId);
         }
     }
 
     private async Task ReconnectEventsAsync(CancellationToken cancellationToken)
     {
-        if (_client is null || !IsRunActive)
+        if (_client is null || !(IsRunActive || _needsRunLookup))
         {
             return;
         }
@@ -1006,6 +1060,41 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 try
                 {
+                    if (_needsRunLookup)
+                    {
+                        var chatId = ChatId;
+                        var next = (await _client!.GetChatRunContextAsync(chatId, cancellationToken)).Value;
+                        var chat = (await _client.GetChatAsync(chatId, cancellationToken)).Value;
+                        await _dispatcher.EnqueueAsync(() =>
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (ChatId != chatId) return;
+                            if (chat.Version >= ChatVersion)
+                            {
+                                ActiveBranchId = chat.ActiveBranchId;
+                                ChatVersion = chat.Version;
+                                SelectedMessage = null;
+                                ApplyConversationMessages(chat);
+                            }
+                            if (next.RunId is not null && next.State is not null && !IsTerminal(next.State))
+                            {
+                                runId = next.RunId;
+                                cursor = next.LastSequence;
+                                RunEvents.Clear();
+                                LastAppliedSequence = cursor;
+                                RunId = runId;
+                                RunState = next.State;
+                                StatusMessage = $"Runの状態: {RunStateLabel}";
+                            }
+                            _needsRunLookup = false;
+                            RefreshCommands();
+                        });
+                        if (!IsRunActive)
+                        {
+                            return;
+                        }
+                        reconnectAttempt = 0;
+                    }
                     await foreach (var runEvent in _client!.WatchRunEventsAsync(runId, cursor, cancellationToken))
                     {
                         if (runEvent.Sequence <= cursor)
@@ -1019,10 +1108,10 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
                     }
 
                     var snapshot = await _client.GetRunAsync(runId, cancellationToken);
-                    await ApplyRunSnapshotAsync(snapshot.Value);
-                    if (IsTerminal(snapshot.Value.State))
+                    await _dispatcher.EnqueueAsync(() => ApplyRunSnapshot(snapshot.Value));
+                    if (_needsRunLookup)
                     {
-                        return;
+                        continue;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1036,7 +1125,9 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
                     {
                         await ShowErrorAsync(
                             "RUN_STREAM_RECONNECT_EXHAUSTED",
-                            $"進捗接続を再開できません。RunはHost上で継続しています。最後のsequence: {cursor}");
+                            _needsRunLookup
+                                ? "このChatに未完了のRunがあるか確認できません。進捗へ再接続してください。"
+                                : $"進捗接続を再開できません。RunはHost上で継続しています。最後のsequence: {cursor}");
                         return;
                     }
 
@@ -1069,8 +1160,24 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private Task ApplyChatAsync(ChatResponseV1 chat) => _dispatcher.EnqueueAsync(() =>
+    private void ApplyWorkspace(ChatResponseV1 chat, ChatFolderListResponseV1 folders, ChatRunContextV1 run)
     {
+        if (ChatId.Length > 0 && ChatId != chat.Id)
+        {
+            Prompt = string.Empty;
+        }
+        if (ChatId != chat.Id || RunId != run.RunId)
+        {
+            RunEvents.Clear();
+        }
+        RunId = run.RunId ?? string.Empty;
+        RunState = run.State ?? string.Empty;
+        if (run.RunId is null)
+        {
+            RunStateLabel = "未実行";
+        }
+        LastAppliedSequence = run.LastSequence;
+        ActiveChatTitle = chat.Title;
         ProjectId = chat.ProjectId;
         ChatId = chat.Id;
         ChatVersion = chat.Version;
@@ -1097,6 +1204,14 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
 
         SelectedSystemPromptVersion = SystemPromptVersions.FirstOrDefault(
             item => item.Id == chat.CurrentSystemPromptVersionId) ?? defaultPrompt;
+        ApplyConversationMessages(chat);
+        SelectedMessage = null;
+        ApplyFolders(folders, chat.ChatFolderId);
+        RefreshCommands();
+    }
+
+    private void ApplyConversationMessages(ChatResponseV1 chat)
+    {
         Messages.Clear();
         foreach (var message in chat.ActiveConversation)
         {
@@ -1108,10 +1223,7 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
                 message.Content,
                 message.ReplacesMessageId));
         }
-
-        SelectedMessage = null;
-        RefreshCommands();
-    });
+    }
 
     private void ApplyAcceptedRun(RunAcceptedResponseV1 response)
     {
@@ -1121,14 +1233,18 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         RunEvents.Clear();
     }
 
-    private Task ApplyRunSnapshotAsync(RunSnapshotResponseV1 snapshot) => _dispatcher.EnqueueAsync(() =>
+    private void ApplyRunSnapshot(RunSnapshotResponseV1 snapshot)
     {
-        RunId = snapshot.RunId;
+        if (_needsRunLookup && !IsTerminal(snapshot.State))
+        {
+            return;
+        }
+        _needsRunLookup = IsTerminal(snapshot.State);
         RunState = snapshot.State;
         StatusMessage = IsTerminal(snapshot.State)
             ? $"Runは{MapStateLabel(snapshot.State)}です。"
             : $"Runの状態: {MapStateLabel(snapshot.State)}";
-    });
+    }
 
     private Task ApplyRunEventAsync(RunEventV1 runEvent) => _dispatcher.EnqueueAsync(() =>
     {
@@ -1143,8 +1259,9 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
             runEvent.EventType,
             DescribeEvent(runEvent)));
         var phase = TryReadPhase(runEvent.Data);
-        if (phase is not null)
+        if (phase is not null && (!_needsRunLookup || IsTerminal(phase)))
         {
+            _needsRunLookup = IsTerminal(phase);
             RunState = phase;
         }
 
@@ -1160,25 +1277,33 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     });
 
-    private Task ClearErrorAsync() => _dispatcher.EnqueueAsync(() =>
+    private Task ClearErrorAsync() => _dispatcher.EnqueueAsync(ClearError);
+
+    private void ClearError()
     {
         ErrorCode = string.Empty;
         ErrorMessage = string.Empty;
         OnPropertyChanged(nameof(VisibleError));
-    });
+    }
 
     private Task ShowUnexpectedErrorAsync(Exception exception) => ShowErrorAsync(exception);
 
-    private Task ShowErrorAsync(Exception exception) => exception switch
+    private Task ShowErrorAsync(Exception exception, string? targetRunId = null)
     {
-        LocalApiException api => ShowErrorAsync(api.Error.Code, api.Error.Message),
-        LocalHostDiscoveryException discovery => ShowErrorAsync(discovery.Code, discovery.Message),
-        HttpRequestException => ShowErrorAsync("LOCAL_HOST_UNAVAILABLE", "Local Hostへ接続できません。起動状態を確認してください。"),
-        _ => ShowErrorAsync("DESKTOP_UNEXPECTED_ERROR", "予期しないエラーが発生しました。再試行してください。"),
-    };
+        var (code, message) = exception switch
+        {
+            LocalApiException api => (api.Error.Code, api.Error.Message),
+            LocalHostDiscoveryException discovery => (discovery.Code, discovery.Message),
+            HttpRequestException => ("LOCAL_HOST_UNAVAILABLE", "Local Hostへ接続できません。起動状態を確認してください。"),
+            _ => ("DESKTOP_UNEXPECTED_ERROR", "予期しないエラーが発生しました。再試行してください。"),
+        };
+        return ShowErrorAsync(code, message, targetRunId);
+    }
 
-    private Task ShowErrorAsync(string code, string message) => _dispatcher.EnqueueAsync(() =>
+    private Task ShowErrorAsync(string code, string message, string? targetRunId = null) => _dispatcher.EnqueueAsync(() =>
     {
+        if (targetRunId is not null && (_disposed || RunId != targetRunId))
+            return;
         ErrorCode = code;
         ErrorMessage = message;
         StatusMessage = message;
@@ -1187,7 +1312,11 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private void RefreshCommands()
     {
+        OnPropertyChanged(nameof(CanSwitchChat));
+        OnPropertyChanged(nameof(CanManageChat));
+        RefreshHistoryCommand.RaiseCanExecuteChanged();
         ConnectCommand.RaiseCanExecuteChanged();
+        CreateInProjectCommand.RaiseCanExecuteChanged();
         CreateConversationCommand.RaiseCanExecuteChanged();
         LoadChatCommand.RaiseCanExecuteChanged();
         SendMessageCommand.RaiseCanExecuteChanged();
@@ -1205,10 +1334,8 @@ public sealed class ChatViewModel : INotifyPropertyChanged, IAsyncDisposable
     }
 
     private bool CanMutateSelectedMessage() =>
-        !_disposed
+        CanSwitchChat
         && IsConnected
-        && !IsBusy
-        && !IsRunActive
         && !string.IsNullOrWhiteSpace(ChatId)
         && SelectedMessage?.IsEditable == true;
 

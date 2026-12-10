@@ -410,6 +410,14 @@ Terminal commitは既存`task-result-v1`またはText生成用`task-generation-r
 
 Critic ContextはRun request Message、Candidate source Attempt、Plan/Taskの正本から都度構成し、別のContext本文Rowへ複製しない。Critic commitはReview row、Run state/version/revision count、current `run.review.v1` work終端化、任意の`run.verify.v1`または`run.revision.v1` work、`critic.review.recorded.v1`と後続Phase/Failure Event/Outboxを同一Transactionで保存する。`accepted`はRun=`verifying`、`revision_required`かつ`revision_count < max_revisions`はcountを1増やしてRun=`revising`、重大Safety `rejected`は`completion_reason=critic_rejected`、Revision予算枯渇は`completion_reason=revision_limit_exhausted`でRun=`failed`とする。Review hash/Responseは同時再送と応答断のExact replay正本である。
 
+### 9.5.3 `app.verification_batches`
+
+`app_verification_batches`は`id`, `project_id`, `run_id`, `work_item_id`, `answer_candidate_id`, `source_critic_review_id`, `committed_by_worker_id`, `context_schema_version='verification-context-v1'`, `result_schema_version='verification-result-v1'`, `verifier_version='deterministic-verifier-v1'`, `verification_hash`, `response_json`, `next_work_item_id`, `created_at`を持つ。`run_id`と`work_item_id`を各Uniqueとし、Candidate、受理済みCritic Review、Verify workが同じRun/Project ScopeであることをTriggerで固定する。Hash/Responseは同時再送、Host再起動、Commit後応答断のExact replay正本である。
+
+`ops_work_items`は`work_type='run.verify.v1'`と`work_type='run.judge.v1'`のそれぞれに対し`(run_id, work_type)` Partial unique indexを持ち、各RunのVerify/Judge workをDB境界でも1件に固定する。
+
+Verifier ContextはCandidate source Attemptと受理済みCritic Reviewの正本から都度構成し、本文をBatchへ複製しない。Verification commitはBatch、Claim、Verification、Run=`judging`、current `run.verify.v1` work完了、`run.judge.v1` work、`verification.completed.v1`と後続Phase Event/Outboxを同一Transactionで保存する。
+
 ### 9.6 `app.checkpoints`
 
 | Column | Type | Description |
@@ -607,7 +615,7 @@ Statusは`pending`, `approved`, `rejected`, `expired`, `cancelled`。Destructive
 
 ### 11.5 `app.claims`
 
-`id`, `project_id`, `run_id`, `task_id`, `text`, `claim_type`, `confidence`, `created_at`。
+`id`, `project_id`, `run_id`, `task_id`, `answer_candidate_id`, `verification_batch_id`, `claim_key`, `text`, `claim_type`, `confidence`, `created_at`。最初のVerifier Sliceは1 Batch 1 Claim、`claim_key='candidate'`、Candidate本文と完全一致する`text`を使用し、`unique(verification_batch_id, claim_key)`とする。本文は保護対象であり公開Event/Outboxへ複製しない。
 
 ### 11.6 `app.evidence`
 
@@ -619,7 +627,7 @@ Composite key `(claim_id, evidence_id)`、`relation`は`supports`, `contradicts`
 
 ### 11.8 `app.verifications`
 
-`id`, `claim_id`, `method`, `status`, `observed`, `artifact_id`, `verified_at`, `verifier_version`。
+`id`, `verification_batch_id`, `claim_id`, `method`, `status`, `observed`, `artifact_id`, `verified_at`, `verifier_version`。`claim_id`をUniqueとし、Batch/Claim Scopeを一致させる。
 
 Statusは`verified`, `contradicted`, `unknown`, `error`, `not_run`。
 
@@ -1061,3 +1069,10 @@ Indexは実Queryと`EXPLAIN QUERY PLAN`結果に基づいて変更する。全JS
 - [Detailed design](detailed-design.md)
 - [API and external integration](api-and-external-integration-specification.md)
 - [Operations and maintenance](operations-and-maintenance-guide.md)
+
+Judge 判定は `app_judge_results` に Run ごとに1件保存する。採用時は元の依頼を親とする assistant メッセージ、Chat 版、判定、Run と work の終端、Event と Outbox を同一トランザクションで保存する。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+チャットの名称変更は既存のapp_chats.titleを更新する。削除は同一トランザクションでstatusをarchivedへ変更し、chat_folder_idを解除する。両操作でversionを照合・更新し、既存のRunや証跡を保持する。

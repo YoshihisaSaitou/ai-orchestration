@@ -60,6 +60,55 @@ public sealed class ConversationService(
         CancellationToken cancellationToken) =>
         Map(await LoadAsync(chatId, cancellationToken));
 
+    public async Task<ChatRunContextV1> GetChatRunContextAsync(string chatId, CancellationToken cancellationToken) =>
+        await repository.ReadChatRunContextAsync(chatId, cancellationToken)
+        ?? throw new ResourceNotFoundException("CHAT_NOT_FOUND", "The chat was not found.");
+
+    public async Task<ChatResponseV1> RenameChatAsync(string id, long version, string title, CancellationToken token)
+    {
+        var chat = await LoadAsync(id, token);
+        EnsureExpectedVersion(chat, version);
+        chat.Rename(title);
+        await repository.SaveChatAsync(chat, version, token);
+        return Map(chat);
+    }
+
+    public async Task<bool> ArchiveChatAsync(string id, long version, CancellationToken token)
+    {
+        var chat = await LoadAsync(id, token);
+        EnsureExpectedVersion(chat, version);
+        await repository.ArchiveChatAsync(chat, version, token);
+        return true;
+    }
+
+    public async Task<ChatHistoryPageV1> ListHistoryAsync(string? cursor, CancellationToken cancellationToken)
+    {
+        const int pageSize = 50;
+        string? beforeId = null;
+        if (cursor is not null)
+        {
+            // The emitted cursor encodes the four-byte prefix and 32 lowercase UUID digits.
+            Span<byte> bytes = stackalloc byte[36];
+            if (cursor.Length != 48 || !Convert.TryFromBase64String(cursor, bytes, out var count) || count != bytes.Length)
+            {
+                throw new ArgumentException("Invalid history cursor.");
+            }
+            beforeId = Encoding.UTF8.GetString(bytes);
+            if (!beforeId.StartsWith("cht_", StringComparison.Ordinal)
+                || !Guid.TryParseExact(beforeId.AsSpan(4), "N", out var id)
+                || id.Version != 7 || id.Variant is < 8 or > 11
+                || beforeId != $"cht_{id:N}")
+            {
+                throw new ArgumentException("Invalid history cursor.");
+            }
+        }
+        var rows = await repository.ReadHistoryAsync(beforeId, pageSize + 1, cancellationToken);
+        var next = rows.Count > pageSize
+            ? Convert.ToBase64String(Encoding.UTF8.GetBytes(rows[pageSize - 1].Id))
+            : null;
+        return new ChatHistoryPageV1([.. rows.Take(pageSize)], next);
+    }
+
     public async Task<ChatResponseV1> GetChatForMessageAsync(
         string messageId,
         CancellationToken cancellationToken) =>

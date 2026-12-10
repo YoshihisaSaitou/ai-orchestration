@@ -6,6 +6,15 @@ public sealed record CreateProjectRequestV1(string Name);
 
 public sealed record ProjectResponseV1(string Id, string Name, DateTimeOffset CreatedAt);
 
+public sealed record ChatHistoryItemV1(string Id, string Title, string ProjectName, string? FolderName);
+
+public sealed record ChatRunContextV1(string? RunId, string? State, long LastSequence)
+{
+    public static ChatRunContextV1 Empty { get; } = new(null, null, 0);
+}
+
+public sealed record ChatHistoryPageV1(IReadOnlyList<ChatHistoryItemV1> Items, string? NextCursor);
+
 public sealed record CreateChatRequestV1(string Title);
 
 public sealed record CreateChatFolderRequestV1(string Name, int SortOrder = 0);

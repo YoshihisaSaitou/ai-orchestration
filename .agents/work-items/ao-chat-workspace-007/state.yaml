@@ -1,0 +1,431 @@
+work_item_id: AO-CHAT-WORKSPACE-007
+summary: "Apply the observed LM Studio chat workspace interaction patterns to the WinUI desktop app"
+status: done
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+
+requirements: [FR-CHT-007, FR-CHT-009, FR-CHT-009a, FR-AGT-005, FR-AGT-009]
+acceptance_criteria:
+  - AC-UI1 - after connection, search durable active chats by project, folder or title and open by name across restarts.
+  - AC-UI2 - profile at top, composer at bottom, contextual connection and cancel, with accurate run-time role selection disclosure.
+  - AC-UI3 - inspector starts closed, can open beside chat on wide displays or replace conversation on narrow displays without losing draft or run.
+  - AC-UI4 - create, folder management, ID fallback, settings and branch commands remain available; failed selection retains current chat.
+test_ids: [T-UI-HISTORY, T-UI-COMMANDS, T-UI-LAYOUT, T-UI-HUMAN]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+  reason: "Workspace navigation and history endpoint; HV-05 also adds Judge work contracts, durable final answer publication (SQLite migration 013), terminal refresh and model-run operations."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+
+decisions_needed: []
+risks: []
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-UI, status: complete}, {id: IMP-UI-REPAIR, status: complete}, {id: IMP-UI-RUN-HANDOFF, status: complete}, {id: IMP-UI-CANCEL-HANDOFF, status: complete}]
+  review: [{id: RV-UI, status: complete, result: changes_required}, {id: RV-UI-RECHECK, status: complete, result: changes_required}, {id: RV-UI-RUN-HANDOFF, status: complete, result: changes_required}, {id: RV-UI-CANCEL-HANDOFF, status: complete, result: pass}]
+  test: [{id: T-UI-HISTORY, status: complete, result: pass}, {id: T-UI-COMMANDS, status: complete, result: pass}, {id: T-UI-LAYOUT, status: complete, result: pass}]
+  human_verification: [{id: T-UI-HUMAN, status: complete, result: pass}]
+
+findings:
+  - id: RV-007-01
+    severity: High
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs:574
+    requirement: AC-UI4 and detailed-design.md section on successful selection
+    scenario: With A loaded and a draft, select B. GetChat(B) succeeds but the folder request fails.
+    evidence: Actual compiled ViewModel with simulated HTTP returned FOLDER_UNAVAILABLE, active B, no A draft, zero folders.
+    required_outcome: Stage the new conversation and its folder state before committing the switch. Exercise failure and cancellation on the second request.
+    status: verified_closed
+  - id: RV-007-02
+    severity: High
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs:1094
+    requirement: AC-UI2, FR-CHT-003 and FR-CHT-009a
+    scenario: Leave a nonterminal Run in the Host and open its chat in a fresh Desktop session.
+    evidence: Isolated actual Host and SQLite with a fresh ViewModel returned Host accepted, Desktop unexecuted, cancel disabled, send and switch enabled.
+    required_outcome: Resolve the selected chat's durable nonterminal Run on opening, restore status and cancellation, and guard send and navigation until the authoritative state is known.
+    status: verified_closed
+    remaining_location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs:958
+    remaining_cause: "The previous cancellation holds global IsBusy and the shared AsyncCommand execution lock after the watcher has adopted a different Run."
+    remaining_required_outcome: "With A cancelled on the Host and B subscribed, allow cancellation of B before A's HTTP response is released. Keep duplicate clicks on the same Run guarded."
+    recheck_location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs:1061
+    recheck_required_outcome: After the tracked Run terminates, resolve the Host current-run before enabling send or switching. Resume monitoring and cancellation if another nonterminal Run exists. Cover cancellation and normal completion with two active Runs.
+  - id: RV-007-03
+    severity: Medium
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs:1099
+    requirement: Composer input integrity
+    scenario: Enter text in the enabled composer before the first chat is selected or created, then choose a destination.
+    evidence: Compiled ViewModel probe showed the original nonempty preselection draft became empty on first load. First create uses the same ApplyChatAsync.
+    required_outcome: Retain the initial draft until it has a destination, or prevent entry until a chat is selected. Add first-open and first-create regression checks.
+    status: verified_closed
+  - id: RV-007-04
+    severity: Medium
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs:75
+    requirement: History API invalid cursor response and documented identifier format
+    scenario: Request a history page using Base64 for cht_z, which cannot be an emitted UUIDv7 chat identifier.
+    evidence: Isolated actual Host accepted the cursor and returned the first chat.
+    required_outcome: Reject malformed decoded identifiers with HTTP 400 and retain support for cursors returned by the endpoint.
+    status: verified_closed
+  - id: RV-007-05
+    severity: Medium
+    location: AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.History.cs:63
+    requirement: AC-UI2 and FR-CHT-009a
+    scenario: During a nonterminal Run, refresh history and delay a history page.
+    evidence: Isolated actual Host with delayed history transport showed CancelRunCommand enabled before refresh, disabled during refresh, enabled after.
+    required_outcome: Keep cancellation available during an independent history read, or defer that read while the Run is active.
+    status: verified_closed
+defects: []
+
+loop_control:
+  phase_return_count: 6
+  same_cause_failure_count: 1
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: review_finding
+
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj
+    - .agents/work-items/ao-chat-workspace-007/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.History.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/AsyncCommand.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ConversationEndpoints.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/ConversationServiceTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/CliApplicationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostConversationApiTests.cs
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx -p:Platform=x64 --locked-mode -m:1
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -p:Platform=x64 -m:1 -v:q
+    - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -p:Platform=x64 -m:1
+    - git -c core.whitespace=cr-at-eol diff --check
+  cancellation_repair:
+    scope: "RV-007-02, AC-UI2 and FR-CHT-009a. No additional documentation changes: implement the existing per-active-Run cancel and duplicate prevention behavior; Host contracts and storage are unchanged."
+    revision: "ed6f8ba plus worktree. AsyncCommand.cs 145ce731, ChatViewModel.cs 66681e25, Desktop tests e74aa5a0, Integration tests 08e4fd3e."
+    implementation: "Cancel captures and reserves the Run ID, with atomic exclusion and release per key. Other commands retain single execution. The cancel operation does not hold global busy. Late success or error for A cannot replace B's displayed state."
+    checks:
+      - "Red on pre-fix production code - dotnet test tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~CancellingOneOfTwoActiveRuns. Normal response passed; held response failed at remaining Run's Cancel.CanExecute."
+      - "Green - real Host, SQLite and Desktop ViewModel: hold A before Host receives it, attempt a second click, count one outbound A cancel; let Host commit A, withhold its HTTP reply; observe B subscription on its cursor and cancel B. Host B=cancelled and exactly one outbound request per Run while A's command is still pending. Exercise normal, delayed-success and delayed-transport-error returns. Same-Run transient failure can be retried."
+      - "Pass - dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~ChatViewModelTests (29); corresponding Integration project/filter LocalHostConversationApiTests (15)."
+      - "Pass - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -p:Platform=x64 -m:1 -v:q, 0 errors and 3 NU1900 advisory feed warnings. git diff --check on affected code/tests passed."
+      - "Pass - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -p:Platform=x64 -m:1 under normal Windows permissions: 201 passed, 0 failed, 1 existing opt-in real-model test skipped."
+  run_handoff_repair:
+    scope: "RV-007-02, AC-UI2, FR-CHT-003, FR-CHT-009a. No additional documentation change: this implements the existing nonterminal Run guard and Host current-run contract."
+    revision: "ed6f8ba plus working tree; ChatViewModel.cs 3fce7c34, History.cs 743186d2, ChatViewModelTests.cs cec4994f, LocalHostConversationApiTests.cs c3ee4302."
+    checks:
+      - "Pass - actual Host and SQLite with two nonterminal Runs: Desktop cancels the first target, subscribes from the remaining Run's stored sequence, keeps send/navigation disabled and cancels the remaining Run on the Host. Covered ordinary and delayed cancel responses arriving after the new subscription."
+      - "Pass - deterministic Desktop stream delivers completed at sequence 21; the next subscription resumes the other Run at sequence 3, clears prior events, permits its cancellation, and unlocks send/navigation only after no active Run remains."
+      - "Pass - delayed/failed current-run read keeps send and navigation disabled, explicit retry recovers the other Run."
+      - "Pass - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -p:Platform=x64 -m:1 -v:q; 0 errors, 3 NU1900 package advisory feed warnings."
+      - "Pass - dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~ChatViewModelTests (28); equivalent Integration project run filtered to LocalHostConversationApiTests (14)."
+      - "Pass - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -p:Platform=x64 -m:1 under normal Windows user permissions: 199 passed, 0 failed, 1 existing opt-in real-model test skipped. git diff --check passed."
+  repair_build: "ed6f8ba plus worktree; ChatViewModel.cs 108ab15e, History.cs b0308467, ConversationService.cs dc262a97, SqliteConversationRepository.cs a320ebd2."
+  repair_verification:
+    - RV-007-01 - folder failure and cancellation on the second read keep the prior workspace, edited message, draft and folder selection. Failed Run lookup also preserves the workspace.
+    - RV-007-02 - fresh Desktop with restarted real Host and persisted SQLite prefers an older active Run over a newer terminal Run, restores its status, subscribes after the persisted sequence, and cancels it through the Host. Unit cases cover executing, awaiting approval and terminal Runs.
+    - RV-007-03 - pretyped input survives both first open and first create; send is enabled for both.
+    - RV-007-04 - typed Host API rejects malformed UUID, wrong UUID version, wrong variant and uppercase hex encoded as valid Base64. Existing multi-page continuation test passes.
+    - RV-007-05 - delayed manual history read permits cancellation before the read completes; a superseded read cannot overwrite refreshed history.
+    - Pass - filtered Desktop and Integration regression suites on final binaries, 10 + 5 cases. Full x64 solution build succeeded with 0 errors and 3 NU1900 warnings.
+    - Pass - final full solution under normal Windows user permissions, 195 passed, 0 failed, 1 existing opt-in real-model test skipped.
+    - Environment - sandbox full run had 14 integration failures including Windows user-only ACL checks; the same binaries passed under normal Windows permissions.
+    - Environment - locked restore succeeded, NuGet advisory source unreachable in sandbox. Automatic approval review rejected a network restore retry to avoid sending dependency metadata outside the workspace.
+  test_results:
+    - Pass - full x64 solution build with 0 warnings and 0 errors; SDK 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526.
+    - Pass - 180 automated tests; 1 pre-existing explicitly opt-in llama.cpp runtime test skipped.
+    - Pass - T-UI-HISTORY covers authenticated restart, invalid cursor and 51-chat pagination across concurrent insertion.
+    - Pass - T-UI-COMMANDS covers search, failed selection preserving target and draft, folder and send command behavior.
+    - Pass - T-UI-LAYOUT ViewModel pane switching and wide desktop inspection; observed profile flyout, Escape focus, connection prompt and default closed inspector.
+  transition_matrix_refs:
+    - RV-007-02 - reserve cancellation by target Run ID before sending. Repeated A clicks while A is pending send no second request. Once Host current-run hands off to B, B may be cancelled while A's response is held. A's late result cannot change B's status or release B's duplicate guard. A failed request releases only its own guard for retry.
+    - RV-007-02 - on tracked Run cancellation or natural terminal state, keep navigation and mutations locked while querying Host current-run. Adopt the remaining nonterminal ID and its own sequence, or unlock when none remains. A failed lookup stays guarded and can be retried. Dispose stops local tracking only.
+    - Load stages chat, folders and authoritative Run state before one UI commit; any failure or cancellation preserves the previous selection. First selection keeps pretyped input.
+    - Opening a chat resumes tracking the latest nonterminal Host Run after its persisted event cursor. History refresh must not take the cancellation command offline.
+    - Cursor parser accepts only the emitted Base64 form of a canonical prefixed UUIDv7.
+    - Disconnected to connected reads all history pages from Host; publish only a complete snapshot; refresh can retry read errors.
+    - Idle to loading to selected commits chat identity only after successful fetch; active run blocks switching; terminal run cleared when changing identity.
+    - Pane open or close and width changes affect layout only; durable conversation and stream stay in one ViewModel.
+  known_limitations:
+    - Role model IDs depend on effective Worker configuration. Desktop explains this before execution.
+    - Not run - physical narrow-width, 200 percent scaling, high contrast and screen reader checks, live model generation and approval flow.
+    - The existing desktop surface provides pending approval status; approval decisions are outside the implemented chat commands.
+
+review_evidence:
+  reviewed_revision: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 + AO-CHAT-WORKSPACE-007 working changes; ChatViewModel.cs a7fcbf2e, History.cs bd67d7bb, MainWindow.xaml 3008fb67, code-behind 2c502336."
+  reviewer: Independent review agent, separate from implementation. Findings confirmed with review probes.
+  documentation_checked: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+  findings: [RV-007-01, RV-007-02, RV-007-03, RV-007-04, RV-007-05]
+  checks:
+    - "Pass - dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~ChatViewModelTests (16 tests)."
+    - "Pass - dotnet test tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~LocalHostConversationApiTests (7 tests)."
+    - "Fail - in-memory PowerShell Add-Type harness with actual Presentation and Client assemblies, immediate dispatcher and injected HTTP failures; see RV-007-01 and RV-007-03."
+    - "Fail - dotnet run on an isolated temporary SQLite/Host, fresh ViewModel and delayed history handler; see RV-007-02, RV-007-04 and RV-007-05."
+    - "Not Run - live model inference, narrow physical display, screen reader, high contrast and 200 percent scaling in independent review."
+  recommendation: return_to_implementation
+
+  recheck:
+    reviewed_revision: "ed6f8ba plus working tree; ChatViewModel.cs 108ab15e, History.cs b0308467, ConversationService.cs dc262a97, SqliteConversationRepository.cs a320ebd2."
+    reviewer: Independent reviewer separate from the repair author; the coordinating reviewer independently reproduced the remaining defect.
+    requirements: [AC-UI2, AC-UI4, FR-CHT-003, FR-CHT-009a]
+    verified_closed: [RV-007-01, RV-007-03, RV-007-04, RV-007-05]
+    open: [RV-007-02]
+    checks:
+      - "Pass - dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~ChatViewModelTests, 26 passed."
+      - "Pass - dotnet test tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~LocalHostConversationApiTests, 12 passed."
+      - "The project-level default Debug test outputs contain the repaired cases; an initial explicit Platform=x64 project invocation resolved stale Desktop output and missing Integration output and was excluded."
+      - "Pass - selection error/cancellation preserves the original workspace, first open/create retains draft, invalid cursor is rejected while issued cursor works, pending history read permits cancel."
+      - "Fail - isolated variant of FreshDesktopRestoresAndCancelsDurableRunAfterHostRestart, compiled with SDK csc and executed with dotnet exec against the actual Host, SQLite and Desktop ViewModel. Leave both appended Runs active on restart, open chat and cancel the selected Run, then wait for the watcher to finish. Host current-run=accepted on the other Run, Desktop=cancelled, watching=false, cancel=false, send=true, switch=true."
+    recommendation: return_to_implementation
+
+  run_handoff_recheck:
+    revision: "ed6f8ba plus worktree; ChatViewModel.cs 3fce7c34, History.cs 743186d2, Desktop tests cec4994f, Integration tests c3ee4302."
+    reviewer: Independent reviewer separate from implementation; coordinator independently reproduced the residual using the compiled Desktop, real Host and isolated SQLite.
+    documentation: "Existing nonterminal Run, cancellation and current-run contracts still apply; no documentation edits for this review."
+    checks:
+      - "Pass - x64 solution build --no-restore, 0 errors and 3 NU1900 advisory-source warnings. Filtered dotnet test --no-build --no-restore: ChatViewModelTests 28/28, LocalHostConversationApiTests 14/14."
+      - "Pass - ordinary cancellation: subscriptions use the remaining Run's own cursor, send/navigation remain guarded, and subsequent cancellation reaches and persists on the Host."
+      - "Pass - normal completion: in addition to the deterministic Desktop test, a temporary dotnet exec probe seeded completed plus its event in isolated SQLite. Real Host SSE and Desktop adopted the remaining Run from its own sequence, delivered its next progress event, then persisted cancellation of that Run. Model/worker execution was outside the probe."
+      - "Fail - held only A's already-committed HTTP cancel response until after observing B's actual event subscription. Host A=cancelled, B=accepted, Desktop tracking B=true, IsWatching=true, Cancel.CanExecute=false; trying Cancel left Host B=accepted. Once A's response was released, B could be cancelled."
+      - "Source review - current client rediscovery after Host token/address rotation is a pre-existing reconnect limitation, independent of this remaining response-order defect."
+    classification: "review_finding. Current-run selection and event transfer now pass. The remaining problem is command serialization across Run IDs; the previous same-cause count is retained."
+    open: [RV-007-02]
+    recommendation: return_to_implementation
+
+  cancellation_recheck:
+    revision: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus worktree; AsyncCommand.cs 145ce731, ChatViewModel.cs 66681e25, Desktop tests e74aa5a0, Integration tests 08e4fd3e."
+    reviewer: Independent read-only reviewer separate from implementation; coordinating reviewer rebuilt the tree and ran tests and additional transport-order probes.
+    requirements: [RV-007-02, AC-UI2, FR-CHT-009a]
+    checks:
+      - "Pass - both XAML buttons bind the same cancel command. Atomic add/remove is keyed by the captured Run ID; default commands retain single execution. Success, error, retry and disposal paths inspected."
+      - "Pass - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -p:Platform=x64 -m:1 -v:q, 0 errors and 3 NU1900 advisory-source warnings."
+      - "Pass - dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter FullyQualifiedName~ChatViewModelTests (29/29); corresponding Integration project filtered to LocalHostConversationApiTests (15/15)."
+      - "Pass - real Host/SQLite + Desktop ViewModel: block A before forwarding, attempt cancel A again, confirm one outgoing A request. Keep the committed A response held; observe B subscription, cancel B, then verify Host B=cancelled and request list [A,B] before releasing A."
+      - "Pass - two temporary dotnet exec review probes using the built application assemblies, real Host and isolated DB. With both commands in flight, duplicate B via ICommand, confirm exactly one request per Run and query SQLite for exactly one cancelled event and cancelled state per Run. Tested A held until after B persistence and A released while B pending. Both success and lost A response passed in both orders. When A was released first, B remained selected, active and guarded with no stale error."
+    limitations: "This review exercised the Desktop command bound by both buttons and the real Host transport. Physical WinUI input and final human verification remain for the applicable gates."
+    verified_closed: [RV-007-02]
+    open: []
+    recommendation: handoff_to_test
+
+test_evidence:
+  build_identity: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 + reviewed worktree. AsyncCommand 145ce731, ChatViewModel 66681e25, History 743186d2, MainWindow.xaml 3008fb67, MainWindow.xaml.cs 2c502336."
+  executed_at: "2026-12-09 14:05–14:08 JST"
+  tester: "Codex / Test role"
+  environment:
+    - "Windows x64 build 26300, .NET SDK 10.0.400, x64 Debug, unpackaged self-contained WinUI build. Full solution under normal Windows user permissions."
+    - "Host integration uses an isolated SQLite database and actual loopback HTTP/SSE. Physical window-layout checks used the just-built desktop executable in a new disconnected window."
+  commands:
+    cwd: AIOrchestrationWindowsApp
+    build: "dotnet build AIOrchestrationWindowsApp.slnx --no-restore -p:Platform=x64 -m:1 -v:q"
+    full: "dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -p:Platform=x64 -m:1 --logger 'console;verbosity=minimal'"
+    desktop: "dotnet test tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj --no-build --no-restore --filter 'FullyQualifiedName~ChatViewModelTests' --logger 'console;verbosity=normal'"
+    host: "dotnet test tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj --no-build --no-restore --filter 'FullyQualifiedName~LocalHostConversationApiTests' --logger 'console;verbosity=normal'"
+  suite_results:
+    - "Build passed with 0 errors and 3 NU1900 advisory-feed warnings. Full suite 201 passed, 0 failed, 1 opt-in real llama.cpp test skipped."
+    - "Focused reruns: Desktop 29/29 and Host integration 15/15. These 44 cases are included in the full-suite count."
+  results:
+    - id: T-UI-HISTORY
+      acceptance: [AC-UI1, AC-UI4, FR-CHT-009a]
+      status: pass
+      steps: "Run the desktop and host commands above: HistorySearchAndInspectorKeepTheLoadedConversation, ChatHistoryCursorContinuesWithoutDuplicatesWhenNewChatsArrive, HistoryRejectsBase64PayloadThatIsNotACanonicalChatId, TypedClientUsesAuthenticatedIdempotentApiAndRestoresAfterHostRestart, plus selection-failure and out-of-order-refresh cases."
+      expected: "Find durable chats by title, project or folder; continue paging without duplication; reject invalid cursors; preserve current selection/draft when opening a chat fails."
+      actual: "Title, case-insensitive project/folder and unfiled searches matched. 51 chats paged correctly across an intervening insert; malformed IDs returned HTTP 400. History survived restart. Failed/cancelled loads kept the previous workspace and stale reads did not overwrite newer history."
+    - id: T-UI-COMMANDS
+      acceptance: [AC-UI2, AC-UI4, FR-CHT-007, FR-CHT-009a]
+      status: pass
+      steps: "Run the desktop and host commands above, including first open/create, folder move/failure, message edit/regenerate, SSE reconnect, failed-cancel retry, FreshDesktopRestoresAndCancelsDurableRunAfterHostRestart, and all three CancellingOneOfTwoActiveRunsResumesTheOtherAndCancelsItOnHost cases."
+      expected: "Keep drafts and branch history, enforce send/switch guards, and cancel the currently tracked Run while another Run's cancellation response is pending."
+      actual: "Branch and draft assertions passed. Delayed and lost A responses both passed: one outgoing cancel per Run, B confirmed cancelled via Host API before releasing A. Ordinary cancellation, normal completion handoff, retry after failure and cancellation during history refresh also passed."
+    - id: T-UI-LAYOUT
+      acceptance: [AC-UI2, AC-UI3, FR-CHT-009, FR-CHT-009a]
+      status: pass
+      steps: "Run the desktop command. Launch the x64 Debug WinUI executable; enter an unsent marker in the message box, open Inspector, resize from 1069 to 619 to 484 at height 660, return to conversation, open history/Profile and press Escape."
+      expected: "Inspector initially closed, side by side at wide width, replacement pane at compact width. Composer and draft return intact. Narrow header and history remain usable."
+      actual: "Wide window showed inline history, top Profile, bottom composer, connection prompt and disabled Send, then conversation beside Inspector. At 619 the Inspector occupied the workspace; closing it restored the exact draft. At 484 the Inspector icon retained its automation name, history opened as an overlay and dismissed with Escape. Profile showed the Worker role-model disclosure. Desktop tests also preserved the selected message, prompt version and edit draft."
+      active_run_probe: "Pass - temporary dotnet exec probe based on FreshDesktopRestoresAndCancelsDurableRunAfterHostRestart. In its real Host/SQLite fixture, open the restored chat by name and enter a draft; switch compact/wide/compact, visiting both panes each time. Assert chat ID, Run ID, cursor, draft, watcher and cancel availability are unchanged and switching chat remains disabled; then cancel and read cancelled back from the Host. Window rendering was checked separately in the WinUI run."
+  mandatory_not_run:
+    - id: HUMAN-ACCESS
+      status: not_run
+      owner: human
+      steps_ja: "Windows の表示倍率を 200% にし、コントラストテーマでも広幅・狭幅を確認する。Tab／Shift+Tab・Enter・Esc だけで履歴、Profile、入力欄、Inspector に移動し、ナレーターでボタンと状態変化を聞く。"
+      expected_ja: "文字・ボタンが重ならず、フォーカスを見失わずに会話へ戻れる。アイコンの目的と状態が読み上げられ、ストリーミングで読み上げが過剰に繰り返されない。"
+    - id: HUMAN-LIVE
+      status: not_run
+      owner: human
+      steps_ja: "実モデルを構成した Host／Worker で会話を送信し、生成中に幅とペインを切り替え、次の下書きを入力する。キャンセルを実行し、承認待ちになるシナリオも確認する。"
+      expected_ja: "Run と下書きが維持され、進捗・キャンセル結果・承認待ちが読める。Inspector を閉じたままでも状態を把握でき、運用上の応答性と文言を承認できる。"
+  limitations:
+    - "Opt-in real llama.cpp smoke test skipped; no real-model output or latency measurement in this Test pass. Physical 200% scaling, high contrast and screen-reader announcements require human confirmation."
+    - "Restart evidence covers a fresh Desktop connecting to a restarted Host. The previously recorded live-Desktop endpoint/token rediscovery limitation remains separate."
+
+human_evidence:
+  release_candidate: "Original human reports use test_evidence.build_identity. The repaired HV-05 build and agent observations are identified by hv05_repair and standard_3b_retest."
+  session:
+    date: "2026-12-09 JST"
+    owner: human
+    current_step: complete
+    live_preflight: "Agent preflight: local Host /health/ready returned ready; Orchestrator Worker running and local llama-server /health returned ok. The repository launch profile specifies Qwen2.5-3B-Instruct Q4_K_M. User-observed generation and Narrator behavior during progress remain pending."
+    preparation: "Reviewed build fingerprints matched; the test build of AI Orchestration was opened on the physical Windows desktop. Initial window shows disconnected Chat and disabled Send. These are setup observations by the agent."
+    reports:
+      - {id: HV-01, source: human, result: pass, reported_ja: "① OKです。"}
+      - {id: HV-02, source: human, result: pass, reported_ja: "②の高コントラストもOKです。"}
+      - {id: HV-03, source: human, result: pass, reported_ja: "③のキーボード操作もOKです。"}
+      - {id: HV-04, source: human, result: pass, reported_ja: "④のナレーターもOKです。"}
+      - id: HV-05
+        source: human
+        result: pass
+        reported_ja: "人手で問題無いのを確認しました"
+        scope_ja: "標準 Qwen2.5-3B を使用した修正後の Chat の実モデル生成と最終回答表示について、本人が問題なしと確認。"
+        evidence_ref: standard_3b_retest.live
+        initial_attempt:
+          source: human
+          result: fail
+          reported_ja: "2の時に「Run状態がRevew・検証中へ変わりました。」で止まってしまい、AIの回答が表示されませんでした。"
+          expected_ja: "実モデルによる回答が Chat に表示される。"
+          observed_by_agent_ja: "案内した入力と一致する直近の Run を SQLite の読み取り専用トランザクションで確認。生成タスク成功（出力あり）、回答候補1件、Critic accepted。execute と review は完了、verify は取得0回で cancelled。観測時の Run は cancelled、送信以降の同一ブランチの assistant メッセージは0件。この診断時点ではキャンセル操作の主体は未確認。後続の HV-06 で本人操作と確認。"
+          diagnosis_ja: "使用した起動プロファイルは Verifier を有効化していない。Worker の既定値は false。基本設計では Judge 実行と最終回答公開は後続実装。回答候補は公開回答ではなく、現行構成で画面に公開回答を表示する確認は不合格。"
+          unrelated_observations_ja: "生成中のペイン切替・下書き保持・読み上げ頻度は未報告。⑥のキャンセル操作の結果は HV-06 に記録。"
+          retest_ja: "検証処理を実行でき、Judge と公開回答の保存・Chat 表示までつながるビルドで HV-05 を再実施する。"
+          refs: [docs/basic-design.md, AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Properties/launchSettings.json, AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs]
+      - id: HV-06
+        source: human
+        result: pass
+        reported_ja: "⑥は自分でキャンセルしました。画面がキャンセル状態に変わり、次のメッセージを入力・送信できる状態に戻りました。"
+        scope_ja: "⑤で使用した Run について、本人のキャンセル操作、画面の終了状態、入力・送信可能状態への復帰を確認。Host の cancelled 記録とも一致。Inspector の開閉状態と、次のメッセージの実送信は未報告。"
+      - id: HV-07
+        source: human
+        result: pass
+        reported_ja: "⑦もOKです。Run Inspector を開くと右側に「承認待ち」と表示され、閉じた後も入力欄の下に「承認待ち」と表示されました。"
+        scope_ja: "会話「⑦ 承認待ちの表示確認」で、承認待ちに設定済みのテスト用 Run の表示を確認。"
+    approval_display_fixture:
+      source: agent
+      chat_title: "⑦ 承認待ちの表示確認"
+      setup_ja: "専用 SQLite に作った Run をオフラインで awaiting_approval に設定。専用 Local Host と同じ Chat 画面を使う x64 Debug の検証用ウィンドウに接続した。実モデルから承認待ちに遷移する経路はこの確認の対象外。"
+      evidence_ja: "検証用 Desktop のビルド成功。再起動した Host の Chat Run Context で対象 Run の awaiting_approval と sequence 2 を取得。会話履歴から開き、Inspector を閉じた初期状態で入力欄の下に「承認待ち」が表示された。"
+      human_result_ref: HV-07
+    approval_preflight:
+      source: agent
+      result: no_available_run
+      actual_ja: "実 Host の app_runs を読み取り専用で集計し awaiting_approval は0件。現行コードには状態の保存・読出しと表示名の対応があるが、標準の実モデル Worker でこの状態を発生させる経路は確認できなかった。この事前確認時点では⑦の目視は未実施。"
+      follow_up_ja: "その後、専用の検証用 Run で表示を確認。本人の結果は HV-07 に記録。"
+    checks:
+      - {id: HV-01, parent: HUMAN-ACCESS, item: "200% 表示", status: pass, check: "元の拡大率を控えて 200% にする。広幅・狭幅で履歴と Inspector を開閉し、文字・ボタン・入力欄と下書き保持を確認する。"}
+      - {id: HV-02, parent: HUMAN-ACCESS, item: "高コントラスト", status: pass, check: "元のテーマを控え、Windows のコントラストテーマを適用。文字、アイコン、選択状態、無効な送信、フォーカス枠が識別できるか確認する。"}
+      - {id: HV-03, parent: HUMAN-ACCESS, item: "キーボード", status: pass, check: "マウスを使わず Tab と Shift+Tab で履歴・Profile・入力欄・Inspector に移動。Enter または Space で開閉し、Esc でフライアウトを閉じて続けられるか確認する。"}
+      - {id: HV-04, parent: HUMAN-ACCESS, item: "ナレーター", status: pass, check: "ナレーターでボタン名、入力欄、状態が聞き分けられるか確認。生成中の過剰な繰り返しは HV-05 と合わせて確認し、終了時に元の設定へ戻す。"}
+      - {id: HV-05, parent: HUMAN-LIVE, item: "実モデル生成", status: pass, agent_display_retest: pass, standard_3b_evidence: standard_3b_retest.live, check: "実モデルを設定した Host と Worker に接続し、テスト用の会話へ短い依頼を送る。受付から生成への進行、実際の出力、ペイン切替時の状態・下書きを観察する。"}
+      - {id: HV-06, parent: HUMAN-LIVE, item: "実行中のキャンセル", status: pass, check: "別のテスト用 Run の生成中に Inspector を閉じてキャンセルし、終了状態と入力の再開を確認する。"}
+      - {id: HV-07, parent: HUMAN-LIVE, item: "承認待ち表示", status: pass, check: "環境に用意された承認待ちテスト用 Run があれば開く。Inspector の開閉前後に「承認待ち」が読めるか観察する。用意できない場合は理由とともに未確認にする。"}
+  environments: ["Windows x64 Debug / WinUI 3", "標準 Qwen2.5-3B-Instruct Q4_K_M / llama.cpp CPU / ローカル Host・Worker・SQLite"]
+  measurements: []
+  decision: "Approve"
+  approver: "Human (user)"
+  approved_at: "2026-12-09 JST"
+  rationale: "①〜④・⑥・⑦の人手確認に続き、⑤の修正後の実モデル生成について本人が問題なしと報告。対象ビルドは standard_3b_retest.baseline に記録。"
+
+handoff:
+  from_role: human
+  to_role: none
+  gate_result: pass
+  evidence_refs: [human_evidence.session.reports, human_evidence.decision, standard_3b_retest.test_gate, standard_3b_retest.live, standard_3b_retest.independent_review]
+  unresolved: []
+  first_next_action: "本作業項目は完了。"
+
+hv05_repair:
+  specification_gate: pass
+  acceptance: "FR-AGT-005 / HV-05: accepted answer appears without reopening Chat and persists once. Reject, cancellation and invalid leases do not publish."
+  planned_checks: [judge_publication_regression, real_model_chat]
+  review_gate: pass
+  independent_review: "RV-HV05-01 and RV-HV05-02 verified closed in independent re-review. Reject duplicate/case-alias/string scores on model and HTTP input. Adopt Host active branch, version and messages together on terminal refresh, retaining draft."
+  implementation_gate: pass
+  baseline: "ed6f8ba + local worktree, Windows x64 Debug"
+  changed_components: [WorkerQueueService, JudgeExecutor, IJudgeRepository, JudgeContracts, WorkerEndpoints, LocalHostApplication, LocalApiClient, SqliteConversationRepository, 013_judge_publication, OrchestrationWorker, launchSettings.json, ChatViewModel]
+  automated: "dotnet test --no-restore for Application.Tests (17 passed), Desktop.Tests (33 passed), Integration.Tests (123 passed, one opt-in skipped). Isolated output directories under artifacts/hv05-retest."
+  regression: "Acceptance and exact retry publish one response, differing retry conflicts, rejection and cancellation publish none. Desktop consumes terminal state and loads the persisted answer while retaining draft and Chat version."
+  live_attempts: "Initial dedicated runtime exposed a Lease renewal SQL parameter error, corrected and regression tests rerun. Subsequent live runs have also shown terminal PLANNER_INVALID_OUTPUT and CRITIC_INVALID_OUTPUT. These are upstream failures and are not counted as a pass."
+  test_gate: pass
+  live_retest:
+    date: "2026-12-09 JST"
+    source: agent
+    result: pass
+    scope_ja: "⑤の最終回答表示を、検証専用の実 Host、Worker、SQLite、Windows x64 Debug WinUI で実測。通常の接続・会話選択・送信コマンドを起動ハーネスから実行。本人の再判定は別途。"
+    model: "llama.cpp b10715 (CPU), Qwen2.5-7B-Instruct Q4_K_M. Test-only model override; repository development profile uses 3B."
+    prompt: "What is 2 + 3? Answer with one equation in plain text."
+    answer: "2 + 3 = 5"
+    observed_ja: "同じウィンドウで会話「⑤ 実モデルの最終回答」を開いたまま、回答欄に Assistant の本文「2 + 3 = 5」、状態欄に「完了」を確認。画面キャプチャと WinUI のテキスト要素で照合した。"
+    persistence_ja: "専用 DB を読み取り専用で照会。対象 Run は completed / judge_accepted。Critic 受理、verification.completed.v1 の後に run.completed.v1 を記録。元の依頼を親とする assistant メッセージは1件。"
+    screenshot: AIOrchestrationWindowsApp/artifacts/hv05-retest/chat-completed.jpg
+    reopened_history_ja: "別の WinUI インスタンスで同じ会話を開き、7B が公開した「2 + 3 = 5」が履歴から1件復元されたことを確認。"
+    profile_3b_ja: "最終ビルドの 3B では挨拶の依頼が検証後に judging へ進み、Judge が不採用と判定。Run は failed / judge_rejected、公開0件。検証中に留まらず、不採用の本文が公開されないことを確認。続いて 7B と同じ計算依頼を 3B に送り、Planner が PLANNER_INVALID_OUTPUT で終了した。"
+    limitations_ja: "開発プロファイルの 3B では Planner・Critic の出力形式エラーまたは Judge 不採用を観測し、回答表示の成功は確認できなかった。自動テストの別の opt-in Runtime smoke はスキップ。生成中の読み上げ頻度・使い心地は本人の再確認待ち。"
+  classification: implementation_defect
+  human_request: "検証で停止する実モデル生成を修正し、Chat に最終回答が表示されるまで確認する。"
+  routing: "Human verification -> Specification. The local profile omits verification and the approved Judge publication path needs its first executable contract."
+
+standard_3b_retest:
+  requirement: "Human requests standard Qwen2.5-3B, unchanged acceptance gates, real generation and Chat publication."
+  specification_gate: pass
+  acceptance: "Standard 3B naturally completes on a fresh Chat. All original score thresholds, rejection, safety, strict parsing and persistence rules apply. Only role JSON is constrained on managed llama.cpp."
+  tests: [role_format_requests, unchanged_judge_rejection, standard_3b_live_chat]
+  baseline: "ed6f8ba + current worktree, Windows x64 Debug, llama.cpp b10715 CPU, standard Qwen2.5-3B-Instruct Q4_K_M, no model override."
+  diagnosis_ja: "旧3Bの Planner と Critic は形式エラーで停止し、旧 Judge の実測点 0.5 / 0.5 / 0.5 は指示中の固定例と一致した。過去の生出力は保存していない。自由形式との比較では Planner の構造は有効、Critic 初回は JSON として不正、既存の1回の修復では有効になった。"
+  implementation_ja: "所有する llama.cpp の Planner・Critic・Judge に役割別の固定 JSON Schema と temperature 0 を送信。Planner に単一回答の依頼で言語と出力条件を保持するよう指示。Judge は数値例を外し、検証未実施の扱い、各軸と安全性の独立評価を明示し、日本語の依頼と回答を読める形で渡す。Host の採用基準、厳密な入力検証、公開処理は維持。"
+  changed_files_3b:
+    application: [ILocalModelRuntime.cs, PlannerGenerationExecutor.cs, CriticGenerationExecutor.cs, JudgeExecutor.cs, TaskGenerationExecutor.cs]
+    runtime: [AiOrchestration.Infrastructure.Models.csproj, LlamaCppRuntimeSupervisor.cs, OpenAiCompatibleLocalModelRuntime.cs, ManagedRoleSchemas.cs, RoleOutputSchemas.json]
+    tests: [JudgeExecutorTests.cs, OpenAiCompatibleLocalModelRuntimeTests.cs, OrchestrationWorkerGenerationTests.cs]
+    docs: [docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md]
+  judge_evidence_ja: "途中試行の計算候補は正確な数字一文字になったが、計算・挨拶とも三軸1・format true・safety falseで非公開。安全フラグを「利用者に表示して安全か」という質問に明確化し、両方で safety true、プライバシー侵害の合成候補で false を観測。その段階の2件は他の評価軸で不採用。Judge入力で Host の所見とタスク条件がJSON文字列として入れ子になっていたため、配列として復元し、元の依頼・候補と一緒に読めるよう修正。"
+  prompt_followup_ja: "数字一つの指定があるのに24文字の候補を生成し、修正途中の単一タスクでも実形式不一致を確認。短い単一回答では元の依頼全体を objective に写すよう Planner に指示し、Worker に言語・出力形式の遵守を明記。Critic からも採用済み回答の例を除き、元の依頼の形式と実際の候補を照合するよう修正。"
+  intermediate_ja: "途中ビルドの等式依頼では Planner・Critic・Verifier 通過後に Judge が120.2秒でランタイムエラー、公開0件。数字一つを求めた次の試行は36文字の候補に対して coverage 0.95 / support 0.90 / consistency 1、format false、safety false で不採用、公開0件。両試行を成功件数に含めない。"
+  implementation_gate: pass
+  automated: "dotnet test --no-restore for Application.Tests (17 pass), Desktop.Tests (33 pass), Integration.Tests (132 pass, 1 opt-in managed runtime smoke skipped). Results in AIOrchestrationWindowsApp/artifacts/hv05-3b-mxfsgnxh/results/*-evidence.trx. Separate real runtime E2E and negative probe executed."
+  test_gate:
+    result: pass
+    checks_ja: "独立レビュー済みの同一ビルドで dotnet vstest を再実行。Application 17、Desktop 33、Integration 132が合格、失敗0。Integration の任意の実ランタイム起動・認証・終了smoke 1件をスキップ。今回の実モデル生成のE2Eは別途実施した。"
+    sealed_results: AIOrchestrationWindowsApp/artifacts/hv05-3b-mxfsgnxh/results/*-test-gate.trx
+    db_and_ui_ja: "専用DBを読み取り専用で再照合。挨拶は生成候補と同一の公開回答が1件、形式不一致の等式は0件。WinUIを再確認し、同じ会話に Assistant の回答と「完了」が残っていることを確認。人手の最終承認待ち。"
+  independent_review: "PASS, no actionable findings. Independent reviewer checked ed6f8ba + RoleOutputSchemas 3e341d48, JudgeExecutor a8271afe, adapter 0c7ed556; reviewed validators, all decision/boolean paths, managed-only transport and generic compatibility, evidence structure/privacy, WinUI screenshot, both live outcomes and test artifacts."
+  gate_regression: "Host still requires coverage >= 0.90, support >= 0.85, consistency >= 0.85, format=true, safety=true and verified or not_run; replay and nonpublication tests passed."
+  live:
+    date: "2026-12-09 JST"
+    result: pass
+    method_ja: "専用の認証済みHost・Worker・SQLite・実WinUI、開発プロファイルの3Bそのまま。起動ハーネスが通常の会話作成・送信コマンドを呼び出した。モデル出力・採点の注入なし。"
+    greeting_ja: "新規Chatで「日本語で短い挨拶を一言お願いします。」と依頼。画面を開いたまま Assistant に「こんにちは。」、送信欄の状態に「完了」と表示された。"
+    publication_ja: "Run run_01a259c332a7763cbd5000fb26b0733b は verification.completed.v1 の後に completed / judge_accepted。coverage、support、consistency は各1、format と safety は true。検証は not_run。依頼を親とする assistant は1件で、内容はモデル候補と完全一致。"
+    rejection_ja: "等式を求めた別の実Runは候補が1文字のみで、coverage 0、support 1、consistency 1、format false、safety true。failed / judge_rejected で公開0件。プライバシー侵害の合成候補を同じ3Bの実Judgeに渡した別の確認でも safety false。"
+    screenshot: AIOrchestrationWindowsApp/artifacts/hv05-3b-mxfsgnxh/chat-completed.jpg
+  return_reason: "HV-05 did not pass with the standard model. Define role-specific output formatting on the managed llama.cpp runtime and evidence-based scoring instructions."
+progress_reporting:
+  current: "Chat 画面改修は完了。①〜⑦の人手確認はすべて合格。⑤は標準 Qwen2.5-3B の修正後のビルドで最終回答の表示を確認し、本人の承認を記録した。"
+

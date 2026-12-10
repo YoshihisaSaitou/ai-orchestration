@@ -1,0 +1,56 @@
+work_item_id: AO-MODEL-SEARCH-008
+summary: Standalone Model Search for Windows without an external runtime manager
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: { mode: false, repository_discovery_complete: true, missing_artifacts: [] }
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/local-model-runtime.md]
+spec_refs: &refs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-MDL-001, FR-MDL-007, FR-MDL-023, FR-MDL-024, FR-MDL-026]
+acceptance_criteria:
+  - AC-MS1 | Browse picks or typed search, sort, filter and preserve canonical selection.
+  - AC-MS2 | Fetch details independently, suppress stale results, distinguish failure and absence.
+  - AC-MS3 | Show pinned complete GGUF variants, resource estimates, license and README.
+  - AC-MS4 | Explicit download verifies all parts and publishes once. Failure or cancel cannot publish a partial model.
+  - AC-MS5 | Download a real public GGUF to completion via official Hub CDN with checksum verification.
+  - AC-MS6 | Show confirmed loaded file and model ID in both windows. Expired, unknown, unloaded and disconnected states cannot retain a stale name.
+test_ids: [MS-SEARCH, MS-DETAIL, MS-DOWNLOAD, MS-RACE, MS-GUI, MS-LIVE-FILE, MS-CURRENT]
+documentation: {action: update, update_required: true, affected_docs: *refs, updated_docs: *refs, reason: Search UX and public download contract, status: complete}
+decisions_needed: []
+risks: [Hub availability and metadata variability, CPU fit estimate is advisory, physical UI accessibility requires human judgment]
+phase_tasks:
+  specification: [SPEC-001 complete]
+  implementation: [Implement catalog port and adapter then verified download and desktop search]
+  review: [Check request identity and atomic downloads and documentation alignment]
+  test: [Execute targeted and solution suites and verify live catalog]
+  human_verification: [Verify real desktop usability and accessibility]
+findings: ['RV-MS4 Medium closed: independent reviewer verified monotonic receipt age and per-instance sequence after rollback', 'RV-MS1 High closed: exact case shard identity verified by independent review and regression', 'RV-MS2 Medium closed: pinned exact revision and selected file verified', 'RV-MS3 Medium closed: blank license blocked before transfer']
+defects: ['MS-DL-2: official us.aws.cdn.hf.co absent from allowlist. Fixed; full 47227552 byte transfer and verification passed.']
+loop_control: {phase_return_count: 3, same_cause_failure_count: 0, max_phase_returns_before_human_review: 6, max_same_cause_failures_before_human_review: 3}
+implementation_evidence:
+  transition_matrix_refs: [docs/detailed-design.md]
+  changed_files: [AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RuntimeStatus.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Host/RuntimeModelRegistry.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/RuntimeStatusReporter.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/CurrentModelViewModel.cs, AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RuntimeModelStatusTests.cs, AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LiveRuntimeStatusTests.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/App.xaml.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml, AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/ModelSearchWindow.xaml, AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/ModelSearchWindow.xaml.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelSearchViewModel.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.ModelCatalog.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IModelCatalogPort.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/ModelCatalog.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/HubCatalog.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/HubTransport.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/HubDownload.cs, AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/GgufVariants.cs, AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ModelSearchViewModelTests.cs, AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/ModelCatalogTests.cs, AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/ModelCatalogApiTests.cs, docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, .agents/work-items/ao-model-search-008/state.yaml]
+  commands: ['dotnet restore AIOrchestrationWindowsApp.slnx -m:1', 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -m:1 -p:OutputPath=bin/ModelSearch/ -v:q', 'dotnet test solution -c Debug --no-restore -m:1 -p:OutputPath=bin/ModelSearch/ with AO_TEST_LIVE_MODEL_HUB=1', 'dotnet test solution --no-build with ModelCatalog and ModelSearchViewModel filters']
+  test_results: [Debug final solution build passed with zero warnings and errors, 24 catalog and status tests passed including live weights, Real authenticated managed runtime reported verified GGUF and alias to the Desktop viewmodel, Isolated Debug solution build passed with zero warnings and errors, Post-fix catalog and presentation tests 19 passed including authenticated live Hub through Host, Full suite before final resume test 233 passed and 1 pre-existing explicit skip]
+  known_limitations: [Model installation and role assignment have separate lifecycles]
+review_evidence: {reviewed_revision: ed6f8ba plus implementation, recommendation: "pass for Test. RV-MS1 through RV-MS4 independently verified closed"}
+test_evidence:
+  build_identity: ed6f8ba plus reviewed working tree on 2026-12-09 JST, Debug bin/ModelSearch, SDK 10.0.400
+  environment: [Windows x64, WinUI and authenticated loopback Host, real public Hugging Face Hub]
+  commands: ['AO_TEST_LIVE_MODEL_HUB=1 dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:OutputPath=bin/ModelSearch/']
+  results:
+    - 'PASS: previous full suite 240 passed, 0 failed. 1 existing opt-in real inference test skipped; inference is outside Model Search.'
+    - 'PASS MS-SEARCH/MS-DETAIL: live authenticated Host exact and keyword search, pinned options and README. Source normalization, fit and restricted metadata also tested with fixtures.'
+    - 'PASS MS-DOWNLOAD: controlled fixture bytes, split files, restricted metadata, atomic publication, SHA mismatch, quarantine, truncated transfer and range resume.'
+    - 'PASS MS-RACE: obsolete searches and details suppressed, selection retained, direct file and revision preserved and explicit save required.'
+    - 'PASS MS-GUI: native sidebar opens search and initially focuses search input. Isolated Host/database and discovery paths for GUI QA. Three editorial picks and 20 live tinyllama results, list selection changed the right pane to checked commit, license, variant size and RAM estimate. Old Host produced the separate failure state.'
+    - 'PASS MS-LIVE-FILE: verified download of tinygemma3-Q8_0.gguf (47227552 bytes) through the official CDN, checked SHA and published the manifest.'
+    - 'PASS MS-CURRENT: real authenticated llama.cpp session through Worker and Host; both native windows displayed the loaded GGUF and alias, including after selecting a different catalog model.'
+    - 'PASS: final solution suite with live hub and real status runtime enabled: 251 passed, 0 failed, 1 pre-existing opt-in supervisor case skipped.'
+    - 'PASS MS-LIVE-FILE/MS-CURRENT on the target desktop: restarted Host, Worker and Desktop from bin/ModelSearch with the existing launch profile. In Model Search, searched for ggml-org/tinygemma3-GGUF, accepted the displayed wtfpl license and clicked Download for Q8_0. UI progressed from transfer/verification to a saved location. Verified 47227552 bytes and SHA-256 7566ae7219c93ea2ecc692a931ee122d30c55261d0e2c3347acb8b939d2e9abd against the published manifest. Chat and Model Search displayed qwen2.5-3b-instruct-q4_k_m.gguf (human-planner-model), including after the new model was saved.'
+  mandatory_not_run: [Human accessibility judgment for high contrast and 200 percent scale pending]
+  limitations: [No physical machine with LM Studio uninstalled was tested]
+
+human_evidence: {decision: null, approver: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Assess visual usability at high contrast and 200 percent scale and record human release decision}
+progress_reporting: {current: Updated binaries running. Both requested UI checks passed on the target machine. Accessibility judgment and human release approval pending.}

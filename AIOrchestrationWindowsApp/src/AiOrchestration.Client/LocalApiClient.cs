@@ -33,6 +33,10 @@ public interface ILocalApiClient
         string idempotencyKey,
         CancellationToken cancellationToken = default);
 
+    Task<LocalApiResponse<ChatHistoryPageV1>> ListHistoryAsync(string? cursor, CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatRunContextV1>> GetChatRunContextAsync(string chatId, CancellationToken cancellationToken = default);
+
     Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
         string chatId,
         CancellationToken cancellationToken = default);
@@ -57,6 +61,9 @@ public interface ILocalApiClient
         string folderId,
         long expectedVersion,
         CancellationToken cancellationToken = default);
+
+    Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token);
+    Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token);
 
     Task<LocalApiResponse<ChatResponseV1>> MoveChatAsync(
         string chatId,
@@ -121,7 +128,7 @@ public interface ILocalApiClient
         CancellationToken cancellationToken = default);
 }
 
-public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, string sessionToken) : ILocalApiClient
+public sealed partial class LocalApiClient(HttpClient httpClient, Uri baseAddress, string sessionToken) : ILocalApiClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly Uri _baseAddress = ValidateBaseAddress(baseAddress);
@@ -153,6 +160,14 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             idempotencyKey,
             null,
             cancellationToken);
+
+    public Task<LocalApiResponse<ChatHistoryPageV1>> ListHistoryAsync(string? cursor, CancellationToken cancellationToken = default) =>
+        SendAsync<ChatHistoryPageV1>(HttpMethod.Get, cursor is null ? "chats" : $"chats?cursor={Escape(cursor)}",
+            null, null, null, cancellationToken);
+
+    public Task<LocalApiResponse<ChatRunContextV1>> GetChatRunContextAsync(string chatId, CancellationToken cancellationToken = default) =>
+        SendAsync<ChatRunContextV1>(HttpMethod.Get, $"chats/{Escape(chatId)}/current-run",
+            null, null, null, cancellationToken);
 
     public Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
         string chatId,
@@ -213,6 +228,12 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             expectedVersion,
             cancellationToken);
+
+    public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) =>
+        SendAsync<ChatResponseV1>(HttpMethod.Put, $"chats/{Escape(id)}/title", new CreateChatRequestV1(title), null, version, token);
+
+    public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token) =>
+        SendAsync<bool>(HttpMethod.Delete, $"chats/{Escape(id)}", null, null, version, token);
 
     public Task<LocalApiResponse<ChatResponseV1>> MoveChatAsync(
         string chatId,
@@ -377,6 +398,30 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
             null,
             cancellationToken);
 
+    public Task<LocalApiResponse<WorkerPlannerContextResponseV1>> GetWorkerPlannerContextAsync(
+        string workItemId,
+        WorkerPlannerContextRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerPlannerContextResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/planner/context",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerPlanFailureResponseV1>> CommitWorkerPlanFailureAsync(
+        string workItemId,
+        WorkerPlanFailureRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerPlanFailureResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/plan/failure",
+            request,
+            null,
+            null,
+            cancellationToken);
+
     public Task<LocalApiResponse<WorkerTaskAcquireResponseV1>> AcquireWorkerTaskAsync(
         string workItemId,
         WorkerTaskAcquireRequestV1 request,
@@ -433,6 +478,48 @@ public sealed class LocalApiClient(HttpClient httpClient, Uri baseAddress, strin
         SendAsync<WorkerCriticResultResponseV1>(
             HttpMethod.Post,
             $"worker/work-items/{Escape(workItemId)}/critic/result",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerCriticFailureResponseV1>> CommitWorkerCriticFailureAsync(
+        string workItemId,
+        WorkerCriticFailureRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerCriticFailureResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/critic/failure",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<JudgeContextV1>> ReadJudgeContextAsync(string work, WorkerRoutingRequestV1 request, CancellationToken ct) =>
+        SendAsync<JudgeContextV1>(HttpMethod.Post, $"worker/work-items/{Escape(work)}/judge/context", request, null, null, ct);
+
+    public Task<LocalApiResponse<JudgeOutcomeV1>> CommitJudgeAsync(string work, JudgeResultV1 request, CancellationToken ct) =>
+        SendAsync<JudgeOutcomeV1>(HttpMethod.Post, $"worker/work-items/{Escape(work)}/judge/result", request, null, null, ct);
+
+    public Task<LocalApiResponse<WorkerVerifierContextResponseV1>> GetWorkerVerifierContextAsync(
+        string workItemId,
+        WorkerVerifierContextRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerVerifierContextResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/verifier/context",
+            request,
+            null,
+            null,
+            cancellationToken);
+
+    public Task<LocalApiResponse<WorkerVerifierResultResponseV1>> CommitWorkerVerifierResultAsync(
+        string workItemId,
+        WorkerVerifierResultRequestV1 request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerVerifierResultResponseV1>(
+            HttpMethod.Post,
+            $"worker/work-items/{Escape(workItemId)}/verifier/result",
             request,
             null,
             null,

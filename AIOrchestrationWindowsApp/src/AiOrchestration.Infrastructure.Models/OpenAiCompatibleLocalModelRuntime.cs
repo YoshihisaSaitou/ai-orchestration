@@ -8,7 +8,10 @@ using AiOrchestration.Application.Ports;
 
 namespace AiOrchestration.Infrastructure.Models;
 
-public sealed record OpenAiCompatibleRuntimeOptions(int MaxOutputTokens = 32768);
+public sealed record OpenAiCompatibleRuntimeOptions(int MaxOutputTokens = 32768)
+{
+    internal bool UseManagedRoleFormats { get; init; }
+}
 
 public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILocalModelRuntimeProbe, IDisposable
 {
@@ -295,10 +298,13 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
 
     private string CreateRequestJson(LocalModelGenerationRequest request)
     {
+        var messages = _options.UseManagedRoleFormats && request.OutputFormat == RoleOutputFormat.Critic
+            ? CombineCriticTurns(request.Messages)
+            : request.Messages;
         var body = new Dictionary<string, object?>
         {
             ["model"] = request.ModelId,
-            ["messages"] = request.Messages.Select(item => new Dictionary<string, string>
+            ["messages"] = messages.Select(item => new Dictionary<string, string>
             {
                 ["role"] = item.Role,
                 ["content"] = item.PublicText,
@@ -307,16 +313,39 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
             ["stream"] = true,
             ["stream_options"] = new Dictionary<string, bool> { ["include_usage"] = true },
         };
-        if (request.JsonSchema is not null)
+        if (_options.UseManagedRoleFormats && request.OutputFormat is { } format)
         {
-            body["response_format"] = new Dictionary<string, object?>
+            body["response_format"] = ManagedRoleSchemas.ResponseFormat(format);
+            body["temperature"] = 0;
+            if (format == RoleOutputFormat.Judge)
             {
-                ["type"] = "json_schema",
-                ["json_schema"] = JsonSerializer.Deserialize<JsonElement>(request.JsonSchema, JsonOptions),
-            };
+                // llama.cpp counts thinking tokens against max_tokens too. Leave room for the scores.
+                body["reasoning_budget_tokens"] = request.MaxOutputTokens / 2;
+            }
         }
 
         return JsonSerializer.Serialize(body, JsonOptions);
+    }
+
+    private static IEnumerable<LocalModelMessage> CombineCriticTurns(IReadOnlyList<LocalModelMessage> messages)
+    {
+        for (var index = 0; index < messages.Count; index++)
+        {
+            var first = messages[index];
+            if (first.Role == "system" || index + 1 == messages.Count || messages[index + 1].Role != first.Role)
+            {
+                yield return first;
+                continue;
+            }
+
+            var turn = new StringBuilder(first.PublicText);
+            while (index + 1 < messages.Count && messages[index + 1].Role == first.Role)
+            {
+                index++;
+                turn.Append("\n\n").Append(messages[index].PublicText);
+            }
+            yield return new LocalModelMessage(first.Role, turn.ToString());
+        }
     }
 
     private void ValidateGeneration(LocalModelGenerationRequest request)

@@ -17,6 +17,13 @@ public sealed class CriticReviewService(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly string[] Categories = ["requirement", "factual", "logical", "format", "safety"];
     private static readonly string[] Severities = ["info", "warning", "blocking", "critical"];
+    private static readonly IReadOnlyDictionary<string, string> GenerationFailureReasons =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["CRITIC_CONTEXT_TOO_LARGE"] = "critic_context_too_large",
+            ["CRITIC_INVALID_OUTPUT"] = "critic_invalid_output",
+            ["CRITIC_RUNTIME_FAILED"] = "critic_runtime_failed",
+        };
 
     public async Task<WorkerCriticContextResponseV1> GetContextAsync(
         string workItemId,
@@ -210,6 +217,85 @@ public sealed class CriticReviewService(
         }
     }
 
+    public async Task<WorkerCriticFailureResponseV1> FailGenerationAsync(
+        string workItemId,
+        WorkerCriticFailureRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        ValidateWorkAndRun(workItemId, request.WorkerId, request.RunId, request.ExpectedRunVersion);
+        if (!string.Equals(request.ResultSchemaVersion, "critic-generation-result-v1", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("result_schema_version must be critic-generation-result-v1.", nameof(request));
+        }
+        if (!GenerationFailureReasons.TryGetValue(request.ErrorCode, out var completionReason))
+        {
+            throw new ArgumentException("error_code is not an allowed Critic generation failure code.", nameof(request));
+        }
+
+        var snapshot = await repository.GetCriticReviewSnapshotAsync(workItemId, request.RunId, cancellationToken)
+            ?? throw new CriticReviewConflictException(
+                "CRITIC_GENERATION_RESULT_CONFLICT",
+                "The Critic generation failure context is unavailable.");
+        if (snapshot.Run.State == RunState.Failed)
+        {
+            return ReplayGenerationFailure(snapshot, request, completionReason);
+        }
+
+        EnsureActiveContext(snapshot, request.WorkerId, request.ExpectedRunVersion, clock.UtcNow);
+        var now = clock.UtcNow;
+        var expectedVersion = snapshot.Run.Version;
+        snapshot.Run.FailCriticGeneration(completionReason, now);
+        var payload = JsonSerializer.Serialize(new
+        {
+            run_id = snapshot.Run.Id,
+            state = "failed",
+            error_code = request.ErrorCode,
+            occurred_at = now,
+        }, JsonOptions);
+        var runEvent = new RunEventRecord(
+            idGenerator.NewId("evt"),
+            snapshot.Run.Id,
+            0,
+            "run.failed.v1",
+            1,
+            payload,
+            "public",
+            now);
+        var outbox = new OutboxMessage(
+            idGenerator.NewId("obx"),
+            "run",
+            snapshot.Run.Id,
+            runEvent.EventType,
+            runEvent.EventVersion,
+            payload,
+            now,
+            now);
+        var commit = new CriticGenerationFailureCommit(
+            snapshot.Run,
+            expectedVersion,
+            workItemId,
+            request.WorkerId,
+            request.ErrorCode,
+            runEvent,
+            outbox,
+            now);
+        try
+        {
+            await repository.CommitCriticGenerationFailureAsync(commit, cancellationToken);
+        }
+        catch (WorkLeaseLostException)
+        {
+            var replay = await repository.GetCriticReviewSnapshotAsync(workItemId, request.RunId, cancellationToken);
+            if (replay?.Run.State == RunState.Failed)
+            {
+                return ReplayGenerationFailure(replay, request, completionReason);
+            }
+            throw;
+        }
+
+        return GenerationFailureResponse(snapshot.Run, request.ErrorCode);
+    }
+
     private static void EnsureActiveContext(
         CriticReviewSnapshot snapshot,
         string workerId,
@@ -257,6 +343,43 @@ public sealed class CriticReviewService(
             throw new CriticReviewConflictException("CRITIC_REVIEW_CONFLICT", "The persisted Critic review does not match the replay request.");
         }
         return response;
+    }
+
+    private static WorkerCriticFailureResponseV1 ReplayGenerationFailure(
+        CriticReviewSnapshot snapshot,
+        WorkerCriticFailureRequestV1 request,
+        string completionReason)
+    {
+        if (!string.Equals(snapshot.Run.CompletionReason, completionReason, StringComparison.Ordinal)
+            || request.ExpectedRunVersion != snapshot.Run.Version
+                && request.ExpectedRunVersion != snapshot.Run.Version - 1)
+        {
+            throw new CriticReviewConflictException(
+                "CRITIC_GENERATION_RESULT_CONFLICT",
+                "The persisted Critic generation failure does not match the replay request.");
+        }
+
+        return GenerationFailureResponse(snapshot.Run, request.ErrorCode);
+    }
+
+    private static WorkerCriticFailureResponseV1 GenerationFailureResponse(
+        RunExecution run,
+        string errorCode) =>
+        new("failed", run.Version, "failed", errorCode);
+
+    internal static bool IsValidGeneratedResult(
+        string workItemId,
+        WorkerCriticResultRequestV1 request)
+    {
+        try
+        {
+            ValidateAndCanonicalize(workItemId, request);
+            return true;
+        }
+        catch (Exception exception) when (exception is CriticResultSchemaException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static IReadOnlyList<WorkerCriticFindingV1> ValidateAndCanonicalize(

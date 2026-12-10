@@ -1,3 +1,4 @@
+using AiOrchestration.Contracts.Conversations;
 using AiOrchestration.Domain.Conversations;
 using AiOrchestration.Domain.Orchestration;
 using AiOrchestration.Domain.Projects;
@@ -21,6 +22,12 @@ public interface IConversationRepository
     Task SaveChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken);
 
     Task DeleteChatFolderAsync(ChatFolder folder, long expectedVersion, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<ChatHistoryItemV1>> ReadHistoryAsync(string? beforeId, int limit, CancellationToken cancellationToken);
+
+    Task<ChatRunContextV1?> ReadChatRunContextAsync(string chatId, CancellationToken cancellationToken);
+
+    Task ArchiveChatAsync(ChatConversation chat, long expectedVersion, CancellationToken token);
 
     Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken);
 

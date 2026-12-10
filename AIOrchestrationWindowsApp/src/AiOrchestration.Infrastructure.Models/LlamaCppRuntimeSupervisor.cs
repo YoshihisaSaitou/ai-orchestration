@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using AiOrchestration.Application.Ports;
+using AiOrchestration.Contracts.Models;
 
 namespace AiOrchestration.Infrastructure.Models;
 
@@ -15,7 +16,8 @@ public sealed record LlamaCppRuntimeLaunchOptions(
     int Threads = 4,
     int BatchThreads = 4,
     int ParallelSlots = 1,
-    TimeSpan? ShutdownGracePeriod = null);
+    TimeSpan? ShutdownGracePeriod = null,
+    InstalledModelV1? Installation = null);
 
 public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRuntimeProbe, IAsyncDisposable
 {
@@ -29,12 +31,14 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
 
     private LlamaCppRuntimeSession(
         Uri endpoint,
+        LoadedModelV1 identity,
         OpenAiCompatibleLocalModelRuntime runtime,
         IRuntimeChildProcess process,
         RuntimeApiKeyFileLease credential,
         TimeSpan shutdownGracePeriod)
     {
         Endpoint = endpoint;
+        Identity = identity;
         _runtime = runtime;
         _process = process;
         _credential = credential;
@@ -42,6 +46,7 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
     }
 
     public Uri Endpoint { get; }
+    public LoadedModelV1 Identity { get; }
 
     public int ProcessId => _process.Id;
 
@@ -76,9 +81,12 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
                 UriKind.Absolute);
             runtime = new OpenAiCompatibleLocalModelRuntime(
                 endpoint,
-                new RuntimeApiKeyFileAuthorization(credential.FilePath));
+                new RuntimeApiKeyFileAuthorization(credential.FilePath),
+                new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = true });
             return new LlamaCppRuntimeSession(
                 endpoint,
+                new(validated.ModelId, Path.GetFileName(validated.ModelPath), validated.Installation?.Repository,
+                    validated.Installation?.Revision, validated.Installation?.Id),
                 runtime,
                 process,
                 credential,

@@ -16,8 +16,10 @@ public sealed class LocalHostOptions
         TimeSpan? sseHeartbeatInterval = null,
         TimeSpan? ssePollInterval = null,
         string? logDirectoryPath = null,
-        TimeSpan? outboxPollInterval = null)
+        TimeSpan? outboxPollInterval = null,
+        string? modelDirectory = null)
     {
+        ModelDirectory = modelDirectory ?? Infrastructure.Models.InstalledModelLibrary.DefaultRoot;
         ConnectionString = connectionString;
         SessionToken = sessionToken;
         Port = port;
@@ -29,6 +31,8 @@ public sealed class LocalHostOptions
             ? null
             : Path.GetFullPath(logDirectoryPath);
     }
+
+    public string ModelDirectory { get; }
 
     public string ConnectionString { get; }
 

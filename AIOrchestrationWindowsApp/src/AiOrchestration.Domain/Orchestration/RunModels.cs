@@ -249,6 +249,28 @@ public sealed class RunExecution
         Version++;
     }
 
+    public void FailPlanning(string completionReason, DateTimeOffset failedAt)
+    {
+        if (State != RunState.Planning)
+        {
+            throw new InvalidOperationException("Only a planning Run can fail from Planner generation.");
+        }
+
+        if (completionReason is not "planner_invalid_output"
+            and not "planner_runtime_failed"
+            and not "planner_reasoning_mode_unsupported")
+        {
+            throw new ArgumentException("The Planner failure reason is invalid.", nameof(completionReason));
+        }
+
+        var timestamp = failedAt.ToUniversalTime();
+        State = RunState.Failed;
+        CompletionReason = completionReason;
+        CompletedAt = timestamp;
+        UpdatedAt = timestamp;
+        Version++;
+    }
+
     public void StartCriticizing(DateTimeOffset startedAt)
     {
         if (State != RunState.Executing)
@@ -311,6 +333,36 @@ public sealed class RunExecution
         CompletionReason = completionReason;
         CompletedAt = timestamp;
         UpdatedAt = timestamp;
+        Version++;
+    }
+
+    public void FailCriticGeneration(string completionReason, DateTimeOffset failedAt)
+    {
+        RequireCriticizing();
+        if (completionReason is not "critic_context_too_large"
+            and not "critic_invalid_output"
+            and not "critic_runtime_failed")
+        {
+            throw new ArgumentException("The Critic generation failure reason is invalid.", nameof(completionReason));
+        }
+
+        var timestamp = failedAt.ToUniversalTime();
+        State = RunState.Failed;
+        CompletionReason = completionReason;
+        CompletedAt = timestamp;
+        UpdatedAt = timestamp;
+        Version++;
+    }
+
+    public void CompleteVerification(DateTimeOffset verifiedAt)
+    {
+        if (State != RunState.Verifying)
+        {
+            throw new InvalidOperationException("Only a verifying Run can complete verification.");
+        }
+
+        State = RunState.Judging;
+        UpdatedAt = verifiedAt.ToUniversalTime();
         Version++;
     }
 

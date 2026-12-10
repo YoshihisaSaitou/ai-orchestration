@@ -136,6 +136,7 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-CHT-007 | Project内でChat Folderを作成、Rename、移動、削除できる | Must |
 | FR-CHT-008 | Chat単位のSystem PromptをVersion管理し、変更後のRunだけへ適用できる | Must |
 | FR-CHT-009 | ChatのConversation PaneとRun/Task/Model/Log詳細PaneをSplit Viewで同時表示し、狭幅ではPane切替に縮退できる | Must |
+| FR-CHT-009a | Chatは名称・Project・Folderで履歴を検索できる。実行Profileは上部で選択し、未接続時の接続操作、Run状態とキャンセルは詳細を閉じても確認できる | Must |
 | FR-CHT-010 | User/Assistant Messageの編集は原文を上書きせず、編集内容を起点とする新しいChat Branchを作成する | Must |
 | FR-CHT-011 | 指定Message時点のContextから回答を再生成し、元の回答とRunを保持する | Must |
 | FR-CHT-012 | Chat MessageへJPEG、PNG、WebP画像を添付できる | Must |
@@ -158,6 +159,9 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-AGT-012 | WorkerのModel呼出しをTask Attemptの取得Commitと結果Commitの間でTransaction外実行し、Lease喪失・取消・再送を冪等に処理する | Must |
 | FR-AGT-013 | 全Taskが成功したRunは唯一のDAG終端Taskの公開生成結果を回答候補として永続参照し`criticizing`へ渡し、Task試行上限失敗はRun/work itemを一度だけ失敗終端化する | Must |
 | FR-AGT-014 | CriticはLeaseで保護された回答候補と要件Contextを読み、構造化Findingを一度だけ永続化し、受理時はVerifier、修正可能時は上限付きRevision、重大Safety拒否またはRevision上限時は失敗へ原子的に渡す | Must |
+| FR-AGT-015 | `planning` Runの有効Lease所有者は保護された依頼ContextをLocal Runtimeへ渡し、最大1回の構造修復後に検証済み`task-plan-v1`だけをCommitし、取消・Lease喪失・不正出力・再起動を安全に処理する | Must |
+| FR-AGT-016 | `criticizing` Runの有効Review Lease所有者は保護されたCritic Contextを明示設定済みLocal Runtimeへ渡し、最大1回の構造修復後に検証済み`critic-result-v1`だけをCommitし、Context上限、不正出力、Runtime障害、取消、Lease喪失、再起動を安全に処理する | Must |
+| FR-AGT-017 | `verifying` Runの有効Verify Lease所有者は保護された回答候補を決定論的Verifierへ渡し、ClaimとVerificationを一度だけ保存してRunを`judging`へ原子的に進め、取消、Lease喪失、同時再送、応答断、再起動を安全に処理する | Must |
 
 ### 7.5 Complexity routing
 
@@ -230,6 +234,7 @@ Microsoftは新規Windows Native Desktop開発向けにWindows App SDKとWinUI 3
 | FR-VRF-005 | URLと引用元の存在を確認できる | Must |
 | FR-VRF-006 | 外部DataとAI回答の整合性をClaim単位で検証する | Must |
 | FR-VRF-007 | `verified`, `contradicted`, `unknown`, `error`, `not_run`を区別する | Must |
+| FR-VRF-008 | 未対応のClaim種別や未実行の検証を`not_run`として保存し、対応済みと誤認させずJudgeへ渡す | Must |
 
 ### 7.9 RAG and evidence
 
@@ -438,6 +443,9 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 | AC-032 | `executing` RunのReady Taskを取得したWorkerが、Lease更新中に明示設定済みの認証済みLocal RuntimeでText生成し、公開結果または正規化ErrorをTask Attemptへ一度だけCommitでき、Lease喪失・取消・Process再起動では未確定Attemptを安全に再取得できる |
 | AC-033 | `executing` Runでrunning/ready Taskがなくなったとき、全Task成功かつ唯一のDAG終端Taskに公開生成結果があれば回答候補参照、`criticizing`遷移、現work完了、Review work作成を原子的に行い、Task失敗時は残Task取消、Run/work失敗を原子的に行う。未完了、候補曖昧、Lease喪失、取消、再送、再起動で重複候補/Event/Outbox/workを作らない |
 | AC-034 | `run.review.v1`の有効Lease所有者だけが保護された`critic-context-v1`を取得し、`critic-result-v1`をCommitできる。受理は`verifying`とVerify work、修正要求はRevision予算消費と`revising`/Revision work、重大Safety拒否または予算枯渇はRun失敗となり、取消、Lease喪失、同時再送、応答断、再起動でCritique、Event、Outbox、次workを重複しない |
+| AC-035 | 明示設定されたLocal Plannerは`planning` Runの`planner-context-v1`を有効Lease下で取得し、固定`planner-task-plan-v1` Promptから1..12件の`task-plan-v1`を生成する。初回構造不正は最大1回だけ修復し、受理Planは既存Plan commit境界から`executing`へ進み、最終不正/Runtime失敗は安全なCodeでRun/workを一度だけ失敗終端化し、本文を公開Event/Logへ出さない |
+| AC-036 | 明示設定されたLocal Criticは`run.review.v1`の有効Lease下で`critic-context-v1`を取得し、固定`critic-review-v1` Promptから厳格な`critic-result-v1`を生成する。初回構造不正は最大1回だけ修復し、検証済み結果だけを既存Critic commit境界へ渡す。Context上限、最終不正、Runtime失敗は安全なCodeでRun/review workを一度だけ失敗終端化し、保護Context、raw出力、Finding本文、Prompt、内部Reasoningを公開Event/Logへ出さない |
+| AC-037 | 明示的に有効化された決定論的Verifierだけが`run.verify.v1`を取得し、有効Lease下で`verification-context-v1`を読み、全候補を1件のbounded ClaimとしてDecimal算術またはJSON構文を検査し、未対応は`not_run`とする。Local Hostは`verification-result-v1`を再検証し、Batch、Claim、Verification、verify work完了、Run=`judging`、Judge work、`verification.completed.v1`とPhase Event/Outboxを原子的に保存する。取消、Lease喪失、同時再送、応答断、再起動で重複せず、候補・Claim・Observed本文を公開Event/Logへ出さない |
 
 ## 13. Requirement priority
 
@@ -466,3 +474,16 @@ MicrosoftのWindows App SDKはframework-dependentとself-containedの配布方�
 - SQLite RAGの大規模Corpus向けVector Index Adapter、性能上限、切替Threshold
 - MSIX配布Channel、署名証明書、Update配信元
 - Evaluation用Gold Datasetの作成責任者と承認Gate
+
+FR-AGT-005 の Chat 確認条件は、採用済みの回答が会話を開き直さずに一度表示され、履歴にも残ることとする。
+
+### Model Search (AO-MODEL-SEARCH-008)
+
+FR-MDL-001/023・AC-024の検索画面では、おすすめ、入力追従検索、GGUF、端末メモリ目安、関連度・いいね・ダウンロード・更新日順、リポジトリ詳細、README、量子化版を提供する。公開GGUFはユーザーの明示操作で検証付き保存ができる。LM Studioや実行中の推論プロセスを必要としない。
+
+FR-MDL-026：チャットとモデル検索の両方に、アプリの Worker が直近にロード確認した GGUF ファイル名とランタイムのモデルIDを表示する。未ロード・未確認・Host切断を区別する。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+FR-MDL-027 保存済みGGUFを一覧表示し、選択したモデルを次の処理に利用できる。FR-CHT-013 開いているチャットの名称を変更し、確認操作で履歴から削除できる。

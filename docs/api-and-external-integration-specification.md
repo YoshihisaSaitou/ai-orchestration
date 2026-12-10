@@ -193,8 +193,10 @@ Project/Folder/Chat/Assignment更新はResponseの`ETag: "<version>"`を保存�
 | POST | `/projects/{project_id}/chats` | Chat作成 |
 | GET | `/projects/{project_id}/chats` | Search/List |
 | GET/POST | `/projects/{project_id}/chat-folders` | Chat Folder一覧/作成 |
+| GET | `/chats?cursor={cursor}` | 認証済みLocal Host利用者のactive Project・Chat概要（id、title、projectName、folderName）。ID降順で50件ずつ、itemsとnextCursor（最終ページはnull）。cursorは発行した形式（小文字のcht_付きUUIDv7をBase64化）に限定し、不正なら400。本文を含まない |
 | PATCH/DELETE | `/chat-folders/{folder_id}` | Rename/Sort、空Folder削除 |
 | GET | `/chats/{chat_id}` | Chat detail |
+| GET | `/chats/{chat_id}/current-run` | 会話を開く際のRun状態。非終端を優先し、作成日時・ID降順の先頭を返す。runId・state・lastSequenceは同じ読み取り時点。Runなしは200でnull・null・0、存在しないChatは404 |
 | PATCH | `/chats/{chat_id}` | Rename/Pin/Archive |
 | GET/POST | `/chats/{chat_id}/system-prompts` | Version一覧/新Version追加 |
 | POST | `/chats/{chat_id}/forks` | Fork |
@@ -351,6 +353,10 @@ WorkerはFeature、Candidate、Score、Policy Versionを指定しない。Local 
 
 CommitではDecision、全abstract route Candidate、RunのDecision/route/state/version、`routing.decision.recorded.v1`、`run.route.selected.v1`、両Outboxを原子的に保存する。公開EventはDecision ID、Policy/Feature Schema Version、Route、公開Reason code、Run stateだけを含み、Feature値、Prompt/画像本文、内部Reasoningを含めない。同じLease/work itemのCommit済み再送は現在Responseを返し重複行を作らない。Lease喪失は409 `WORK_LEASE_LOST`、state/version/Decision不一致は409 `RUN_TRANSITION_CONFLICT`、active Policy不在/重複/非対応は409 `ROUTING_POLICY_UNAVAILABLE`、候補なしは409 `ROUTING_NO_ELIGIBLE_CANDIDATE`とする。Model、Tool、Plannerの起動、work item完了、Outcome保存はこのSliceでは実行しない。
 
+Planner Contextは`POST /api/v1/worker/work-items/{work_item_id}/planner/context`へ`worker_id`, `run_id`, `expected_run_version`, `context_schema_version=planner-context-v1`を送る。Local Hostは有効な`run.execute.v1` Lease、Run=`planning`、version、request Message scopeを再検査し、保護Responseとして`run_id`, `run_version`, `request_text`, `reasoning_mode`を返す。Context取得はread-onlyで、本文をEvent、Outbox、通常Log、診断Bundleへ複製しない。Lease喪失は409 `WORK_LEASE_LOST`、state/version/scope不一致は409 `PLANNER_CONTEXT_CONFLICT`とする。
+
+Production Workerは明示設定済みApplication所有Local Runtimeへ`planner-task-plan-v1`固定Promptを送り、最大65536文字のJSON Objectだけを受理する。初回のJSON/Plan構造不正に限り同一Deadline内で最大1回修復し、Runtime Errorは修復対象にしない。検証済み結果だけを次のPlan commit Endpointへ送り、Local Hostの`task-plan-v1`検証をAuthorityとする。
+
 Plan commit Requestは`POST /api/v1/worker/work-items/{work_item_id}/plan`へ次を送る。
 
 ```json
@@ -379,9 +385,11 @@ Plan commit Requestは`POST /api/v1/worker/work-items/{work_item_id}/plan`へ次
 
 Responseは`plan_id`, `plan_schema_version`, `content_hash`, `run_state=executing`, `run_version`と、Canonical Topological orderの`task_id`, `task_key`, `state`, `dependencies`を返す。CommitではPlan、全Task/Dependency、Run state/version、Taskごとの`task.created.v1`、最後の`run.phase.changed.v1`、全対応Outboxを原子的に保存する。公開Eventはtitle/objective/acceptance criteria/Capability値やPrompt本文を含めない。
 
-同じLease/work item、同じCanonical hash、現在または直前Run versionの再送は保存済みResponseを返し、Plan/Task/Dependency/Event/Outboxを重複追加しない。Hash違いまたはstate/version不一致は409 `RUN_TRANSITION_CONFLICT`、Lease不一致は409 `WORK_LEASE_LOST`、Schema/DAG/Field不正は422 `PLAN_SCHEMA_INVALID`、Task数/深度超過は422 `PLAN_LIMIT_EXCEEDED`、未対応Capabilityは409 `PLAN_CAPABILITY_UNAVAILABLE`、未実装Safety/Approvalが必要なRiskは409 `PLAN_SAFETY_POLICY_UNAVAILABLE`とする。Production WorkerによるPlanner生成、Task attempt、Agent/Model/Tool実行、work item完了、Run完了/失敗は後続Sliceである。
+同じLease/work item、同じCanonical hash、現在または直前Run versionの再送は保存済みResponseを返し、Plan/Task/Dependency/Event/Outboxを重複追加しない。Hash違いまたはstate/version不一致は409 `RUN_TRANSITION_CONFLICT`、Lease不一致は409 `WORK_LEASE_LOST`、Schema/DAG/Field不正は422 `PLAN_SCHEMA_INVALID`、Task数/深度超過は422 `PLAN_LIMIT_EXCEEDED`、未対応Capabilityは409 `PLAN_CAPABILITY_UNAVAILABLE`、未実装Safety/Approvalが必要なRiskは409 `PLAN_SAFETY_POLICY_UNAVAILABLE`とする。
 
 Plan commit後Response前または後続未実装境界で停止した同じwork itemを再取得できるよう、Orchestrator work取得対象Runへ`executing`を加える。再取得したWorkerは同一PlanをReplayできるが、異なるPlanを既存Planへ上書きできない。
+
+Planner生成を安全に終端化する場合は`POST /api/v1/worker/work-items/{work_item_id}/plan/failure`へ`worker_id`, `run_id`, `expected_run_version`, `result_schema_version=planner-generation-result-v1`, `error_code`を送る。許可Codeは`PLANNER_INVALID_OUTPUT`, `PLANNER_RUNTIME_FAILED`, `PLANNER_REASONING_MODE_UNSUPPORTED`だけとする。Local Hostは有効Leaseと`planning`を再検査し、Run/work失敗、`run.failed.v1`、Outboxを原子的に保存する。同じRun/work/Codeと現在/直前versionの再送は同じResponseを返し、異なるCodeは409 `PLANNER_RESULT_CONFLICT`とする。Responseは`run_state=failed`, `run_version`, `work_item_state=failed`, `error_code`を持つ。
 
 Task Attempt取得は`POST /api/v1/worker/work-items/{work_item_id}/tasks/acquire`へ`worker_id`, `run_id`, `expected_run_version`を送る。Local Hostは有効Run work Lease、`executing`、Run versionを再検査し、既存running Attemptを同じOwnerへReplayするか、Lease失効後に同じAttemptを新Ownerへ再割当する。running Attemptがなければ`ready` Taskを`plan_position`, Task ID順で1件取得し、Attempt作成、Task=`running`、attempt count/Task version、`task.state.changed.v1`、対応Outboxを原子的にCommitする。対象がなければ200で`task_attempt=null`を返す。
 
@@ -408,6 +416,20 @@ Review work取得は既存`POST /api/v1/worker/work-items/acquire`の任意`work
 `POST /api/v1/worker/work-items/{work_item_id}/critic/result`は`worker_id`, `run_id`, `expected_run_version`, `answer_candidate_id`, `answer_candidate_output_hash`, `result_schema_version=critic-result-v1`, `decision`, `findings`を受ける。Findingは1..16件、`finding_key`は一意な1..100文字safe key、`category=requirement|factual|logical|format|safety`, `severity=info|warning|blocking|critical`, `code`は1..100文字safe code、`evidence_gap`はbool、`revision_instruction`はnullまたは1..1000文字とする。`accepted`はblocking/critical Finding禁止、`revision_required`は1件以上のblocking Findingと各blocking FindingのInstructionを必須かつcritical禁止、`rejected`は1件以上の`category=safety,severity=critical`を必須とする。
 
 CommitはCritiqueを保存し、`accepted`ならRun=`verifying`、review work=`completed`、`run.verify.v1`をqueuedとする。`revision_required`かつ`revision_count < max_revisions`ならcountを1増やしRun=`revising`、review work=`completed`、`run.revision.v1`をqueuedとする。予算枯渇ならRun=`failed`, `completion_reason=revision_limit_exhausted`、重大Safety `rejected`ならRun=`failed`, `completion_reason=critic_rejected`とし、いずれもreview workは`completed`、次workは作らない。`critic.review.recorded.v1`を先に、`run.phase.changed.v1`または`run.failed.v1`を後に同一TransactionでEvent/Outboxへ追加し、Finding本文/Instruction/Candidate本文/Model/Prompt/Reasoningを公開Payloadへ含めない。同じCanonical review hashの再送は保存Responseを返し、Hash違いは409 `CRITIC_REVIEW_CONFLICT`、Schema不正は422 `CRITIC_RESULT_SCHEMA_INVALID`、Context不一致は409 `CRITIC_CONTEXT_CONFLICT`、Lease喪失は409 `WORK_LEASE_LOST`とする。Run取消が先にCommitした場合は取消Authorityを維持する。
+
+明示的に有効化されたCritic Workerは、取得対象へ`run.review.v1`を追加し、Contextを固定`critic-review-v1` PromptでLocal Runtimeへ送る。各Messageは32768文字以下、最大64件、初回全Message合計は98304文字以下、出力全体は32768文字以下とする。初回構造不正だけを同一総Deadline内で最大1回修復し、Worker側で既存`critic-result-v1`条件を満たした結果だけを上記Endpointへ送る。Hostによる再検証は省略しない。
+
+Critic生成を安全に終端化する場合は`POST /api/v1/worker/work-items/{work_item_id}/critic/failure`へ`worker_id`, `run_id`, `expected_run_version`, `result_schema_version=critic-generation-result-v1`, `error_code`を送る。許可Codeは`CRITIC_CONTEXT_TOO_LARGE`, `CRITIC_INVALID_OUTPUT`, `CRITIC_RUNTIME_FAILED`だけとする。Local Hostは有効Review Lease、Run=`criticizing`、versionを再検査し、Run/workを`failed`、`completion_reason=critic_context_too_large|critic_invalid_output|critic_runtime_failed`、`run.failed.v1`、対応Outboxとして原子的に保存する。Critique/次workは作らない。同じRun/work/Codeと現在/直前versionの再送は同じResponseを返し、異なるCodeは409 `CRITIC_GENERATION_RESULT_CONFLICT`とする。Responseは`run_state=failed`, `run_version`, `work_item_state=failed`, `error_code`を持つ。保護Context、raw出力、Finding本文、Prompt、ReasoningをEvent、Log、Errorへ含めない。
+
+Verify work取得は既存`POST /api/v1/worker/work-items/acquire`の任意`work_types`へ`run.verify.v1`を明示する。省略時は互換性のため`run.execute.v1`だけを対象とし、Verifier無効のWorkerはVerify workを取得しない。`run.verify.v1`はRun=`verifying`のqueuedまたはLease失効running workだけを取得できる。
+
+`POST /api/v1/worker/work-items/{work_item_id}/verifier/context`へ`worker_id`, `run_id`, `expected_run_version`, `context_schema_version=verification-context-v1`を送る。有効Verify Lease、Run=`verifying`、Version、Candidate ID/hash、source accepted Critic Reviewを再検査し、保護ResponseとしてRun ID/version、Candidate ID/hash/本文、source Review IDを返す。Context取得はread-onlyで、Candidate本文をEvent、Outbox、SSE、通常Log、診断Bundleへ複製しない。
+
+`POST /api/v1/worker/work-items/{work_item_id}/verifier/result`は`worker_id`, `run_id`, `expected_run_version`, `answer_candidate_id`, `answer_candidate_output_hash`, `result_schema_version=verification-result-v1`, `verifier_version=deterministic-verifier-v1`, `claims`を受ける。最初のSliceはClaimを正確に1件とし、`claim_key=candidate`、Candidateと一致する1..32768文字の`claim_text`、`claim_type=arithmetic|json|text`, `method=decimal-arithmetic-v1|json-syntax-v1|unsupported-v1`, `status=verified|contradicted|error|not_run`, nullまたは1..1000文字の`observed`を厳格に検証する。Arithmetic/JSON/unsupportedのField組合せを変更した結果、`unknown`を含む未実装Method、複数Claimは拒否する。
+
+Commitは`app_verification_batches`、Claim、Verificationを保存し、Run=`judging`、verify work=`completed`、`run.judge.v1`をqueuedとする。`verification.completed.v1`を先に、`run.phase.changed.v1`を後にEvent/Outboxへ追加する。公開Verification EventはBatch/Candidate IDとstatus別件数だけを持ち、Candidate/Claim/Observed本文を含めない。同じCanonical verification hashの再送は保存Responseを返し、Hash違いは409 `VERIFICATION_RESULT_CONFLICT`、Context不一致は409 `VERIFICATION_CONTEXT_CONFLICT`、Schema不正は422 `VERIFICATION_RESULT_SCHEMA_INVALID`、Lease喪失は409 `WORK_LEASE_LOST`とする。取消が先にCommitした場合は取消Authorityを維持する。
+
+Verifier-enabled WorkerはContext候補全体を1 Claimとして、完全なDecimal二項演算式またはJSON Object/Array構文だけを決定論的に検査する。その他は`unsupported-v1/not_run`とし、Network、Model、任意Command、SQL、Code、URL、File、RAG、Citationを実行または成功扱いしない。Workerは結果を上記Endpointへ渡し、Hostの再検証と原子的Commitを省略しない。
 
 ## 7. Approval API
 
@@ -1011,3 +1033,24 @@ Provider Sandbox/Mockだけでなく、対応Versionの実Providerに対するCo
 - [Detailed design](detailed-design.md)
 - [Database design](database-design.md)
 - [Operations and maintenance](operations-and-maintenance-guide.md)
+
+### Judge work
+
+有効な `run.judge.v1` Lease で `POST /api/v1/worker/work-items/{workItemId}/judge/context` から元の依頼、候補、要件、Critic と検証結果を取得する。`POST .../judge/result` は Worker、Run、期待版、採点またはエラーを受け取り、同一要求の再送では同一の終端状態を返す。公開 Event に本文を含めない。
+
+管理下の llama.cpp に限り、Planner・Critic・Judge の内部要求はアプリ定義の固定 Schema を OpenAI 互換の `response_format.json_schema` で指定する。通常の文章生成と汎用 Adapter の既定の Capability は従来どおり。任意の呼出元の Schema は従来の未対応エラーとする。
+
+### Model Search の読み取り・保存契約（v1）
+
+`GET /api/v1/model-catalog` は `q`、`sort`（`match`、`likes`、`downloads`、`updated`）、`gguf`、`fits`、任意の `cursor` を受ける。空欄は選定候補を返す。`GET /api/v1/model-catalog/{owner}/{name}` は同一リポジトリのcommit、README、license、メモリ目安、配布版と構成ファイルを返す。`POST /api/v1/model-catalog/{owner}/{name}/download` は明示的に同意したlicense、commit、版を受け、Hostが固定Revisionのメタデータを再取得する。公開・検証可能なGGUFだけを取得し、成功時に保存先を返す。各操作は既存のloopback認証・エラー形式を使う。
+リポジトリID、HubのリポジトリURL、tree/Revision、resolve/Revision/Pathは完全一致で解決する。検索応答のcommitを詳細取得のcommitパラメータに引き継ぎ、ファイル指定時は該当する完全な配布版を初期選択する。空のライセンスはunknownとして扱う。
+
+GET /api/v1/model-runtime/status は一意な稼働モデル（modelId・fileName）と状態 unknown／unloaded／loaded／partial を返す。PUT /api/v1/model-runtime/workers/{instanceId} はWorkerインスタンス単位の loaded／unloaded／unknown 報告を置換する。両者とも既存のローカル認証を使用する。Hubのモデル本体は、従来の許可先に加え、公式ダウンロードガイドのHTTPS CDN・Xet転送先にホスト完全一致で転送できる。メタデータの転送と認証情報の境界は従来どおり。
+Worker報告のsequenceはインスタンスごとに1から単調増加する。Hostは重複・逆順を無視し、受信後の有効期限を単調時計で測定する。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+GET /api/v1/model-installations はローカル一覧を返し、POST /api/v1/model-installations/{id}/load が明示的な切り替え要求を受け付ける。defaultは起動設定のモデルを示す。Workerが切り替え結果を返す。モデルのロード完了は実セッションのプローブで判定する。PUT /api/v1/chats/{chatId}/title と DELETE /api/v1/chats/{chatId} はIf-Matchを要求する。削除済みチャットは通常の履歴・チャット取得から除外する。
+
+保存済みモデルをロードしたWorkerのモデル報告は、ファイル名・共有Role IDに加えてRepository、Revision、InstallationIdを返す。起動設定のモデルではこれら3項目を省略できる。GET /api/v1/model-runtime/selection はpending、loading、unconfirmed、loaded、failedを返す。unconfirmedはWorkerとの通信が途切れて結果を確認できない状態を表す。

@@ -1,0 +1,41 @@
+work_item_id: AO-GEMMA-CRITIC-010
+summary: Gemma 3 managed Critic chat-template compatibility
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/local-model-runtime.md]
+spec_refs: [docs/adr/adr-003-local-model-runtime-adapter.md, docs/requirements-specification.md, docs/detailed-design.md]
+requirements: [AC-036]
+acceptance_criteria: [GC1 initial and repair Critic requests preserve roles text and order for alternating templates, GC2 retain logical input limits and structured result validation, GC3 real desktop Gemma 3 answer is published after restart]
+test_ids: [GC1, GC2, GC3]
+documentation: {action: update, update_required: true, affected_docs: [docs/adr/adr-003-local-model-runtime-adapter.md], updated_docs: [docs/adr/adr-003-local-model-runtime-adapter.md], reason: Clarify managed wire serialization of existing logical messages for strict templates, status: complete}
+decisions_needed: []
+risks: [Model-dependent generation quality, Gemma 4 E4B Judge output failed independently of this fix]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Managed wire compatibility and regression tests], review: [Compare role boundaries and validation with ADR], test: [Regression suite and native UI chat], human_verification: [Human release decision]}
+findings: []
+defects: [GC-1 managed Gemma 3 runtime rejects adjacent user turns in Critic with HTTP 400, Gemma 4 E4B produced JUDGE_INVALID_OUTPUT in two native runs]
+loop_control: {phase_return_count: 0, same_cause_failure_count: 0}
+implementation_evidence: {changed_files: [OpenAiCompatibleLocalModelRuntime.cs, OpenAiCompatibleLocalModelRuntimeTests.cs, docs/adr/adr-003-local-model-runtime-adapter.md], commands: ['dotnet test Integration.Tests --no-restore -m:1 -p:OutputPath=bin/GemmaCritic/ --filter OpenAiCompatibleLocalModelRuntimeTests or CriticGenerationExecutorTests'], test_results: [30 passed 0 failed], transition_matrix_refs: [Stateless wire serialization after existing input validation]}
+review_evidence: {reviewed_revision: ed6f8ba plus managed Critic changes, documentation_checked: [ADR-003], findings: [], recommendation: pass, evidence: Independent reviewer verified ordered initial and repair turns and existing scope and validation before transport}
+test_evidence:
+  baseline: 'Gemma 3 4B Q4_K_M selected in model library. Native question produced a candidate then CRITIC_RUNTIME_FAILED. Same local runtime returned HTTP 200 for a single Japanese question and HTTP 400 for the Critic role order.'
+  build_identity: ed6f8ba plus reviewed working tree in bin/GemmaCritic on Windows x64
+  commands: ['dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/GemmaCritic/', 'dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:OutputPath=bin/GemmaCritic/ with real status and catalog fixtures']
+  results: [Build zero warnings and zero errors, Windows solution tests 262 passed 0 failed 1 explicitly skipped, Initial sandbox run could not reproduce current-user ACLs and was rerun outside the sandbox, GC3 native Desktop assistant message displayed and Host confirmed completed with judge_accepted at sequence 15]
+  native_verification:
+    source: lmstudio-community/gemma-3-4b-it-GGUF
+    commit: d650fa07be1a9252c9f7c6597fadc729a377254b
+    file: gemma-3-4b-it-Q4_K_M.gguf
+    bytes: 2489757856
+    sha256: be49949e48422e4547b00af14179a193d3777eea7fbbd7d6e1b0861304628a01
+    runtime: llama.cpp b10715 CPU x64 on loopback with context 4096 and one slot
+    peak_working_set_mib: 4516
+    steps: [Downloaded main GGUF through Desktop model search, Selected installed GGUF in the library, Restarted corrected Host Worker and Desktop, Verified restored selection in the chat header and actual runtime, Sent Japanese capital question in native chat and observed Assistant reply]
+    answer: 日本の首都は東京です。
+    limitation: Gemma 4 E4B Judge output failure is a separate issue. Its main GGUF remains installed.
+  mandatory_not_run: [Human release sign-off pending]
+
+human_evidence: {decision: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Review the deployed Gemma 3 chat and record human release decision}
+progress_reporting: {current: Gemma 3 chat publication and restored model selection verified on the deployed build. Human release decision pending.}

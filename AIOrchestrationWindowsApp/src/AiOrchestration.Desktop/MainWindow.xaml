@@ -1,340 +1,183 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Window
-    x:Class="AiOrchestration.Desktop.MainWindow"
+<Window x:Class="AiOrchestration.Desktop.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    Title="AI Orchestration"
-    mc:Ignorable="d">
-
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
-
-    <Grid Padding="24" RowSpacing="16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <Grid ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Spacing="4">
-                <TextBlock FontSize="28" FontWeight="SemiBold" Text="AI Orchestration Chat" />
-                <TextBlock
-                    AutomationProperties.LiveSetting="Polite"
-                    Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
-                    TextWrapping="Wrap" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" HorizontalAlignment="Right" Spacing="8">
-                <TextBlock
-                    HorizontalAlignment="Right"
-                    AutomationProperties.Name="Local Host connection status"
-                    Text="{x:Bind ViewModel.ConnectionStatus, Mode=OneWay}" />
-                <Button
-                    AutomationProperties.Name="Connect to Local Host"
-                    Command="{x:Bind ViewModel.ConnectCommand}"
-                    Content="Local Hostへ接続" />
-            </StackPanel>
-        </Grid>
-
-        <Border
-            Grid.Row="1"
-            Padding="12"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            CornerRadius="8">
-            <Grid ColumnSpacing="12" RowSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <TextBox
-                    Header="Project名"
-                    AutomationProperties.Name="Project name"
-                    Text="{x:Bind ViewModel.ProjectName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBox
-                    Grid.Column="1"
-                    Header="Chat名"
-                    AutomationProperties.Name="Chat title"
-                    Text="{x:Bind ViewModel.ChatTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <Button
-                    Grid.Column="2"
-                    VerticalAlignment="Bottom"
-                    AutomationProperties.Name="Create project and chat"
-                    Command="{x:Bind ViewModel.CreateConversationCommand}"
-                    Content="新規Chat" />
-                <TextBox
-                    Grid.Row="1"
-                    Grid.ColumnSpan="2"
-                    Header="既存Chat ID"
-                    AutomationProperties.Name="Existing chat identifier"
-                    Text="{x:Bind ViewModel.ChatId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <Button
-                    Grid.Row="1"
-                    Grid.Column="2"
-                    VerticalAlignment="Bottom"
-                    AutomationProperties.Name="Load existing chat"
-                    Command="{x:Bind ViewModel.LoadChatCommand}"
-                    Content="読み込み" />
-                <ScrollViewer
-                    Grid.Row="2"
-                    Grid.ColumnSpan="3"
-                    HorizontalScrollBarVisibility="Auto"
-                    HorizontalScrollMode="Auto"
-                    VerticalScrollBarVisibility="Disabled"
-                    VerticalScrollMode="Disabled">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                    <ComboBox
-                        Width="220"
-                        Header="Chat Folder"
-                        AutomationProperties.Name="Chat Folder selection"
-                        DisplayMemberPath="Name"
-                        ItemsSource="{x:Bind ViewModel.ChatFolders}"
-                        SelectedItem="{x:Bind ViewModel.SelectedChatFolder, Mode=TwoWay}" />
-                    <TextBox
-                        Width="220"
-                        Header="Folder名"
-                        AutomationProperties.Name="Chat Folder name"
-                        Text="{x:Bind ViewModel.ChatFolderName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                    <Button
-                        VerticalAlignment="Bottom"
-                        AutomationProperties.Name="Refresh Chat Folders"
-                        Command="{x:Bind ViewModel.RefreshChatFoldersCommand}"
-                        Content="更新" />
-                    <Button
-                        VerticalAlignment="Bottom"
-                        AutomationProperties.Name="Create Chat Folder"
-                        Command="{x:Bind ViewModel.CreateChatFolderCommand}"
-                        Content="作成" />
-                    <Button
-                        VerticalAlignment="Bottom"
-                        AutomationProperties.Name="Rename selected Chat Folder"
-                        Command="{x:Bind ViewModel.RenameChatFolderCommand}"
-                        Content="名称変更" />
-                    <Button
-                        VerticalAlignment="Bottom"
-                        AutomationProperties.Name="Move current Chat to selected Folder"
-                        Command="{x:Bind ViewModel.MoveChatCommand}"
-                        Content="Chatを移動" />
-                    <Button
-                        VerticalAlignment="Bottom"
-                        AutomationProperties.Name="Delete selected empty Chat Folder"
-                        Command="{x:Bind ViewModel.DeleteChatFolderCommand}"
-                        Content="空Folder削除" />
+    Title="AI Orchestration">
+    <Grid x:Name="Workspace" RequestedTheme="Dark" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+          SizeChanged="OnWorkspaceSizeChanged">
+        <SplitView x:Name="Shell" DisplayMode="Inline" IsPaneOpen="True" OpenPaneLength="240"
+                   PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
+            <SplitView.Pane>
+                <Grid Padding="12,16" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE8BD;" FontSize="18" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                        <TextBlock Text="AI Orchestration" Style="{ThemeResource SubtitleTextBlockStyle}"/>
                     </StackPanel>
-                </ScrollViewer>
-            </Grid>
-        </Border>
-
-        <Grid
-            x:Name="ChatWorkspace"
-            Grid.Row="2"
-            RowSpacing="8"
-            SizeChanged="OnChatWorkspaceSizeChanged">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <StackPanel
-                x:Name="CompactPaneSwitcher"
-                Orientation="Horizontal"
-                Spacing="8"
-                Visibility="Collapsed">
-                <Button
-                    AutomationProperties.Name="Show conversation pane"
-                    Command="{x:Bind ViewModel.ShowConversationPaneCommand}"
-                    Content="Conversation" />
-                <Button
-                    AutomationProperties.Name="Show run inspector pane"
-                    Command="{x:Bind ViewModel.ShowRunPaneCommand}"
-                    Content="Run Inspector" />
-            </StackPanel>
-
-            <Grid x:Name="SplitPaneGrid" Grid.Row="1" ColumnSpacing="16">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="ConversationColumn" Width="3*" />
-                    <ColumnDefinition x:Name="RunInspectorColumn" Width="2*" />
-                </Grid.ColumnDefinitions>
-
-                <Border
-                    x:Name="ConversationPane"
-                    Padding="12"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    CornerRadius="8">
-                    <Grid RowSpacing="8">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock FontSize="20" FontWeight="SemiBold" Text="Conversation" />
-                            <TextBlock
-                                AutomationProperties.Name="Active conversation branch"
-                                Text="{x:Bind ViewModel.ActiveBranchSummary, Mode=OneWay}"
-                                TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                        <ComboBox
-                            Grid.Row="1"
-                            Header="System Prompt Version"
-                            AutomationProperties.Name="System prompt version"
-                            DisplayMemberPath="DisplayName"
-                            ItemsSource="{x:Bind ViewModel.SystemPromptVersions}"
-                            SelectedItem="{x:Bind ViewModel.SelectedSystemPromptVersion, Mode=TwoWay}" />
-                        <ListView
-                            Grid.Row="2"
-                            AutomationProperties.Name="Chat messages"
-                            ItemsSource="{x:Bind ViewModel.Messages}"
-                            SelectedItem="{x:Bind ViewModel.SelectedMessage, Mode=TwoWay}"
-                            SelectionMode="Single">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Margin="0,6" Spacing="4">
-                                        <TextBlock FontWeight="SemiBold" Text="{Binding DisplayRole}" />
-                                        <TextBlock Text="{Binding Content}" TextWrapping="Wrap" />
+                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+                        <TextBlock Text="会話履歴" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" Command="{x:Bind ViewModel.RefreshHistoryCommand}"
+                                AutomationProperties.Name="履歴を更新" ToolTipService.ToolTip="履歴を更新">
+                            <SymbolIcon Symbol="Refresh"/>
+                        </Button>
+                        <Button Grid.Column="2" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="新規チャット"
+                                ToolTipService.ToolTip="新規チャット">
+                            <SymbolIcon Symbol="Add"/>
+                            <Button.Flyout>
+                                <Flyout x:Name="CreateFlyout">
+                                    <StackPanel Width="220" Spacing="8">
+                                        <TextBox Header="チャット名" Text="{x:Bind ViewModel.ChatTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <Button Content="現在の Project に作成" Command="{x:Bind ViewModel.CreateInProjectCommand}"/>
+                                        <TextBox Header="新しい Project 名" Text="{x:Bind ViewModel.ProjectName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <Button Content="Project とチャットを作成" Command="{x:Bind ViewModel.CreateConversationCommand}"/>
                                     </StackPanel>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
-                        <Grid Grid.Row="3" ColumnSpacing="8" RowSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBox
-                                Grid.ColumnSpan="3"
-                                AcceptsReturn="True"
-                                Header="選択メッセージの編集内容"
-                                AutomationProperties.Name="Edited message content"
-                                Text="{x:Bind ViewModel.EditContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                TextWrapping="Wrap" />
-                            <Button
-                                Grid.Row="1"
-                                Grid.Column="1"
-                                AutomationProperties.Name="Edit selected message on a new branch"
-                                Command="{x:Bind ViewModel.EditMessageCommand}"
-                                Content="編集して分岐" />
-                            <Button
-                                Grid.Row="1"
-                                Grid.Column="2"
-                                AutomationProperties.Name="Regenerate selected message on a new branch"
-                                Command="{x:Bind ViewModel.RegenerateMessageCommand}"
-                                Content="ここから再生成" />
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                    </Grid>
+                    <TextBox Grid.Row="2" PlaceholderText="会話・Project・フォルダーを検索" AutomationProperties.Name="会話履歴を検索"
+                             Text="{x:Bind ViewModel.HistoryQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                    <ListView Grid.Row="3" x:Name="HistoryList" AutomationProperties.Name="会話履歴"
+                              ItemsSource="{x:Bind ViewModel.FilteredHistory, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanSwitchChat, Mode=OneWay}"
+                              IsItemClickEnabled="True" SelectionMode="Single" ItemClick="OnHistoryClick">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,5" Spacing="2">
+                                    <TextBlock FontWeight="SemiBold" Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding ProjectName}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Style="{ThemeResource CaptionTextBlockStyle}" Text="{Binding FolderName, TargetNullValue=未分類}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock Grid.Row="3" Margin="8,6" VerticalAlignment="Top" TextWrapping="Wrap" IsHitTestVisible="False"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind ViewModel.HistoryHint, Mode=OneWay}"/>
+                    <StackPanel Grid.Row="4" Spacing="4">
+                        <Button Content="モデル検索" HorizontalAlignment="Stretch" Click="OpenModelSearch"/>
+                        <Button Content="フォルダーを管理" HorizontalAlignment="Stretch">
+                            <Button.Flyout><Flyout><ScrollViewer MaxHeight="420"><StackPanel Width="220" Spacing="7">
+                                <ComboBox Header="現在の Project のフォルダー" DisplayMemberPath="Name" HorizontalAlignment="Stretch"
+                                          ItemsSource="{x:Bind ViewModel.ChatFolders}" SelectedItem="{x:Bind ViewModel.SelectedChatFolder, Mode=TwoWay}"/>
+                                <Button Content="この会話を選択先へ移動" Command="{x:Bind ViewModel.MoveChatCommand}"/>
+                                <TextBox Header="フォルダー名" Text="{x:Bind ViewModel.ChatFolderName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Content="作成" Command="{x:Bind ViewModel.CreateChatFolderCommand}"/>
+                                    <Button Content="名称変更" Command="{x:Bind ViewModel.RenameChatFolderCommand}"/>
+                                </StackPanel>
+                                <Button Content="空フォルダーを削除" Command="{x:Bind ViewModel.DeleteChatFolderCommand}"/>
+                                <Button Content="一覧を更新" Command="{x:Bind ViewModel.RefreshChatFoldersCommand}"/>
+                            </StackPanel></ScrollViewer></Flyout></Button.Flyout>
+                        </Button>
+                        <Button Content="ID で会話を開く" Style="{ThemeResource SubtleButtonStyle}" HorizontalAlignment="Stretch">
+                            <Button.Flyout><Flyout x:Name="IdFlyout"><StackPanel Width="220" Spacing="8">
+                                <TextBox Header="Chat ID" Text="{x:Bind ViewModel.PendingChatId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Content="開く" Command="{x:Bind ViewModel.LoadChatCommand}"/>
+                            </StackPanel></Flyout></Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </SplitView.Pane>
+            <Grid RowDefinitions="Auto,*">
+                <Border BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="8,6">
+                    <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Margin="4,4,4,0" TextWrapping="Wrap"
+                                   Style="{ThemeResource CaptionTextBlockStyle}" Text="{x:Bind CurrentModel.Label, Mode=OneWay}"/>
+                        <Button x:Name="HistoryButton" Click="ToggleHistory" Style="{ThemeResource SubtleButtonStyle}"
+                                AutomationProperties.Name="会話履歴を開閉" ToolTipService.ToolTip="会話履歴を開閉"><SymbolIcon Symbol="GlobalNavigationButton"/></Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Center" AutomationProperties.Name="実行 Profile とモデル割当">
+                            <StackPanel Orientation="Horizontal" Spacing="6"><TextBlock Text="Profile"/><TextBlock FontWeight="SemiBold" Text="{x:Bind ViewModel.ExecutionProfile, Mode=OneWay}"/><FontIcon FontSize="10" Glyph="&#xE70D;"/></StackPanel>
+                            <Button.Flyout><Flyout><StackPanel Width="220" Spacing="12">
+                                <ComboBox Header="実行 Profile" HorizontalAlignment="Stretch" ItemsSource="{x:Bind ViewModel.ExecutionProfiles}"
+                                          SelectedItem="{x:Bind ViewModel.ExecutionProfile, Mode=TwoWay}"/>
+                                <TextBlock Text="役割別モデルは実行時の Worker 構成で決まります。" TextWrapping="Wrap"/>
+                            </StackPanel></Flyout></Button.Flyout>
+                        </Button>
+                        <ToggleButton Grid.Column="2" x:Name="InspectorButton" Click="ToggleInspector"
+                                      AutomationProperties.Name="Run Inspector を開閉" ToolTipService.ToolTip="Run Inspector を開閉">
+                            <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE9D9;" FontSize="16"/><TextBlock x:Name="InspectorLabel" Text="Run Inspector"/></StackPanel>
+                        </ToggleButton>
+                    </Grid>
+                </Border>
+                <Grid Grid.Row="1" x:Name="PaneGrid">
+                    <Grid.ColumnDefinitions><ColumnDefinition x:Name="ConversationColumn" Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="0"/></Grid.ColumnDefinitions>
+                    <Grid x:Name="ConversationPane" Padding="16,10" RowSpacing="8" RowDefinitions="Auto,*,Auto,Auto,Auto">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                            <TextBlock Text="{x:Bind ViewModel.ActiveChatTitle, Mode=OneWay}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="会話設定" ToolTipService.ToolTip="会話設定">
+                                <SymbolIcon Symbol="Setting"/>
+                                <Button.Flyout><Flyout><StackPanel Width="240" Spacing="10">
+                                    <Button Content="タイトルを変更" Click="RenameChat" IsEnabled="{x:Bind ViewModel.CanManageChat, Mode=OneWay}"/>
+                                    <Button Content="チャットを削除" Click="DeleteChat" IsEnabled="{x:Bind ViewModel.CanManageChat, Mode=OneWay}"/>
+                                    <ComboBox Header="System Prompt Version" DisplayMemberPath="DisplayName" HorizontalAlignment="Stretch" ItemsSource="{x:Bind ViewModel.SystemPromptVersions}" SelectedItem="{x:Bind ViewModel.SelectedSystemPromptVersion, Mode=TwoWay}"/>
+                                    <ComboBox Header="Reasoning" HorizontalAlignment="Stretch" ItemsSource="{x:Bind ViewModel.ReasoningModes}" SelectedItem="{x:Bind ViewModel.ReasoningMode, Mode=TwoWay}"/>
+                                    <TextBlock Text="{x:Bind ViewModel.ActiveBranchSummary, Mode=OneWay}" TextWrapping="Wrap"/>
+                                </StackPanel></Flyout></Button.Flyout>
+                            </Button>
                         </Grid>
-                    </Grid>
-                </Border>
-
-                <Border
-                    x:Name="RunInspectorPane"
-                    Grid.Column="1"
-                    Padding="12"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    CornerRadius="8">
-                    <Grid RowSpacing="8">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock FontSize="20" FontWeight="SemiBold" Text="Run Inspector" />
-                        <StackPanel Grid.Row="1" Spacing="2">
-                            <TextBlock Text="{x:Bind ViewModel.RunStateLabel, Mode=OneWay}" />
-                            <TextBlock Text="{x:Bind ViewModel.RunId, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{x:Bind ViewModel.LastAppliedSequence, Mode=OneWay}" />
-                        </StackPanel>
-                        <ListView
-                            Grid.Row="2"
-                            AutomationProperties.Name="Ordered run events"
-                            ItemsSource="{x:Bind ViewModel.RunEvents}"
-                            SelectionMode="None">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Margin="0,4" Spacing="2">
-                                        <TextBlock Text="{Binding Sequence}" />
-                                        <TextBlock Text="{Binding Description}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
+                        <ListView Grid.Row="1" AutomationProperties.Name="会話メッセージ" ItemsSource="{x:Bind ViewModel.Messages}" SelectedItem="{x:Bind ViewModel.SelectedMessage, Mode=TwoWay}">
+                            <ListView.ItemTemplate><DataTemplate><StackPanel Margin="0,8" Spacing="4">
+                                <TextBlock FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="{Binding DisplayRole}"/>
+                                <TextBlock Text="{Binding Content}" TextWrapping="Wrap"/>
+                            </StackPanel></DataTemplate></ListView.ItemTemplate>
                         </ListView>
-                        <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
-                            <Button
-                                AutomationProperties.Name="Reconnect run events"
-                                Command="{x:Bind ViewModel.ReconnectEventsCommand}"
-                                Content="進捗へ再接続" />
-                            <Button
-                                AutomationProperties.Name="Cancel active run"
-                                Command="{x:Bind ViewModel.CancelRunCommand}"
-                                Content="Runをキャンセル" />
+                        <Button Grid.Row="2" x:Name="EditButton" Visibility="Collapsed" Content="選択メッセージの操作">
+                            <Button.Flyout><Flyout><StackPanel Width="240" Spacing="8">
+                                <TextBox Header="編集内容" AcceptsReturn="True" TextWrapping="Wrap" Text="{x:Bind ViewModel.EditContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Content="編集して分岐" Command="{x:Bind ViewModel.EditMessageCommand}"/>
+                                <Button Content="ここから再生成" Command="{x:Bind ViewModel.RegenerateMessageCommand}"/>
+                            </StackPanel></Flyout></Button.Flyout>
+                        </Button>
+                        <StackPanel Grid.Row="3" Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Visibility="{x:Bind ViewModel.NeedsConnection, Mode=OneWay}">
+                                <TextBlock Text="送信するには Local Host に接続してください。" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Content="接続" AutomationProperties.Name="Local Host に接続" Command="{x:Bind ViewModel.ConnectCommand}"/>
+                            </Grid>
+                            <TextBlock Visibility="{x:Bind ViewModel.IsConnected, Mode=OneWay}" AutomationProperties.LiveSetting="Polite" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="ErrorText" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Text="{x:Bind ViewModel.VisibleError, Mode=OneWay}" TextWrapping="Wrap"/>
                         </StackPanel>
+                        <Border Grid.Row="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
+                            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="4">
+                                <TextBox Grid.ColumnSpan="2" AcceptsReturn="True" MaxHeight="120" TextWrapping="Wrap" PlaceholderText="メッセージを入力…" AutomationProperties.Name="メッセージ"
+                                         Text="{x:Bind ViewModel.Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{x:Bind ViewModel.RunStateLabel, Mode=OneWay}" VerticalAlignment="Center"/>
+                                    <Button Visibility="{x:Bind ViewModel.IsRunActive, Mode=OneWay}" Command="{x:Bind ViewModel.CancelRunCommand}" Content="キャンセル"/>
+                                </StackPanel>
+                                <Button Grid.Row="1" Grid.Column="1" Style="{ThemeResource AccentButtonStyle}" Content="送信" Command="{x:Bind ViewModel.SendMessageCommand}"/>
+                            </Grid>
+                        </Border>
                     </Grid>
-                </Border>
+                    <Border Grid.Column="1" x:Name="InspectorPane" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" Padding="14"
+                            BorderThickness="1,0,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+                            <TextBlock Text="Run Inspector" Style="{ThemeResource SubtitleTextBlockStyle}"/>
+                            <StackPanel Grid.Row="1" Spacing="4">
+                                <TextBlock FontWeight="SemiBold" Text="{x:Bind ViewModel.RunStateLabel, Mode=OneWay}"/>
+                                <StackPanel x:Name="RunMetadata" Visibility="Collapsed" Spacing="4">
+                                    <TextBlock Text="{x:Bind ViewModel.RunId, Mode=OneWay}" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="最終イベント"/><TextBlock Text="{x:Bind ViewModel.LastAppliedSequence, Mode=OneWay}"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                            <ListView Grid.Row="2" AutomationProperties.Name="実行イベント" SelectionMode="None" ItemsSource="{x:Bind ViewModel.RunEvents}">
+                                <ListView.ItemTemplate><DataTemplate><StackPanel Margin="0,4">
+                                    <TextBlock Text="{Binding Sequence}" Style="{ThemeResource CaptionTextBlockStyle}"/>
+                                    <TextBlock Text="{Binding Description}" TextWrapping="Wrap"/>
+                                </StackPanel></DataTemplate></ListView.ItemTemplate>
+                            </ListView>
+                            <StackPanel Grid.Row="3" Spacing="6">
+                                <TextBlock x:Name="InspectorError" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Text="{x:Bind ViewModel.VisibleError, Mode=OneWay}" TextWrapping="Wrap"/>
+                                <Button Content="進捗へ再接続" Command="{x:Bind ViewModel.ReconnectEventsCommand}"/>
+                                <Button Content="Run をキャンセル" Visibility="{x:Bind ViewModel.IsRunActive, Mode=OneWay}" Command="{x:Bind ViewModel.CancelRunCommand}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
             </Grid>
-        </Grid>
-
-        <Grid Grid.Row="3" ColumnSpacing="12" RowSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="180" />
-                <ColumnDefinition Width="180" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-            <TextBox
-                AcceptsReturn="True"
-                Header="メッセージ"
-                MinHeight="96"
-                AutomationProperties.Name="Chat message"
-                Text="{x:Bind ViewModel.Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                TextWrapping="Wrap" />
-            <ComboBox
-                Grid.Column="1"
-                Header="Reasoning"
-                AutomationProperties.Name="Reasoning mode"
-                ItemsSource="{x:Bind ViewModel.ReasoningModes}"
-                SelectedItem="{x:Bind ViewModel.ReasoningMode, Mode=TwoWay}" />
-            <ComboBox
-                Grid.Column="2"
-                Header="実行Profile"
-                AutomationProperties.Name="Execution profile"
-                ItemsSource="{x:Bind ViewModel.ExecutionProfiles}"
-                SelectedItem="{x:Bind ViewModel.ExecutionProfile, Mode=TwoWay}" />
-            <Button
-                Grid.Column="3"
-                VerticalAlignment="Bottom"
-                AutomationProperties.Name="Send message and start run"
-                Command="{x:Bind ViewModel.SendMessageCommand}"
-                Content="送信" />
-            <TextBlock
-                Grid.Row="1"
-                Grid.ColumnSpan="4"
-                AutomationProperties.LiveSetting="Assertive"
-                AutomationProperties.Name="Visible application error"
-                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                Text="{x:Bind ViewModel.VisibleError, Mode=OneWay}"
-                TextWrapping="Wrap" />
-        </Grid>
+        </SplitView>
     </Grid>
 </Window>

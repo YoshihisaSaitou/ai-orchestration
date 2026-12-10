@@ -1,12 +1,32 @@
-﻿{
-  "$schema": "https://json.schemastore.org/launchsettings.json",
+{
   "profiles": {
     "AiOrchestration.Orchestrator.Worker": {
       "commandName": "Project",
-      "dotnetRunMessages": true,
       "environmentVariables": {
-        "DOTNET_ENVIRONMENT": "Development"
-      }
+        "DOTNET_ENVIRONMENT": "Development",
+        "OrchestrationWorker__Planner__Enabled": "true",
+        "OrchestrationWorker__Planner__ModelId": "human-planner-model",
+        "OrchestrationWorker__Planner__MaxOutputTokens": "1024",
+        "OrchestrationWorker__Planner__TimeoutSeconds": "120",
+        "OrchestrationWorker__Verifier__Enabled": "true",
+        "OrchestrationWorker__Judge__Enabled": "true",
+        "OrchestrationWorker__Judge__ModelId": "human-planner-model",
+        "OrchestrationWorker__Critic__Enabled": "true",
+        "OrchestrationWorker__Critic__ModelId": "human-planner-model",
+        "OrchestrationWorker__Critic__MaxOutputTokens": "1024",
+        "OrchestrationWorker__Critic__TimeoutSeconds": "120",
+        "OrchestrationWorker__Generation__Enabled": "true",
+        "OrchestrationWorker__Runtime__ExecutablePath": "C:\\Users\\yoshihisa\\Desktop\\www\\ai-orchestration\\llama-b10715-bin-win-cpu-x64\\llama-server.exe",
+        "OrchestrationWorker__Runtime__ModelPath": "C:\\Users\\yoshihisa\\Desktop\\www\\ai-orchestration\\llama-b10715-bin-win-cpu-x64\\qwen2.5-3b-instruct-q4_k_m.gguf",
+        "OrchestrationWorker__Runtime__ContextSize": "4096",
+        "OrchestrationWorker__Runtime__Threads": "4",
+        "OrchestrationWorker__Runtime__BatchThreads": "4",
+        "OrchestrationWorker__Runtime__StartupTimeoutSeconds": "60",
+        "OrchestrationWorker__Generation__ModelId": "human-planner-model",
+        "OrchestrationWorker__Generation__MaxOutputTokens": "1024"
+      },
+      "dotnetRunMessages": true
     }
-  }
+  },
+  "$schema": "https://json.schemastore.org/launchsettings.json"
 }

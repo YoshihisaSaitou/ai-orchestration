@@ -111,12 +111,19 @@ public sealed class ConversationServiceTests
 
     private sealed class FakeConversationRepository : IConversationRepository
     {
+        public Task ArchiveChatAsync(ChatConversation chat, long version, CancellationToken token) => throw new NotSupportedException();
         private Project? _project;
         private readonly List<ChatFolder> _folders = [];
 
         public ChatConversation Chat { get; private set; } = null!;
 
         public RunStartTransaction? RunStart { get; private set; }
+
+        public Task<IReadOnlyList<ChatHistoryItemV1>> ReadHistoryAsync(string? beforeId, int limit, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<ChatHistoryItemV1>>([]);
+
+        public Task<ChatRunContextV1?> ReadChatRunContextAsync(string chatId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
 
         public Task AddProjectAsync(Project project, CancellationToken cancellationToken)
         {

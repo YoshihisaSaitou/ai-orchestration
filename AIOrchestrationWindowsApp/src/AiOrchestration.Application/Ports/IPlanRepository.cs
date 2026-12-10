@@ -49,14 +49,42 @@ public sealed record PlanCommit(
     IReadOnlyList<RunEventRecord> Events,
     IReadOnlyList<OutboxMessage> OutboxMessages);
 
+public sealed record PlannerContextSnapshot(
+    RunExecution Run,
+    string WorkItemId,
+    string WorkType,
+    string WorkState,
+    string? LeaseOwner,
+    DateTimeOffset? LeaseExpiresAt,
+    string RequestText);
+
+public sealed record PlannerFailureCommit(
+    RunExecution Run,
+    long ExpectedRunVersion,
+    string WorkItemId,
+    string WorkerId,
+    string ErrorCode,
+    RunEventRecord Event,
+    OutboxMessage OutboxMessage,
+    DateTimeOffset CommittedAt);
+
 public interface IPlanRepository
 {
     Task<PersistedPlan?> GetPlanAsync(string runId, CancellationToken cancellationToken);
+
+    Task<PlannerContextSnapshot?> GetPlannerContextSnapshotAsync(
+        string workItemId,
+        string runId,
+        CancellationToken cancellationToken);
 
     Task CommitPlanAsync(
         string workItemId,
         string workerId,
         DateTimeOffset now,
         PlanCommit commit,
+        CancellationToken cancellationToken);
+
+    Task CommitPlannerFailureAsync(
+        PlannerFailureCommit commit,
         CancellationToken cancellationToken);
 }

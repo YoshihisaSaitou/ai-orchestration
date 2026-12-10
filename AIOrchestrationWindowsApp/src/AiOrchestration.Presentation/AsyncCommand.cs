@@ -2,42 +2,68 @@ using System.Windows.Input;
 
 namespace AiOrchestration.Presentation;
 
-public sealed class AsyncCommand(
-    Func<CancellationToken, Task> execute,
-    Func<bool>? canExecute = null,
-    Action<Exception>? onUnexpectedError = null) : ICommand
+public sealed class AsyncCommand : ICommand
 {
-    private int _isExecuting;
+    private readonly Func<string?> _getExecutionKey;
+    private readonly Func<string, CancellationToken, Task> _execute;
+    private readonly Action<Exception>? _onUnexpectedError;
+    private readonly HashSet<string> _executingKeys = new(StringComparer.Ordinal);
+
+    public AsyncCommand(Func<CancellationToken, Task> execute, Func<bool>? canExecute = null,
+        Action<Exception>? onUnexpectedError = null)
+        : this(() => canExecute?.Invoke() == false ? null : string.Empty, (_, token) => execute(token), onUnexpectedError)
+    {
+    }
+
+    // A null key disables the command. Invocations with the same key share one execution slot.
+    internal AsyncCommand(Func<string?> getExecutionKey, Func<string, CancellationToken, Task> execute,
+        Action<Exception>? onUnexpectedError = null)
+    {
+        _getExecutionKey = getExecutionKey;
+        _execute = execute;
+        _onUnexpectedError = onUnexpectedError;
+    }
 
     public event EventHandler? CanExecuteChanged;
 
-    public bool CanExecute(object? parameter) =>
-        Volatile.Read(ref _isExecuting) == 0 && (canExecute?.Invoke() ?? true);
+    public bool CanExecute(object? parameter)
+    {
+        var key = _getExecutionKey();
+        lock (_executingKeys)
+        {
+            return key is not null && !_executingKeys.Contains(key);
+        }
+    }
 
     public void Execute(object? parameter) => _ = ExecuteAsync();
 
     public async Task ExecuteAsync(CancellationToken cancellationToken = default)
     {
-        if (!CanExecute(null) || Interlocked.Exchange(ref _isExecuting, 1) != 0)
+        var key = _getExecutionKey();
+        lock (_executingKeys)
         {
-            return;
+            if (key is null || !_executingKeys.Add(key))
+                return;
         }
 
-        RaiseCanExecuteChanged();
         try
         {
-            await execute(cancellationToken);
+            RaiseCanExecuteChanged();
+            await _execute(key, cancellationToken);
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
-            onUnexpectedError?.Invoke(exception);
+            _onUnexpectedError?.Invoke(exception);
         }
         finally
         {
-            Volatile.Write(ref _isExecuting, 0);
+            lock (_executingKeys)
+            {
+                _executingKeys.Remove(key);
+            }
             RaiseCanExecuteChanged();
         }
     }

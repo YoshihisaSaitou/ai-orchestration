@@ -19,7 +19,7 @@ public sealed class TaskGenerationExecutor(
 {
     public const string PromptTemplateVersion = "worker-task-text-v1";
     private const int MaximumPublicOutputCharacters = 32768;
-    private const string SystemPrompt = "You are a Worker executing one local-only orchestration task. Return only the public task result. Do not expose private reasoning, use tools or images, access a network, or claim verification that was not performed.";
+    private const string SystemPrompt = "You are a Worker executing one local-only orchestration task. Answer the objective directly. Follow its language and format requirements, including any limits on explanations or extra text. Return only the public task result. Do not expose private reasoning, use tools or images, access a network, or claim verification that was not performed.";
 
     public async Task<WorkerTaskCompleteRequestV1> ExecuteAsync(
         string workerId,

@@ -139,11 +139,11 @@ public sealed class WorkerQueueService(
                 $"lease_duration_seconds must be between {MinimumLeaseSeconds} and {MaximumLeaseSeconds}.");
         }
 
-        if (request.WorkTypes is { Count: > 2 }
+        if (request.WorkTypes is { Count: > 4 }
             || request.WorkTypes is not null && request.WorkTypes.Any(
-                workType => workType is not "run.execute.v1" and not "run.review.v1"))
+                workType => workType is not "run.execute.v1" and not "run.review.v1" and not "run.verify.v1" and not "run.judge.v1"))
         {
-            throw new ArgumentException("work_types may contain only run.execute.v1 and run.review.v1.", nameof(request));
+            throw new ArgumentException("work_types may contain only run.execute.v1, run.review.v1, run.verify.v1, and run.judge.v1.", nameof(request));
         }
     }
 

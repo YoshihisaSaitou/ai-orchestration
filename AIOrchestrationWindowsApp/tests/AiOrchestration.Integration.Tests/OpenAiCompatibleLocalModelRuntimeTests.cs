@@ -287,6 +287,88 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
         Assert.DoesNotContain("data:", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, RoleOutputFormat.Planner)]
+    [InlineData(true, RoleOutputFormat.Critic)]
+    [InlineData(true, RoleOutputFormat.Judge)]
+    [InlineData(true, null)]
+    [InlineData(false, RoleOutputFormat.Judge)]
+    public async Task OnlyManagedRoleRequestsUseFixedResponseSchema(bool managed, RoleOutputFormat? role)
+    {
+        using var handler = new StubHandler(async (request, ct) =>
+        {
+            using var body = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            bool hasFormat = body.RootElement.TryGetProperty("response_format", out var format);
+            bool hasReasoningBudget = body.RootElement.TryGetProperty("reasoning_budget_tokens", out var reasoningBudget);
+            Assert.Equal(managed && role == RoleOutputFormat.Judge, hasReasoningBudget);
+            if (hasReasoningBudget)
+            {
+                Assert.Equal(256, body.RootElement.GetProperty("max_tokens").GetInt32());
+                Assert.Equal(128, reasoningBudget.GetInt32());
+            }
+            Assert.Equal(hasFormat, body.RootElement.TryGetProperty("temperature", out var temperature));
+            if (hasFormat) Assert.Equal(0, temperature.GetInt32());
+            Assert.Equal(managed && role.HasValue, hasFormat);
+            if (hasFormat)
+            {
+                Assert.Equal("json_schema", format.GetProperty("type").GetString());
+                var definition = format.GetProperty("json_schema");
+                Assert.Equal(role.ToString(), definition.GetProperty("name").GetString());
+                var schema = definition.GetProperty("schema");
+                var properties = schema.GetProperty("properties");
+                Assert.Equal(properties.EnumerateObject().Select(p => p.Name),
+                    schema.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
+                Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+                if (role == RoleOutputFormat.Critic)
+                    Assert.Contains("rejected", properties.GetProperty("decision").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+                if (role == RoleOutputFormat.Judge)
+                    Assert.Equal("boolean", properties.GetProperty("safety").GetProperty("type").GetString());
+            }
+            return SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
+            handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
+        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { OutputFormat = role, MaxOutputTokens = 256 }, default));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task CriticSerializesConsecutiveRequirementsInOrder(bool managed, bool repair)
+    {
+        List<LocalModelMessage> input =
+        [
+            new("system", "Review"), new("user", "Request"), new("assistant", "Candidate"),
+            new("user", "Task one"), new("user", "Task two"),
+        ];
+        if (repair)
+            input.Add(new("assistant", "Invalid output"));
+        input.Add(new("user", repair ? "Repair" : "Evaluate"));
+
+        using var handler = new StubHandler(async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var turns = body.RootElement.GetProperty("messages").EnumerateArray()
+                .Select(m => new LocalModelMessage(m.GetProperty("role").GetString()!, m.GetProperty("content").GetString()!))
+                .ToArray();
+            if (managed)
+            {
+                Assert.Equal(input.Take(3), turns.Take(3));
+                Assert.Equal(new("user", repair ? "Task one\n\nTask two" : "Task one\n\nTask two\n\nEvaluate"), turns[3]);
+                Assert.Equal(repair ? input.Skip(5) : Enumerable.Empty<LocalModelMessage>(), turns.Skip(4));
+            }
+            else
+            {
+                Assert.Equal(input, turns);
+            }
+            return SseResponse("data: [DONE]\n\n");
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
+            handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
+        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { Messages = input, OutputFormat = RoleOutputFormat.Critic }, default));
+    }
+
     private static LocalModelGenerationRequest CreateRequest() => new(
         "request-1",
         "model-a",

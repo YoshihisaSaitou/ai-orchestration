@@ -63,6 +63,16 @@ public sealed record CriticReviewCommit(
     IReadOnlyList<OutboxMessage> OutboxMessages,
     DateTimeOffset CommittedAt);
 
+public sealed record CriticGenerationFailureCommit(
+    RunExecution Run,
+    long ExpectedRunVersion,
+    string WorkItemId,
+    string WorkerId,
+    string ErrorCode,
+    RunEventRecord Event,
+    OutboxMessage OutboxMessage,
+    DateTimeOffset CommittedAt);
+
 public interface ICriticReviewRepository
 {
     Task<CriticReviewSnapshot?> GetCriticReviewSnapshotAsync(
@@ -72,5 +82,9 @@ public interface ICriticReviewRepository
 
     Task CommitCriticReviewAsync(
         CriticReviewCommit commit,
+        CancellationToken cancellationToken);
+
+    Task CommitCriticGenerationFailureAsync(
+        CriticGenerationFailureCommit commit,
         CancellationToken cancellationToken);
 }

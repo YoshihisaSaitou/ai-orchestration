@@ -1,15 +1,15 @@
 work_item_id: AO-PROFILES-001
 summary: "Derive technology-specific and system-specific agent profiles from approved documentation"
-status: in_review
-current_phase: review
-current_role: review
+status: done
+current_phase: human_verification
+current_role: human
 
 profiles:
   - .agents/profiles/dotnet-winui.md
   - .agents/profiles/local-api.md
   - .agents/profiles/local-model-runtime.md
   - .agents/profiles/agent-orchestration.md
-  - .agents/profiles/postgresql-pgvector.md
+  - .agents/profiles/sqlite-local-storage.md
   - .agents/profiles/tool-mcp-security.md
   - .agents/profiles/rag-evidence-evaluation.md
   - .agents/profiles/windows-msix-operations.md
@@ -40,7 +40,7 @@ profile_outputs:
   - .agents/profiles/local-api.md
   - .agents/profiles/local-model-runtime.md
   - .agents/profiles/agent-orchestration.md
-  - .agents/profiles/postgresql-pgvector.md
+  - .agents/profiles/sqlite-local-storage.md
   - .agents/profiles/tool-mcp-security.md
   - .agents/profiles/rag-evidence-evaluation.md
   - .agents/profiles/windows-msix-operations.md
@@ -59,7 +59,7 @@ profile_source_mapping:
   local-model-runtime:
     - "requirements: Model Center and local-only runtime"
     - "basic-design: Model installation and adapter architecture"
-    - "detailed-design: model registry, runtime, catalog, LM Studio"
+    - "detailed-design: model registry, provider-neutral local runtime, and catalog"
     - "api-specification: Model Center and provider contracts"
     - "operations: model lifecycle and incidents"
   agent-orchestration:
@@ -67,12 +67,12 @@ profile_source_mapping:
     - "basic-design: Run flow and orchestration components"
     - "detailed-design: state machine, agent contracts, router, Judge"
     - "database-design: Run, event, lease, checkpoint persistence"
-  postgresql-pgvector:
-    - "requirements: durable state, pgvector, reliability"
-    - "basic-design: data architecture"
-    - "detailed-design: persistence and recovery"
-    - "database-design: authoritative physical design"
-    - "operations: migration, backup, restore"
+  sqlite-local-storage:
+    - "requirements: application-managed SQLite, no external database prerequisite, and reliability"
+    - "basic-design: SQLite data architecture and Local Host single-writer boundary"
+    - "detailed-design: SQLite persistence, queue/outbox behavior, derived RAG index, and recovery"
+    - "database-design: authoritative SQLite physical design, WAL, Online Backup, and rebuildable derived indexes"
+    - "operations: migration, backup, restore, and clean-machine prerequisites"
   tool-mcp-security:
     - "requirements: Tools, MCP, approvals, security"
     - "basic-design: Tool execution and trust boundaries"
@@ -117,28 +117,47 @@ phase_tasks:
     - id: IMP-PROFILE-001
       status: complete
       description: "Create concise Markdown profiles under .agents/profiles"
+    - id: IMP-PROFILE-SYNC-002
+      status: complete
+      description: "Synchronize the active taxonomy with provider-neutral local Runtime and SQLite persistence specifications"
   review:
     - id: REV-PROFILE-001
-      status: pending
+      status: complete
       description: "Independently verify source fidelity, non-duplication, and workflow compatibility"
   test:
     - id: TEST-PROFILE-001
-      status: pending
+      status: complete
       description: "Validate profile links, Markdown structure, rule coverage, and consistency"
   human_verification:
     - id: HUM-PROFILE-001
-      status: pending
+      status: complete
       description: "Approve the profile taxonomy and rule granularity"
 
-findings: []
+findings:
+  - id: RV-PROFILE-001
+    severity: High
+    location: ".agents/profiles/postgresql-pgvector.md:1"
+    violated_requirement: "AO-PROFILE-AC-001, AO-PROFILE-AC-003, current requirements/basic/detailed/database/operations SQLite authority"
+    scenario: "Loading the work item's listed persistence profile instructs an agent to treat local PostgreSQL and pgvector as the application source of truth, use Npgsql/EF Core, SKIP LOCKED, JSONB, GIN, and PostgreSQL backup/restore even though all current normative documents require application-managed SQLite, Microsoft.Data.Sqlite, a Local Host single writer, WAL, Online Backup, and rebuildable derived vector indexes."
+    required_outcome: "Replace the obsolete application-persistence profile in the work-item taxonomy/output with the existing SQLite local-storage profile, remove the obsolete PostgreSQL/pgvector application profile, and verify that external PostgreSQL remains only a separately registered Tool concern."
+    status: verified_fixed
+    verification_evidence: "Review confirmed the obsolete file is absent, SQLite is the sole active application-persistence profile, current normative documents require SQLite, and tool-mcp-security.md explicitly limits PostgreSQL to a registered external Tool."
+  - id: RV-PROFILE-002
+    severity: Medium
+    location: ".agents/work-items/ao-profiles-001/state.yaml:54"
+    violated_requirement: "AO-PROFILE-AC-001, AO-PROFILE-AC-003 and AGENTS.md documentation/profile synchronization"
+    scenario: "The profile source mapping and expected output inventory still name LM Studio and PostgreSQL/pgvector, omit the approved sqlite-local-storage.md profile, and therefore no longer describe the current eight-profile taxonomy after later approved specification changes."
+    required_outcome: "Synchronize profiles, profile_outputs, profile_source_mapping, implementation evidence, handoff references, and validation expectations to the current provider-neutral local Runtime and SQLite persistence specifications without rewriting historical executed results as current evidence."
+    status: verified_fixed
+    verification_evidence: "Review confirmed profiles and profile_outputs each contain the same eight unique current profiles, the active source mapping uses sqlite-local-storage and provider-neutral Runtime wording, and no active obsolete mapping remains."
 defects: []
 
 loop_control:
-  phase_return_count: 0
+  phase_return_count: 1
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: null
+  last_root_cause: "profile taxonomy was not synchronized after the approved SQLite persistence and LM Studio scope changes"
 
 implementation_evidence:
   changed_files:
@@ -146,7 +165,7 @@ implementation_evidence:
     - .agents/profiles/local-api.md
     - .agents/profiles/local-model-runtime.md
     - .agents/profiles/agent-orchestration.md
-    - .agents/profiles/postgresql-pgvector.md
+    - .agents/profiles/sqlite-local-storage.md
     - .agents/profiles/tool-mcp-security.md
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
@@ -171,48 +190,157 @@ implementation_evidence:
   transition_matrix_refs: []
   known_limitations:
     - "Independent review, Test-role execution, and Human verification remain pending."
-    - "The workspace is not a Git worktree, so no commit or HEAD identity is available."
+    - "The original implementation evidence predates current review; corrective validation evidence is recorded separately below without rewriting the historical results."
+
+corrective_implementation_evidence:
+  implemented_requirements:
+    - AO-PROFILE-REQ-001
+    - AO-PROFILE-AC-001
+    - AO-PROFILE-AC-002
+    - AO-PROFILE-AC-003
+  changed_files:
+    - .agents/profiles/postgresql-pgvector.md
+    - .agents/profiles/tool-mcp-security.md
+    - .agents/work-items/ao-profiles-001/state.yaml
+  reused_current_file:
+    - .agents/profiles/sqlite-local-storage.md
+  commands:
+    - "PowerShell inventory, required-heading, relative-link, fence, normative-document coverage, SQLite/Tool boundary, and active state-mapping validation"
+    - "rg -n -g '*.md' 'TODO|TBD|FIXME|[ \\t]+$' .agents/profiles"
+    - "git diff --check -- .agents/profiles .agents/work-items/ao-profiles-001/state.yaml"
+    - "Test-Path for removed .agents/profiles/postgresql-pgvector.md; git status --short for scoped paths; git rev-parse HEAD"
+  results:
+    - id: IMP-PROFILE-SYNC-STRUCTURE
+      result: pass
+      evidence: "Exactly eight profiles, 56 required headings, 36 resolving relative links, zero fence errors, all six normative documents covered, and zero boundary or mapping errors."
+    - id: IMP-PROFILE-SYNC-HYGIENE
+      result: pass
+      evidence: "No TODO, TBD, FIXME, or trailing-whitespace findings under .agents/profiles; scoped git diff check passed."
+    - id: IMP-PROFILE-SYNC-REMOVAL
+      result: pass
+      evidence: "postgresql-pgvector.md is absent; scoped Git status records its deletion and the intended Tool profile/state changes."
+    - id: product-build
+      result: not_run
+      evidence: "No production code, project file, package, migration, or normative product document changed; the correction is limited to agent profiles and work-item state."
+  sibling_path_review:
+    - "Checked every profile inventory, output, source-mapping, implementation-evidence, and handoff reference in this work item for the obsolete persistence taxonomy."
+    - "Checked local-model-runtime mapping for removed provider-specific LM Studio wording."
+    - "Confirmed external PostgreSQL is a Tool integration concern rather than application persistence."
+  transition_matrix_refs: []
+  known_limitations:
+    - "This is a profile taxonomy correction; no production runtime, persisted state, or transition matrix is changed."
 
 review_evidence:
-  reviewed_revision: null
-  documentation_checked: []
-  findings: []
-  recommendation: null
+  reviewed_revision: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current working tree observed on 2026-09-01"
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/database-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - .agents/profiles/dotnet-winui.md
+    - .agents/profiles/local-api.md
+    - .agents/profiles/local-model-runtime.md
+    - .agents/profiles/agent-orchestration.md
+    - .agents/profiles/sqlite-local-storage.md
+    - .agents/profiles/tool-mcp-security.md
+    - .agents/profiles/rag-evidence-evaluation.md
+    - .agents/profiles/windows-msix-operations.md
+  findings:
+    - RV-PROFILE-001
+    - RV-PROFILE-002
+  recommendation: "pass_to_test"
+  initial_checks:
+    - id: REV-PROFILE-SOURCE-FIDELITY
+      result: fail
+      evidence: "The listed PostgreSQL/pgvector application profile contradicts the current SQLite authority in every normative architecture/persistence/operations document."
+    - id: REV-PROFILE-TAXONOMY-CURRENCY
+      result: fail
+      evidence: "The state mapping still names removed LM Studio scope and the obsolete PostgreSQL/pgvector profile while omitting the current sqlite-local-storage.md profile."
+    - id: REV-PROFILE-OTHER-SEVEN
+      result: pass
+      evidence: "The remaining seven listed profiles use current normative links and no additional blocking source-fidelity contradiction was found; external PostgreSQL references in tool-mcp-security.md correctly describe a user-registered Tool, not application persistence."
+  fix_verification:
+    - id: REV-PROFILE-FIX-INVENTORY
+      result: pass
+      evidence: "profiles and profile_outputs each contain exactly eight unique expected paths; sqlite-local-storage is present, the obsolete profile is absent, and the obsolete file does not exist."
+    - id: REV-PROFILE-FIX-SOURCE-FIDELITY
+      result: pass
+      evidence: "Compared the current SQLite, single-writer, WAL, Online Backup, derived-index, and external PostgreSQL Tool boundaries against all six normative documents; the active profiles agree."
+    - id: REV-PROFILE-FIX-STRUCTURE
+      result: pass
+      evidence: "Independent Review rechecked eight profiles, 56 required headings, and 36 resolving relative links with zero issues."
+    - id: REV-PROFILE-FIX-DIFF
+      result: pass
+      evidence: "Reviewed the scoped profile/state diff at HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the current worktree; no additional blocking finding remains."
 
 test_evidence:
-  build_identity: null
-  environment: []
-  results: []
+  build_identity: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the AO-PROFILES-001 working-tree changes tested on 2026-09-01"
+  environment:
+    - "Tester: Codex Test role"
+    - "Timestamp: 2026-09-01T11:49:09+09:00"
+    - "PowerShell 7.6.5"
+    - "Microsoft Windows NT 10.0.26200.0"
+  results:
+    - id: AO-PROFILE-TC-001
+      linked_requirements:
+        - AO-PROFILE-REQ-001
+        - AO-PROFILE-AC-001
+      command: "PowerShell exact file-inventory and state profiles/profile_outputs comparison"
+      expected: "Exactly the same eight approved kebab-case Markdown profiles exist in the directory, profiles, and profile_outputs."
+      actual: "expected=8, actual=8, state_profiles=8, state_outputs=8, errors=0."
+      result: pass
+    - id: AO-PROFILE-TC-002
+      linked_requirements:
+        - AO-PROFILE-AC-002
+        - AO-PROFILE-AC-003
+      command: "PowerShell required-heading, relative-link, and balanced-fence validation"
+      expected: "Every profile has seven required sections, every relative normative link resolves, and Markdown fences are balanced."
+      actual: "profiles=8, headings=56, relative_links=36, fences=0, errors=0."
+      result: pass
+    - id: AO-PROFILE-TC-003
+      linked_requirements:
+        - AO-PROFILE-AC-001
+        - AO-PROFILE-AC-003
+      command: "PowerShell normative-document coverage, provider-neutral Runtime semantics, SQLite/external-Tool boundary, hygiene, and scoped diff validation"
+      expected: "All six normative documents are covered; current terminology and persistence boundaries agree; no obsolete file/mapping, placeholder, trailing whitespace, or scoped diff error remains."
+      actual: "Initial literal-only provider-neutral assertion produced a test-harness false negative; the corrected semantic rerun reported docs=6, hygiene=0, terminology_and_scope_errors=0."
+      result: pass
   mandatory_not_run: []
+  non_applicable:
+    - id: product-build-runtime-ui
+      reason: "No production code, build configuration, package, migration, product behavior, runtime integration, or UI changed; build, recovery, concurrency, runtime compatibility, UI, device, performance, and resource measurements are not applicable to this profile/state-only work item."
 
 human_evidence:
-  release_candidate: null
-  environments: []
+  release_candidate: "HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the AO-PROFILES-001 working-tree changes approved at 2026-09-01T11:52:39+09:00"
+  environments:
+    - "Human scope review in the current task; no separate device, Runtime, UI, packaging, database, or performance environment was required for this profile/state-only work item."
   measurements: []
-  decision: null
-  approver: null
-  approved_at: null
-  rationale: null
+  decision: "Approve"
+  approver: "Human"
+  approved_at: "2026-09-01T11:52:39+09:00"
+  rationale: "The Human explicitly approved the reviewed and tested final eight-profile taxonomy and rule granularity. The approval includes SQLite as the application persistence profile, provider-neutral local Runtime rules, and PostgreSQL only as an external Tool concern; it does not convert non-applicable product Build/Runtime/UI/performance checks into Pass or claim unperformed environment evidence."
 
 handoff:
-  from_role: implementation
-  to_role: review
-  gate_result: pass
+  from_role: human
+  to_role: none
+  gate_result: approve
   evidence_refs:
     - .agents/work-items/ao-profiles-001/state.yaml
     - .agents/profiles/dotnet-winui.md
     - .agents/profiles/local-api.md
     - .agents/profiles/local-model-runtime.md
     - .agents/profiles/agent-orchestration.md
-    - .agents/profiles/postgresql-pgvector.md
+    - .agents/profiles/sqlite-local-storage.md
     - .agents/profiles/tool-mcp-security.md
     - .agents/profiles/rag-evidence-evaluation.md
     - .agents/profiles/windows-msix-operations.md
   unresolved: []
-  first_next_action: "Independently compare each profile rule with its normative source and report any overstatement, contradiction, omission, or duplication."
+  first_next_action: "No further action is required for AO-PROFILES-001. Future profile taxonomy or normative rule changes must use a separately scoped work item through Specification."
 
 progress_reporting:
-  current: "Eight profiles are implemented and awaiting independent review"
+  current: "Human approved AO-PROFILES-001 on 2026-09-01 for HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the AO-PROFILES-001 working tree. The final eight-profile taxonomy, SQLite application persistence, provider-neutral local Runtime, and PostgreSQL external Tool-only boundary are complete; all three specified tests passed."
   history:
     - phase: specification
       result: pass
@@ -220,3 +348,18 @@ progress_reporting:
     - phase: implementation
       result: pass
       summary: "Created eight source-linked profiles; structural and link validation passed with zero errors."
+    - phase: review
+      result: fail
+      summary: "Found that the listed PostgreSQL/pgvector application profile and source mapping contradict current SQLite/provider-neutral specifications; returned the item to Implementation with RV-PROFILE-001 and RV-PROFILE-002."
+    - phase: implementation
+      result: pass
+      summary: "Replaced the obsolete persistence taxonomy with sqlite-local-storage, made the PostgreSQL external Tool-only boundary explicit, removed the obsolete profile, and passed scoped structure/link/source/hygiene validation."
+    - phase: review
+      result: pass
+      summary: "Verified both findings fixed against all six normative documents, confirmed the exact eight-profile taxonomy and 36 links, and handed off with no unresolved finding."
+    - phase: test
+      result: pass
+      summary: "Passed TC-001 inventory, TC-002 structure/link, and corrected semantic TC-003 source/terminology/hygiene checks; no mandatory test remains Not Run."
+    - phase: human_verification
+      result: approve
+      summary: "The Human explicitly approved the final eight-profile taxonomy and rule granularity for the identified HEAD plus AO-PROFILES-001 working tree; no non-applicable runtime, UI, database, packaging, or performance evidence was claimed."

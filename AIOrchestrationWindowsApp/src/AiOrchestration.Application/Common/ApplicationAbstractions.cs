@@ -42,6 +42,11 @@ public sealed class WorkLeaseLostException(string message) : Exception(message);
 
 public sealed class RunTransitionConflictException(string message) : Exception(message);
 
+public sealed class PlannerConflictException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
 public sealed class TaskAttemptConflictException(string message) : Exception(message);
 
 public sealed class RunOutcomeConflictException(string code, string message) : Exception(message)
@@ -55,3 +60,10 @@ public sealed class CriticReviewConflictException(string code, string message) :
 }
 
 public sealed class CriticResultSchemaException(string message) : Exception(message);
+
+public sealed class VerificationConflictException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
+public sealed class VerificationResultSchemaException(string message) : Exception(message);

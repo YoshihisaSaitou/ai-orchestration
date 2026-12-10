@@ -129,6 +129,8 @@ DB pathをCommand line、Log、public errorへ記録しない。SQLite CLIや任
 
 - WinUI 3 AppのDeploy/Debugに必要なDeveloper Modeを有効にする。
 - Desktop、Host、Workerの複数Process起動Profileを用意する。
+- Visual Studioの`Debug | x64`では`Desktop (Unpackaged Debug)`を使用する。この構成はWindows App SDKと.NETをself-containedで出力し、MSIX用Deployment Managerを起動しない。`Desktop (Package - Release only)`は`Release | x64`のMSIX配置確認に限定し、Debug構成では選択しない。
+- Debug成果物の`WindowsPackageType`は`None`、`WindowsAppSDKSelfContained`と`SelfContained`は`true`でなければならない。`Desktop (Unpackaged Debug)`で`DeploymentInitializeOptions`またはDeployment ManagerのCOM例外が出た場合は、古いMSIX構成のDesktopプロセスを終了してClean/Rebuildし、選択中の構成と起動Profileを再確認する。
 - DebugでもProduction Model/External write Credentialを使用しない。
 - Model Tool/External APIはTest account、Mock、Read-only credentialを優先する。
 
@@ -627,9 +629,9 @@ OpenAI互換Adapterの診断では、Base URLがIP literalの`127.0.0.1`また�
 
 認証またはLifecycle障害の切り分けでは、Key値を表示せず、Key fileの存在/Current-user ACL/Size、Runtimeの正確なProcess ownership、Loopback listener、401/403の安全なCode、CORS Response header、停止後のProcess/listener/Key file不在だけを記録する。停止時は他Processを名前で一括終了せず、Supervisorが保持する正確なProcess handle/treeだけを対象にする。Crashで古いKey fileが残っても新規起動は再利用せず、新しいKeyを生成し、旧Processが不在であることを確認してから対象Fileだけを除去する。
 
-#### 17.4.2 Explicit Worker generation configuration
+#### 17.4.2 Explicit Worker generation and Verifier configuration
 
-Worker生成は既定OFFである。Operatorが承認済みRuntime/Model fileを用意した場合だけ、Worker Processへ次の.NET Configuration Key（Environment variableでは`:`を`__`へ置換）を明示する。
+Task Worker生成、Planner生成、Critic生成はすべて既定OFFである。Operatorが承認済みRuntime/Model fileを用意した場合だけ、Worker Processへ次の.NET Configuration Key（Environment variableでは`:`を`__`へ置換）を明示する。
 
 | Key | Required/default | Constraint |
 |---|---|---|
@@ -637,6 +639,15 @@ Worker生成は既定OFFである。Operatorが承認済みRuntime/Model fileを
 | `OrchestrationWorker:Generation:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
 | `OrchestrationWorker:Generation:MaxOutputTokens` | `2048` | 1..8192 |
 | `OrchestrationWorker:Generation:TimeoutSeconds` | `120` | 1..300 |
+| `OrchestrationWorker:Planner:Enabled` | `false` | `true`の場合だけ`planning` RunでPlannerを呼ぶ |
+| `OrchestrationWorker:Planner:ModelId` | Enabled時必須 | 1..200文字、Control characterなし。Task生成もEnabledなら同一Model ID必須 |
+| `OrchestrationWorker:Planner:MaxOutputTokens` | `4096` | 1..8192 |
+| `OrchestrationWorker:Planner:TimeoutSeconds` | `120` | 初回と最大1回の修復を含む1..300秒の総Deadline |
+| `OrchestrationWorker:Critic:Enabled` | `false` | `true`の場合だけ`run.review.v1`を取得してCriticを呼ぶ |
+| `OrchestrationWorker:Critic:ModelId` | Enabled時必須 | 1..200文字、Control characterなし。同一Processの他生成RoleもEnabledなら同一Model ID必須 |
+| `OrchestrationWorker:Critic:MaxOutputTokens` | `2048` | 1..8192 |
+| `OrchestrationWorker:Critic:TimeoutSeconds` | `120` | 初回と最大1回の修復を含む1..300秒の総Deadline |
+| `OrchestrationWorker:Verifier:Enabled` | `false` | `true`の場合だけ決定論的Verifierが`run.verify.v1`を取得する。Model Runtime、Network、任意Commandは開始しない |
 | `OrchestrationWorker:Runtime:ExecutablePath` | Enabled時必須 | 承認済み`llama-server`の絶対File path |
 | `OrchestrationWorker:Runtime:ModelPath` | Enabled時必須 | 検証済みModelの絶対File path |
 | `OrchestrationWorker:Runtime:CredentialDirectoryPath` | Current-user LOCALAPPDATA既定 | Current-user保護Key file directory |
@@ -646,7 +657,7 @@ Worker生成は既定OFFである。Operatorが承認済みRuntime/Model fileを
 | `OrchestrationWorker:Runtime:StartupTimeoutSeconds` | `30` | 1..300 |
 | `OrchestrationWorker:Runtime:ShutdownGraceSeconds` | `2` | 0..30 |
 
-Enabled時はSupervisorがProcess/key fileを所有し、認証済みProbeが成功してからWorker Queueを開始する。設定不正、Process開始失敗、Probe timeoutではTaskを取得せずWorkerを終了Code 1で停止し、Key値・Prompt・出力・Pathを標準Errorへ出さない。Enabled=falseではRuntimeを起動せず、`executing` Runを取得した場合もTask Attemptを開始しない。
+Task/Planner/CriticのいずれかをEnabledにした場合はSupervisorが1つのProcess/key fileを所有し、認証済みProbeが成功してからWorker Queueを開始する。同一Processで有効なTask/Planner/Critic生成は同一Model IDを使用する。VerifierだけのEnabledではSupervisorを起動せず、Model/Network/Command設定を要求しない。設定不正、Process開始失敗、Probe timeoutではworkを取得せずWorkerを終了Code 1で停止し、Key値・Prompt・出力・Pathを標準Errorへ出さない。Critic=falseのWorkerは`run.review.v1`、Verifier=falseのWorkerは`run.verify.v1`を取得しない。それぞれだけを有効化した専用Processは対応workだけを取得できる。
 
 ### 17.5 Run stuck
 
@@ -655,7 +666,7 @@ Enabled時はSupervisorがProcess/key fileを所有し、認証済みProbeが成
 3. External writeの結果不明状態を確認する。
 4. `accepted`のまま有効Leaseがない場合は、Queue backlog、`available_at`、attempt上限、Worker認証/接続を確認する。
 5. Lease expiredなら同じwork itemを別Workerが再取得できることと、既存`routing` Event/Outboxが重複しないことを確認してRecovery policyを適用する。
-6. `planning`で停止している場合はPlanner Runtime未実装/UnavailableかPlan validation拒否かを区別し、Plan行やTask行を手動作成しない。
+6. `planning`で停止している場合はPlanner Enabled/Runtime health/Lease、`planner-context-v1`、最大1回の修復、Plan validation拒否を区別し、Plan行やTask行を手動作成しない。`PLANNER_INVALID_OUTPUT`, `PLANNER_RUNTIME_FAILED`, `PLANNER_REASONING_MODE_UNSUPPORTED`で失敗済みならPrompt/出力本文ではなく安全なCodeとRun Eventで切り分ける。
 7. `executing`でTask attemptがない場合はPlan commit後Response断または後続未実装境界を確認し、同じCanonical Plan hashだけがReplayされ、Plan/Task/Event/Outbox件数が増えないことを確認する。
 8. running Task Attemptがある場合はRun work LeaseとAttempt Lease/Ownerを照合する。両方が失効していれば同じAttempt ID/numberを再取得し、新しいAttemptや重複Eventを作らないことを確認する。
 9. failed Attempt後にTaskが`ready`なら`attempt_count < max_attempts`、Taskが`failed`なら上限到達であることを確認する。成功TaskのDependentは全Dependency成功後だけ`ready`になる。
@@ -664,16 +675,19 @@ Enabled時はSupervisorがProcess/key fileを所有し、認証済みProbeが成
 12. Owner不一致/失効後のLease更新を手動で上書きせず、`WORK_LEASE_LOST`を正常なOwnership喪失として扱う。
 13. Safeな場合のみRetryする。
 14. 非冪等Toolの二重実行可能性があればHuman reviewへ送る。
-15. Model生成中はRun work LeaseとAttempt Leaseが同じ期限へ更新されることを確認する。`WORK_LEASE_LOST`またはRun取消後に旧WorkerがTerminal commitしていないことを確認する。
+15. Model生成中はRun work LeaseとAttempt Leaseが同じ期限へ更新されることを確認する。生成成功・失敗・Cancellation・例外後に孤立したLease更新が残らず、`WORK_LEASE_LOST`またはRun取消後に旧WorkerがTerminal commitしていないことを確認する。Plannerの初回・修復User Messageは各32768文字以下であり、上限超過の依頼はRuntimeを呼ばず安全なPlanner失敗になることを確認する。
 16. Task取得がnullで全Task成功なら、DAG終端Taskが1件で、その最新成功Attemptが公開生成結果を持つことを確認する。複数終端や本文なしを手動選択・DB更新で回避しない。
 17. Outcome commit後は、成功時にexecute work=`completed`、Run=`criticizing`、Candidate参照1件、review work 1件、`answer.candidate.created.v1`から`run.phase.changed.v1`の順になっていることを確認する。失敗時はRun/work=`failed`、残Task取消、Candidate/review workなしを確認する。
 18. Outcome応答断は`app_run_task_outcomes`の同じCanonical hash/保存ResponseだけをReplayし、Candidate、Review work、Event、Outbox件数が増えないことを確認する。
-19. `criticizing`で停止している場合は`run.review.v1`のstate/Lease/attempt、Candidate source/hash、Run versionを確認し、Candidate本文やFinding instructionを通常Logへ出さない。
+19. `criticizing`で停止している場合はCritic Enabled/Runtime health、`run.review.v1`のstate/Lease/attempt、Candidate source/hash、Run version、Context合計上限、最大1回の修復を確認し、Candidate本文やraw出力、Finding instructionを通常Logへ出さない。`CRITIC_CONTEXT_TOO_LARGE`, `CRITIC_INVALID_OUTPUT`, `CRITIC_RUNTIME_FAILED`で失敗済みなら安全なCodeとRun Eventだけで切り分ける。
 20. Critic Contextは有効Review Lease所有者だけが取得し、元Request/Candidate/Task要件がEvent/Outbox/SSEへ混入していないことを確認する。
 21. Critic commit後は`critic.review.recorded.v1`がPhase/Failure Eventより先であることを確認する。Acceptedは`verifying`とverify work、修正要求はrevision count増加と`revising`/revision work、重大Safety拒否または予算枯渇はRun failedかつ次workなしでなければならない。
 22. Critic応答断または同時再送は`app_critic_reviews.review_hash/response_json`だけからReplayし、Review row、次work、Event、Outbox、revision countを増やさない。取消/Lease喪失後に手動DB更新でCommitを通さない。
 23. `MODEL_RUNTIME_NOT_CONFIGURED`ではModelを自動Download/Installせず、明示設定済みSupervisor/Model IDを確認する。`MODEL_REASONING_MODE_UNSUPPORTED`は`model_default`へ黙って変更しない。
 24. `task-generation-result-v1`成功時は公開出力が1..32768文字、`worker-task-text-v1`、非負Usage、Hash一致であることを確認し、本文をEvent/Outbox/SSE/診断Bundleへ複製しない。
+25. `verifying`で停止している場合はVerifier Enabled、`run.verify.v1`のstate/Lease/attempt、Candidate/source accepted Review/hash、Run versionを確認し、Candidate/Claim/Observed本文を通常Logへ出さない。
+26. Verifier commit後はBatch、Claim、Verificationが各1件、verify work=`completed`、Run=`judging`、judge work 1件、`verification.completed.v1`からPhase Eventの順であることを確認する。未対応候補は`not_run`のままとし、手動DB更新や別Tool実行で`verified`へ変えない。
+27. Verifier応答断または同時再送は`app_verification_batches.verification_hash/response_json`からReplayし、Batch、Claim、Verification、Judge work、Event、Outboxを増やさない。取消/Lease喪失後にCommitを通さない。
 
 ### 17.5 Outbox delivery does not progress
 
@@ -822,6 +836,7 @@ Physical deletionは対象Project、DB、Artifact、Model、Backupを個別に�
 - JPEG/PNG/WebPを検証してVLMへ入力し、不正/過大/非対応画像を推論前に拒否できる
 - Reasoning modeのON/OFF/Model defaultが機能し、内部Reasoningが外部へ露出しない
 - Chat Folder、System Prompt、Split View、編集Branch、途中再生成の履歴が保持される
+- Chat画面でLocal Hostに接続し、左の履歴をProject・Folder・会話名で検索して開く。新規Chatとフォルダー管理も左側から操作する。実行Profileを上部で選んで送信し、実行の詳細はRun Inspectorを開いて確認する。
 - CLI ChatのStreaming/Cancel/画像と、Redaction済みLog表示/追跡が機能する
 - OSログイン時自動起動をEnable/Disableでき、自動起動だけでModel/Network/Runを開始しない
 - Routing Policy Version、Decision/Outcome、Replay、Promotion/Rollbackが追跡できる
@@ -840,3 +855,20 @@ Physical deletionは対象Project、DB、Artifact、Model、Backupを個別に�
 - [Detailed design](detailed-design.md)
 - [Database design](database-design.md)
 - [API and external integration](api-and-external-integration-specification.md)
+
+実モデル Chat の起動プロファイルでは Verifier と Judge を有効にする。`verifying` と `judging` の後に `completed` と assistant 本文を確認する。失敗・取消では本文を公開しない。
+
+標準 3B の形式エラー調査では役割、finish reason、判定コードを区別する。採用は Host の採点・安全・検証ゲートに従う。開いた Chat に assistant 本文が表示され、Host に同じ Run の回答が1件あることを確認する。
+
+### モデル検索と公開GGUFの保存
+
+Local Hostを起動し、Desktopのサイドバーで「モデル検索」を開く。検索、並び替え、GGUF・メモリ目安の絞り込み、詳細のREADMEとライセンスの確認ができる。配布版を選び、利用条件を確認してダウンロードする。保存先は `%LOCALAPPDATA%\AiOrchestration\models` 配下で、成功時に具体的な場所を表示する。取得中はキャンセル可能。通信失敗は検索0件と区別して表示する。限定公開モデルにはアクセス権が必要。端末のメモリ目安はモデル実行の保証ではない。
+
+チャット上部とモデル検索の「利用中モデル」で、WorkerがロードしたGGUFとモデルIDを確認できる。未確認が続く場合、Host・Orchestrator Worker・Desktopが同じ更新版かを確認する。配信先を制限するネットワークでは Hugging Face の [公式配信先一覧](https://huggingface.co/docs/hub/models-downloading) のHTTPSダウンロード経路を確認する。
+
+
+### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
+
+「モデル検索」の「ダウンロード済みモデル」でモデルを選び「このモデルを利用」を押す。起動設定のモデルにも戻せる。切り替え結果と上部の利用中モデルを確認する。会話を開き、会話設定から「タイトルを変更」または「チャットを削除」を選ぶ。削除は履歴から取り除き、実行の記録は保持する。
+
+ファイル名などでmmprojと識別されるGGUFは画像用の補助ファイルです。保存済み一覧で補助ファイルと表示される場合は、同じ配布元の本体GGUFを検索して保存し、本体を選択してください。

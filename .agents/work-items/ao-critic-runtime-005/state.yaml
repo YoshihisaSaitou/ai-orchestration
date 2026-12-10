@@ -1,0 +1,326 @@
+work_item_id: AO-CRITIC-RUNTIME-005
+summary: "Integrate bounded local Critic Runtime generation with the existing critic-context-v1 and critic-result-v1 durable review boundary"
+status: done
+current_phase: human_verification
+current_role: human
+
+initiated_by:
+  type: explicit_human_request
+  decision: "Implement Critic Runtime integration as the next feature."
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes:
+    - "Preserve the completed AO-PLANNER-RUNTIME-004 slice and all unrelated working-tree changes."
+
+profiles:
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-api.md
+  - .agents/profiles/local-model-runtime.md
+  - .agents/profiles/agent-orchestration.md
+  - .agents/profiles/sqlite-local-storage.md
+spec_refs:
+  - docs/requirements-specification.md
+  - docs/basic-design.md
+  - docs/detailed-design.md
+  - docs/database-design.md
+  - docs/api-and-external-integration-specification.md
+  - docs/operations-and-maintenance-guide.md
+  - docs/adr/adr-002-durable-workflow-engine.md
+  - docs/adr/adr-003-local-model-runtime-adapter.md
+requirements:
+  - AO-CRITIC-REQ-001
+  - FR-AGT-014
+  - FR-AGT-016
+acceptance_criteria:
+  - AO-CRITIC-AC-001
+  - AO-CRITIC-AC-002
+  - AO-CRITIC-AC-003
+  - AO-CRITIC-AC-004
+  - AO-CRITIC-AC-005
+  - AC-036
+acceptance_criteria_details:
+  AO-CRITIC-AC-001: "A Critic-enabled Worker acquires run.review.v1, obtains protected critic-context-v1, renews the Review Lease during one bounded local generation, validates strict critic-result-v1, and commits through the existing Host authority."
+  AO-CRITIC-AC-002: "The first structurally invalid output receives at most one repair generation within the same total deadline and Lease; a second invalid output fails durably with CRITIC_INVALID_OUTPUT without a Critique or next work."
+  AO-CRITIC-AC-003: "Each Runtime message is at most 32768 characters, the initial message set is at most 64 messages and 98304 characters, output is at most 32768 characters, and an oversized Context fails before Runtime invocation with CRITIC_CONTEXT_TOO_LARGE."
+  AO-CRITIC-AC-004: "Normalized Runtime failure commits CRITIC_RUNTIME_FAILED once, while cancellation, Lease loss, Worker stop, and restart cancel in-flight generation and prevent stale result or failure commits; identical committed result/failure replay does not duplicate durable state."
+  AO-CRITIC-AC-005: "Critic generation is independently opt-in; one Worker process requires identical Model IDs for all enabled generation roles, a Critic-only process acquires only Review work, and protected Context, raw output, findings, prompts, secrets, and private reasoning never enter public events or logs."
+test_ids:
+  - AO-CRITIC-TC-001
+  - AO-CRITIC-TC-002
+  - AO-CRITIC-TC-003
+  - AO-CRITIC-TC-004
+  - AO-CRITIC-TC-005
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+  reason: "The current normative documents explicitly exclude Critic Model invocation and schema repair from the implemented Critic boundary."
+  status: complete
+  updated_docs:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+
+decisions_needed: []
+risks:
+  - "Untrusted model output must not bypass critic-result-v1 validation or durable review transition rules."
+  - "Lease loss, cancellation, restart, or duplicate delivery must not permit stale or duplicate Critic commits."
+  - "Protected request, candidate, requirements, raw model output, secrets, and private reasoning must not enter public events or logs."
+
+phase_tasks:
+  specification:
+    - id: SPEC-CRITIC-001
+      status: complete
+      description: "Discover repository context and define bounded Critic Runtime generation, validation, repair, lifecycle, configuration, privacy, and evidence requirements"
+  implementation:
+    - id: IMP-CRITIC-001
+      status: complete
+      description: "Implement strict Critic generation, bounded repair, dedicated durable failure commit, Worker acquisition/lifecycle integration, and explicit configuration"
+  review:
+    - id: REV-CRITIC-001
+      status: complete
+      description: "Independently verify Critic validation, privacy, Lease/cancellation/replay, failure semantics, configuration, and sibling Planner/Task paths"
+  test:
+    - id: TEST-CRITIC-001
+      status: complete
+      description: "Execute normal, repair, limit, Runtime failure, cancellation, Lease loss, replay, restart, privacy, and configuration scenarios"
+  human_verification:
+    - id: HUM-CRITIC-001
+      status: complete
+      description: "Verify an explicitly configured real local Critic advances a Run from criticizing to verifying or revising without manual Critic API use"
+
+findings:
+  - id: RV-CRITIC-001
+    severity: Medium
+    location: "AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticGenerationExecutor.cs"
+    violated_requirement: "AO-CRITIC-AC-003, AC-036, detailed-design.md 10.4.1.1 exact Context boundaries"
+    scenario: "The implementation reserved repair capacity by rejecting an initial Context above 62 messages or 98000 characters even though the approved contract permits up to 64 messages and 98304 characters."
+    required_outcome: "Accept the exact approved initial bounds, replace rather than append the final instruction during repair, and include invalid output only within the Runtime 64-message/131072-character total limit."
+    status: verified_fixed
+    verification_evidence: "Exact 98304-character initial Context now remains repairable; repair replaces the final instruction and bounds optional invalid output so every message, count, and 131072-character Runtime total remain within contract. Seven Critic generation tests passed."
+defects: []
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "repair-capacity reservation silently narrowed the approved initial Critic Context boundary"
+
+implementation_evidence:
+  changed_files:
+    - .agents/work-items/ao-critic-runtime-005/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ICriticReviewRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticReviewService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Properties/launchSettings.json
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Domain.Tests/RunExecutionTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/CriticGenerationExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerRuntimeIntegrationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+  commands:
+    - "dotnet build AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-build --filter Critic scenarios"
+    - "dotnet test AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-build"
+    - "dotnet build AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --no-build"
+    - "git diff --check for AO-CRITIC-RUNTIME-005 scoped tracked files and rg trailing-whitespace check for new files"
+  test_results:
+    - id: AO-CRITIC-TC-001
+      result: pass
+      evidence: "Valid strict output committed automatically from run.review.v1 through the existing Critic authority; end-to-end fake Runtime advanced the Run to verifying without manual Critic API use."
+    - id: AO-CRITIC-TC-002
+      result: pass
+      evidence: "Invalid first output received exactly one repair with the same deadline; a second invalid output returned CRITIC_INVALID_OUTPUT."
+    - id: AO-CRITIC-TC-003
+      result: pass
+      evidence: "Per-message/output and aggregate Context limits were enforced; oversized Context returned CRITIC_CONTEXT_TOO_LARGE before Runtime invocation."
+    - id: AO-CRITIC-TC-004
+      result: pass
+      evidence: "Runtime errors normalized to CRITIC_RUNTIME_FAILED; cancellation propagated; durable failure and identical replay produced one terminal transition with no Critique or next work."
+    - id: AO-CRITIC-TC-005
+      result: pass
+      evidence: "Critic-only acquisition uses run.review.v1, disabled Critic preserves default execute-only behavior, enabled roles require one Model ID, and public failure/Event/Log assertions exclude protected content."
+    - id: targeted-critic-tests
+      result: pass
+      evidence: "8 passed, 0 failed, 0 skipped."
+    - id: integration-suite
+      result: pass
+      evidence: "109 passed, 0 failed, 1 existing real managed Runtime test skipped."
+    - id: full-solution-build
+      result: pass
+      evidence: ".NET SDK 10.0.400; 0 warnings and 0 errors."
+    - id: full-solution-tests
+      result: pass
+      evidence: "168 passed, 0 failed, 1 existing hardware/environment-dependent real Runtime test skipped after the exact-boundary correction."
+  transition_matrix_refs:
+    - "criticizing + queued/expired run.review.v1 + Critic-enabled acquisition -> review work running with Lease; Run unchanged"
+    - "criticizing + valid Review Lease + valid generated accepted/revision_required/rejected -> existing atomic Critic review transition and exact replay authority"
+    - "criticizing + valid Review Lease + context_too_large/invalid_output/runtime_failed -> Run failed + review work failed + one run.failed.v1/Event Outbox transaction; no Critique or next work"
+    - "generation in flight + cancellation/Lease loss/Worker stop -> Runtime cancellation and no result/failure commit; expired work may be reacquired"
+    - "failure response lost + same code/current-or-prior version -> stored terminal Run replay; different code or stale scope -> conflict without duplicate Event/Outbox"
+    - "review result response lost -> existing app_critic_reviews hash/response exact replay; restart before commit regenerates only after Lease expiry"
+  known_limitations:
+    - "Fake Runtime tests prove contracts and lifecycle, not real-model Critic judgment quality."
+    - "Revision execution, Verifier, Judge, final-answer publication, and signed Release MSIX verification remain outside this work item."
+
+corrective_implementation_evidence:
+  finding: RV-CRITIC-001
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/CriticGenerationExecutorTests.cs
+  commands:
+    - "dotnet build AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-build --filter FullyQualifiedName~CriticGenerationExecutorTests"
+  results:
+    - "Build passed with 0 warnings and 0 errors."
+    - "Seven Critic generation tests passed, including exact 98304 initial and bounded repair total coverage."
+
+review_evidence:
+  reviewed_revision: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the scoped AO-CRITIC-RUNTIME-005 working-tree changes"
+  documentation_checked:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-002-durable-workflow-engine.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+  findings:
+    - "RV-CRITIC-001 Medium: verified fixed; the exact approved initial Context bounds are accepted and repair remains within the separate Runtime total limits."
+    - "No remaining Critical, High, or Medium findings in the scoped Critic Runtime integration."
+  checks:
+    - "Result and failure races remain Host-authoritative and transactional; only one valid Lease-bound commit can win."
+    - "Cancellation, Lease loss, Worker stop, and restart paths do not commit stale generated output or synthesized failure."
+    - "Exact result/failure replay is idempotent while mismatched replay conflicts without duplicate Event, Outbox, Critique, or next work."
+    - "Critic opt-in acquisition and shared-process Model ID validation preserve the Planner/Task defaults and dedicated Critic-only deployment path."
+    - "Public events and safe logs contain failure codes and identifiers only; protected Context, raw output, findings, prompt, and reasoning remain excluded."
+    - "Affected normative documents and ADRs agree with the implemented boundary and explicit exclusions."
+    - "Scoped git diff --check passed; launchSettings.json parsed successfully."
+    - "Full solution build passed with 0 warnings and 0 errors; full solution tests passed 168 with 1 existing real Runtime test skipped."
+  recommendation: pass_to_test
+
+test_evidence:
+  build_identity: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the scoped AO-CRITIC-RUNTIME-005 working-tree changes"
+  executed_at: "2026-09-01T15:51:34+09:00"
+  tester: codex_test_role
+  environment:
+    - "Windows NT 10.0.26200.0"
+    - ".NET SDK 10.0.400"
+    - "Debug net10.0/net10.0-windows build; fake in-process Runtime for deterministic Critic output and failure injection"
+    - "launchSettings.json: Critic enabled, ModelId human-planner-model, MaxOutputTokens 1024, TimeoutSeconds 120; enabled Planner/Generation/Critic Model IDs match"
+  commands:
+    - "dotnet build AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --no-restore"
+    - "dotnet test AIOrchestrationWindowsApp\\AIOrchestrationWindowsApp.slnx --no-build"
+    - "dotnet test AIOrchestrationWindowsApp\\tests\\AiOrchestration.Integration.Tests\\AiOrchestration.Integration.Tests.csproj --no-build --filter FullyQualifiedName~Critic"
+    - "dotnet test AIOrchestrationWindowsApp\\tests\\AiOrchestration.Domain.Tests\\AiOrchestration.Domain.Tests.csproj --no-build --filter FullyQualifiedName~CriticGenerationFailure"
+    - "Parse launchSettings.json and compare enabled Planner/Generation/Critic Model IDs"
+  results:
+    - id: AO-CRITIC-TC-001
+      links: [AO-CRITIC-REQ-001, AO-CRITIC-AC-001, FR-AGT-014]
+      expected: "A Critic-enabled Worker acquires Review work and commits valid strict output through the Host authority."
+      actual: "The fake Runtime end-to-end Worker scenario completed run.review.v1 and advanced the Run to verifying without manual Critic API use."
+      result: pass
+    - id: AO-CRITIC-TC-002
+      links: [AO-CRITIC-AC-002, FR-AGT-016]
+      expected: "Only one repair is attempted under the same deadline; a second invalid output fails safely."
+      actual: "One-repair, same-deadline, and second-invalid CRITIC_INVALID_OUTPUT assertions passed."
+      result: pass
+    - id: AO-CRITIC-TC-003
+      links: [AO-CRITIC-AC-003, AC-036]
+      expected: "Exact approved message/Context/output boundaries are enforced without invoking Runtime for oversized initial Context."
+      actual: "The exact 98304-character initial boundary remained repairable; per-message, 64-message, 131072 Runtime-total, and pre-invocation oversize assertions passed."
+      result: pass
+    - id: AO-CRITIC-TC-004
+      links: [AO-CRITIC-AC-004, FR-AGT-016]
+      expected: "Runtime failure, cancellation, Lease loss, restart, and replay preserve one authoritative durable result."
+      actual: "Normalized Runtime failure, cancellation propagation, atomic failure/no-next-work, exact failure/result replay, and result replay after Host restart passed."
+      result: pass
+    - id: AO-CRITIC-TC-005
+      links: [AO-CRITIC-AC-005, FR-AGT-014]
+      expected: "Critic remains opt-in/configurable and protected content is absent from public events and safe logs."
+      actual: "Critic-only/default acquisition, Model ID configuration, and protected-content exclusion assertions passed."
+      result: pass
+    - id: focused-integration
+      result: pass
+      actual: "13 Critic-named integration tests passed; 0 failed; 0 skipped."
+    - id: focused-domain
+      result: pass
+      actual: "4 Critic generation terminal-reason domain tests passed; 0 failed; 0 skipped."
+    - id: full-solution-build
+      result: pass
+      actual: "0 warnings; 0 errors."
+    - id: full-solution-tests
+      result: pass
+      actual: "168 passed; 0 failed; 1 existing RealManagedRuntime test skipped."
+  mandatory_not_run:
+    - id: HUM-CRITIC-001
+      result: not_run
+      reason: "Real local-model Critic judgment quality and the visible criticizing-to-verifying/revising experience require Human judgment; fake Runtime evidence proves contracts and lifecycle only."
+    - id: REAL-MANAGED-RUNTIME-EXISTING
+      result: not_run
+      reason: "The existing RealManagedRuntimeRequiresAuthenticationRestrictsCorsAndStopsCleanly environment-dependent test remained skipped by its established harness; it is not counted as a pass."
+
+human_evidence:
+  release_candidate: "ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the scoped AO-CRITIC-RUNTIME-005 working-tree changes"
+  observed_at: "2026-09-01T16:21:54+09:00"
+  environments:
+    - "Windows NT 10.0.26200.0; unpackaged x64 Debug Desktop; Production Local Host; Development Orchestrator Worker"
+    - "llama.cpp b10715 CPU x64 with Qwen2.5-0.5B-Instruct Q4_K_M; configured Planner/Task/Critic ModelId human-planner-model"
+    - "Existing unrelated listener on 127.0.0.1:18080 was preserved; the verification Worker used isolated port 18081."
+  measurements: []
+  observations:
+    - "Desktop connected safely to the Local Host and created a local verification Chat without manual Critic API use."
+    - "Run run_01a05bd4bb6d7ea287bb60220e4d6126 completed Planner and Task generation, reached criticizing, then safely failed with CRITIC_INVALID_OUTPUT after bounded repair; UI displayed failure and Worker logs excluded protected Context/output."
+    - "Run run_01a05bd79600721f9e5b03e7b7263cfe completed Planner and Task generation, reached criticizing, then the real Critic durably committed accepted with critic-review-v1 and advanced the Run to verifying; Desktop displayed Review・検証中 at event sequence 10."
+    - "No protected Candidate content, raw Critic output, Finding text, Prompt body, secrets, or private reasoning appeared in the observed Worker logs."
+    - "The verification Desktop, Worker, Worker-owned llama-server on port 18081, and Local Host were stopped in order; no 18081 or Host listener remained, and the pre-existing 18080 process was not changed."
+  negative_observations:
+    - "The first Worker start could not become healthy because a pre-existing unrelated llama-server already occupied the configured default port 18080; retry on isolated port 18081 succeeded."
+    - "One of two newly submitted representative Runs ended with CRITIC_INVALID_OUTPUT on the 0.5B model; safe failure behavior worked, but real-model schema reliability is not 100% in this small sample."
+  decision: "Approve"
+  approver: "Human (explicit user approval)"
+  approved_at: "2026-09-01T16:48:58+09:00"
+  rationale: "The Human explicitly approved completion after reviewing the recorded real local Runtime evidence. Approval covers the identified HEAD plus scoped AO-CRITIC-RUNTIME-005 working tree, the observed criticizing-to-verifying accepted path, safe CRITIC_INVALID_OUTPUT behavior, protected-content exclusion, and orderly verification-process cleanup. The pre-existing unrelated port-18080 listener and the existing skipped RealManagedRuntime harness case remain historical/environment evidence and are not rewritten as Pass."
+
+handoff:
+  from_role: human
+  to_role: none
+  gate_result: approve
+  evidence_refs:
+    - .agents/work-items/ao-critic-runtime-005/state.yaml
+  unresolved: []
+  first_next_action: "No further action is required for the approved AO-CRITIC-RUNTIME-005 slice. Any Verifier, Judge, Revision execution, final-answer publication, or model-quality improvement should start as a separately scoped work item through Specification."
+
+progress_reporting:
+  current: "Human approved and completed AO-CRITIC-RUNTIME-005 on 2026-09-01 for HEAD ed6f8babcbe3f10547c1966c425251c3a260c9e6 plus the scoped working tree; the real local Critic advanced one Run from criticizing to verifying, safely failed another with CRITIC_INVALID_OUTPUT, kept protected content out of observed logs, and all verification processes were cleaned up."

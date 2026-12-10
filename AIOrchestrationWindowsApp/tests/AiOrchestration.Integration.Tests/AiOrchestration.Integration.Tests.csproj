@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\AiOrchestration.Infrastructure.Models\AiOrchestration.Infrastructure.Models.csproj" />
     <ProjectReference Include="..\..\src\AiOrchestration.Infrastructure.Persistence\AiOrchestration.Infrastructure.Persistence.csproj" />
     <ProjectReference Include="..\..\src\AiOrchestration.Orchestrator.Worker\AiOrchestration.Orchestrator.Worker.csproj" />
+    <ProjectReference Include="..\..\src\AiOrchestration.Presentation\AiOrchestration.Presentation.csproj" />
     <ProjectReference Include="..\..\src\AiOrchestration.Runtime.Compatibility\AiOrchestration.Runtime.Compatibility.csproj" />
   </ItemGroup>
 

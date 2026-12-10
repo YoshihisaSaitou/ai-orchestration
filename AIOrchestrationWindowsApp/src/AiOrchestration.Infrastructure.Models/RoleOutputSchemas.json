@@ -1,0 +1,119 @@
+{
+  "Planner": {
+    "type": "object",
+    "properties": {
+      "plan_schema_version": {
+        "const": "task-plan-v1"
+      },
+      "tasks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "task_key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "type": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "title": { "type": "string" },
+            "objective": { "type": "string" },
+            "dependencies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]+$"
+              },
+              "minItems": 0,
+              "maxItems": 11
+            },
+            "required_capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]+$"
+              },
+              "minItems": 0,
+              "maxItems": 16
+            },
+            "acceptance_criteria": {
+              "type": "array",
+              "items": { "type": "string" },
+              "minItems": 1,
+              "maxItems": 16
+            },
+            "risk_level": {
+              "enum": ["low", "medium", "high", "critical"]
+            },
+            "max_attempts": {
+              "enum": [1, 2]
+            }
+          },
+          "required": ["task_key", "type", "title", "objective", "dependencies", "required_capabilities", "acceptance_criteria", "risk_level", "max_attempts"],
+          "additionalProperties": false
+        },
+        "minItems": 1,
+        "maxItems": 12
+      }
+    },
+    "required": ["plan_schema_version", "tasks"],
+    "additionalProperties": false
+  },
+  "Critic": {
+    "type": "object",
+    "properties": {
+      "result_schema_version": {
+        "const": "critic-result-v1"
+      },
+      "decision": {
+        "enum": ["accepted", "revision_required", "rejected"]
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "finding_key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "category": {
+              "enum": ["requirement", "factual", "logical", "format", "safety"]
+            },
+            "severity": {
+              "enum": ["info", "warning", "blocking", "critical"]
+            },
+            "code": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "evidence_gap": { "type": "boolean" },
+            "revision_instruction": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": ["finding_key", "category", "severity", "code", "evidence_gap", "revision_instruction"],
+          "additionalProperties": false
+        },
+        "minItems": 1,
+        "maxItems": 16
+      }
+    },
+    "required": ["result_schema_version", "decision", "findings"],
+    "additionalProperties": false
+  },
+  "Judge": {
+    "type": "object",
+    "properties": {
+      "coverage": { "type": "number" },
+      "support": { "type": "number" },
+      "consistency": { "type": "number" },
+      "format": { "type": "boolean" },
+      "safety": { "type": "boolean" }
+    },
+    "required": ["coverage", "support", "consistency", "format", "safety"],
+    "additionalProperties": false
+  }
+}

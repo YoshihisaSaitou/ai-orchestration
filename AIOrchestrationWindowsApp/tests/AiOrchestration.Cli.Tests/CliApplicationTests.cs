@@ -311,6 +311,8 @@ public sealed class CliApplicationTests
 
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
+        public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) => throw new NotSupportedException();
+        public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token) => throw new NotSupportedException();
         private readonly DateTimeOffset _now = new(2026, 8, 26, 0, 0, 0, TimeSpan.Zero);
         private int _runNumber;
 
@@ -344,6 +346,9 @@ public sealed class CliApplicationTests
 
         public bool WaitForLogCancellation { get; set; }
 
+        public Task<LocalApiResponse<ChatHistoryPageV1>> ListHistoryAsync(string? cursor, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LocalApiResponse<ChatHistoryPageV1>(new([], null), null, null));
+
         public Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
             CreateProjectRequestV1 request,
             string idempotencyKey,
@@ -355,6 +360,9 @@ public sealed class CliApplicationTests
             string idempotencyKey,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(Response(CreateChat(projectId)));
+
+        public Task<LocalApiResponse<ChatRunContextV1>> GetChatRunContextAsync(string chatId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
 
         public Task<LocalApiResponse<ChatResponseV1>> GetChatAsync(
             string chatId,

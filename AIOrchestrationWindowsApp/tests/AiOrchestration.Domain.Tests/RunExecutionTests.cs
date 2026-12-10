@@ -77,6 +77,73 @@ public sealed class RunExecutionTests
         Assert.Equal(Now.AddMinutes(3), run.UpdatedAt);
     }
 
+    [Fact]
+    public void PlannerFailureTerminatesOnlyPlanningRunWithAllowedReason()
+    {
+        var run = CreateRun();
+        run.StartRouting(Now.AddMinutes(1));
+        run.ApplyRoutingDecision("rtd_plan_failure", RouteKind.Complex, Now.AddMinutes(2));
+
+        run.FailPlanning("planner_invalid_output", Now.AddMinutes(3));
+
+        Assert.Equal(RunState.Failed, run.State);
+        Assert.Equal("planner_invalid_output", run.CompletionReason);
+        Assert.Equal(Now.AddMinutes(3), run.CompletedAt);
+        Assert.Equal(3, run.Version);
+    }
+
+    [Theory]
+    [InlineData("critic_context_too_large")]
+    [InlineData("critic_invalid_output")]
+    [InlineData("critic_runtime_failed")]
+    public void CriticGenerationFailureTerminatesOnlyCriticizingRunWithAllowedReason(string reason)
+    {
+        var run = CreateRun();
+        run.StartRouting(Now.AddMinutes(1));
+        run.ApplyRoutingDecision("rtd_critic_failure", RouteKind.Complex, Now.AddMinutes(2));
+        run.AcceptPlan(Now.AddMinutes(3));
+        run.StartCriticizing(Now.AddMinutes(4));
+
+        run.FailCriticGeneration(reason, Now.AddMinutes(5));
+
+        Assert.Equal(RunState.Failed, run.State);
+        Assert.Equal(reason, run.CompletionReason);
+        Assert.Equal(Now.AddMinutes(5), run.CompletedAt);
+        Assert.Equal(5, run.Version);
+    }
+
+    [Fact]
+    public void CriticGenerationFailureRejectsUnapprovedReason()
+    {
+        var run = CreateRun();
+        run.StartRouting(Now.AddMinutes(1));
+        run.ApplyRoutingDecision("rtd_critic_failure_invalid", RouteKind.Complex, Now.AddMinutes(2));
+        run.AcceptPlan(Now.AddMinutes(3));
+        run.StartCriticizing(Now.AddMinutes(4));
+
+        Assert.Throws<ArgumentException>(() => run.FailCriticGeneration("critic_rejected", Now.AddMinutes(5)));
+        Assert.Equal(RunState.Criticizing, run.State);
+        Assert.Equal(4, run.Version);
+    }
+
+    [Fact]
+    public void CompletedVerificationMovesOnlyVerifyingRunToJudging()
+    {
+        var run = CreateRun();
+        run.StartRouting(Now.AddMinutes(1));
+        run.ApplyRoutingDecision("rtd_verifier", RouteKind.Complex, Now.AddMinutes(2));
+        run.AcceptPlan(Now.AddMinutes(3));
+        run.StartCriticizing(Now.AddMinutes(4));
+        run.AcceptCritique(Now.AddMinutes(5));
+
+        run.CompleteVerification(Now.AddMinutes(6));
+
+        Assert.Equal(RunState.Judging, run.State);
+        Assert.Equal(6, run.Version);
+        Assert.Equal(Now.AddMinutes(6), run.UpdatedAt);
+        Assert.Throws<InvalidOperationException>(() => run.CompleteVerification(Now.AddMinutes(7)));
+    }
+
     private static RunExecution CreateRun() => RunExecution.Create(
         "run_test",
         "prj_test",

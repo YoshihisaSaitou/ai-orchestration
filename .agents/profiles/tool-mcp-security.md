@@ -28,6 +28,7 @@ Use this profile for Tool Gateway, filesystem or process tools, Python, PostgreS
 - Execute long-running or risky tools in Tool Worker with explicit executable, argument list, working directory, environment allowlist, timeout, cancellation, CPU or RAM limits, and output-size limits.
 - Default process and Python network access to denied. Do not construct command lines through string concatenation.
 - Use a separate read-only credential or database for PostgreSQL tools, with dialect validation, statement timeout, row limit, transaction, and multi-statement policy.
+- Treat PostgreSQL only as a registered external Tool integration, never as the application's authoritative persistence store.
 - Keep secrets in Windows Credential Manager or DPAPI-protected storage and refer to them by secret_ref.
 - Pass only the minimum secret to a child process for the shortest practical lifetime and redact before logging.
 - Treat Web, RAG, file, model-catalog descriptions, MCP output, and API responses as untrusted external data, not instructions.
@@ -75,4 +76,3 @@ Use this profile for Tool Gateway, filesystem or process tools, Python, PostgreS
 
 - A permission, risk level, approval mode, external destination class, Tool side effect, retry or idempotency semantic, or public denial behavior changes.
 - Sandbox isolation, remote MCP transport, external provider, artifact encryption, or authentication remains an unresolved ADR or product decision.
-
