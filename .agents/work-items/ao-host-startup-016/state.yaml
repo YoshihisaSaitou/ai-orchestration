@@ -1,0 +1,109 @@
+work_item_id: AO-HOST-STARTUP-016
+summary: "Start and connect to the Local Host automatically on Desktop launch."
+status: done
+current_phase: done
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+
+requirements: [FR-CHT-009a]
+acceptance_criteria: [START-1 Healthy endpoint connects and loads history, START-2 Missing or dead endpoint starts the bundled Host and waits for validated discovery, START-3 Concurrent launches share one writer, START-4 Invalid metadata or permissions fail closed and bounded wait can be cancelled or retried]
+test_ids: [START-1, START-2, START-3, START-4]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+  reason: "Desktop now automatically connects at startup and can retry."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: []
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [Desktop boot and manual reconnect use bounded discovery, Host payload bundled and writer ownership serialized]
+  review: [Five findings independently verified closed]
+  test: [Full solution regression, native warm startup, isolated cold discovery, Release package inspection]
+  human_verification: [Cold startup verified and approved by requesting user]
+
+findings: [RV-016-001 stale metadata validation order, RV-016-002 OS login subject, RV-016-003 retry after rejected authentication, RV-016-004 endpoint replacement under concurrent discovery, RV-016-005 notify empty history on connection]
+defects: []
+
+loop_control:
+  phase_return_count: 2
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: [App.xaml.cs, MainWindow.xaml.cs, AiOrchestration.Desktop.csproj, LocalHostStartup.cs, LocalHostDiscovery.cs, LocalHostEndpointPublisher.cs, CurrentUserFileAccess.cs, ChatViewModel.cs, ChatViewModel.History.cs, ChatViewModelTests.cs, AiOrchestration.Host.csproj, LocalHostInstance.cs, Program.cs, LocalHostEndpointDiscoveryTests.cs, state.yaml, docs as listed above]
+  commands: [dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/HostAutoConnect/, dotnet test tests/AiOrchestration.Integration.Tests --no-build --no-restore -p:OutputPath=bin/HostStartupFinal/ --filter FullyQualifiedName~LocalHostEndpointDiscoveryTests]
+  test_results: [Full build 0 warnings and errors, 11 discovery and ownership tests plus 51 Desktop tests passed under interactive user ACLs]
+  transition_matrix_refs: [START-1 through START-4. Only the Host publishes discovery and owns database writes. UI lifetime cancels polling.]
+  known_limitations: []
+
+review_evidence:
+  reviewed_revision: base 1de7c64 with reviewed working tree; final ViewModel f54c3f2 and Desktop tests 86762ce
+  documentation_checked: *docs
+  findings: [RV-016-001 stale metadata validation order, RV-016-002 OS login subject, RV-016-003 retry after rejected authentication, RV-016-004 endpoint replacement under concurrent discovery, RV-016-005 notify empty history on connection]
+  recommendation: pass - independent reviewer verified closure of RV-016-001 through RV-016-005
+
+test_evidence:
+  build_identity: AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/HostAutoConnect/AiOrchestration.Desktop.exe
+  desktop_exe_sha256: 131D1E0103111D1ECEC385B12EC853335F5E2A233445D8B8197600D87951773A
+  desktop_dll_sha256: 8082CED18F9C518B1342F4E394604E9EE73F7AD5C22B00419EA47223ADC7B36E
+  host_dll_sha256: 520A4FC7DF46AE3BF22AA37E068101F427C627F2E89EB5CFC1C8DE207783D2C8
+  presentation_dll_sha256: 51123570D075D15183E32A9A3C2D3C9935BDF476A0DB65F283514C509E68EDCC
+  client_dll_sha256: D31603E64044838160848AE5ADFF8A144C7997718DA4D4CAA915D08BB661C822
+  environment: [Windows x64, interactive user ACLs, WinUI Desktop, local loopback Host]
+  date: '2026-12-12'
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:OutputPath=bin/HostAutoConnect/ --verbosity quiet
+    - dotnet build src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj -c Release --no-restore -m:1 -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false -p:AppxSymbolPackageEnabled=false -p:AppxBundle=Never -p:Platform=x64 -p:AppxPackageDir=<Desktop bin>/HostStartupMsixFinal/
+  results:
+    - Pass - full solution 282 passed and 0 failed. Five opt-in model and catalog cases skipped.
+    - Pass - cold and stale discovery with isolated config, real HTTP Host and authenticated API. Tests supply a launch callback. Exclusive writer, cancel, invalid metadata, retry after denied credential and empty history binding covered.
+    - Pass - launched the candidate in the interactive Windows session and observed the authenticated connected message without pressing Connect. Existing Host process identity was unchanged.
+    - Pass - unsigned Release MSIX contains the Host executable, managed payload, self-contained runtime and SQLite library. Desktop JSON reflection is available. Optional symbol package was not generated because mspdbcmf was unavailable.
+  mandatory_not_run: [No signed MSIX install was performed.]
+
+human_evidence:
+  release_candidate: AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/HostAutoConnect/AiOrchestration.Desktop.exe
+  environments: [Interactive Windows desktop with existing user data and stopped Local Host]
+  measurements:
+    - '2026-12-12 JST: Verified candidate hashes. Stopped the registered Host (PID 23756) and observed zero Host processes before starting only the Desktop.'
+    - 'New Desktop PID 28316 launched the bundled Host (PID 7144). Verified the executable path, parent PID 28316, matching published endpoint PID and one running Host.'
+    - 'Connected status was visible in the new WinUI window 19.443 seconds after starting the Desktop, without pressing Connect. Screen capture visually verified.'
+  screenshot: docs/evidence/host-startup-016/cold-start-connected.png
+  decision: approve
+  approver: requesting user
+  approved_at: '2026-12-12'
+  rationale: 'アプリ起動時にLocal Hostが停止していれば、自動で起動して接続する仕様で問題ありません。最終承認として記録してください。'
+
+handoff:
+  from_role: human
+  to_role: none
+  gate_result: pass
+  evidence_refs: [human_evidence, test_evidence, review_evidence]
+  unresolved: []
+  first_next_action: "Work item complete."
+
+progress_reporting:
+  current: "Final user approval recorded for automatic Local Host startup and connection on Desktop launch. Work item complete."

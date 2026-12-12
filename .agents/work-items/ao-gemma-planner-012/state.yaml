@@ -1,0 +1,33 @@
+work_item_id: AO-GEMMA-PLANNER-012
+summary: Finish the first Gemma 4 E4B planning request within the existing deadline
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/local-model-runtime.md]
+spec_refs: [docs/requirements-specification.md, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+requirements: [FR-AGT-001, AC-035]
+acceptance_criteria: [P1 clamp managed Planner reasoning to min of 128 and half the requested total for the initial and repair requests, P2 preserve overall deadline and output limits and strict plan validation, P3 first Desktop user message after service restart receives a published Gemma 4 E4B response with a single Run]
+test_ids: [P1, P2, P3]
+documentation: {action: update, update_required: true, affected_docs: &docs [docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], updated_docs: *docs, reason: Specify managed Planner reasoning budget and shared deadline, status: complete}
+decisions_needed: []
+risks: [Runtime speed varies with system load and plan complexity]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Managed Planner request budget and transport tests], review: [Check role scope and validation boundaries], test: [Focused tests and restart and single native send during regression suite], human_verification: [Release decision]}
+findings: []
+defects: [P-1 Planner reached the generation deadline before publishing a task on the original first send]
+loop_control: {phase_return_count: 0, same_cause_failure_count: 0}
+implementation_evidence: {changed_files: [OpenAiCompatibleLocalModelRuntime.cs, OpenAiCompatibleLocalModelRuntimeTests.cs, PlannerGenerationExecutorTests.cs, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], build: 1de7c64 plus working tree in bin/GemmaPlanner, commands: ['dotnet build solution --no-restore -m:1 -p:OutputPath=bin/GemmaPlanner/', 'dotnet test --no-build Integration.Tests filtered to OpenAiCompatibleLocalModelRuntimeTests and PlannerGenerationExecutorTests'], results: [Build zero warnings and errors, 34 focused tests passed], state_changes: None. Managed request serialization only.}
+review_evidence: {reviewed_revision: 1de7c64 plus managed Planner changes, findings: [], recommendation: pass, evidence: Independent review confirms per-role clamp and strict plan and shared deadline. Historical timeout inferred from elapsed time and normalized error; provider trace unavailable.}
+test_evidence:
+  historical: Failed first send reached planner_runtime_failed at 120.213s after routing with one work acquisition and no task. Prior retry created its first task in 96.024s. Worker profile timeout is 120s. No provider trace was persisted.
+  comparison: Same failed request and same E4B weights on b10715 with prompt caching disabled and unchanged 1024-token total. Original first public delta 34.202s and total 52.325s with 400 tokens. At 128 reasoning tokens first public delta 23.374s and total 36.365s with 249 tokens. Both yielded a plan containing the complete original question. Benchmark did not reproduce the earlier concurrent workload.
+  build_identity: 1de7c64 plus reviewed changes in bin/GemmaPlanner
+  environment: Windows x64 with llama.cpp b10715 CPU and Gemma 4 E4B Q4_0 at revision 4b4a2c1d584be7264f87aac328a1bc739ce81b6c. Original 120s Planner deadline and 1024-token total.
+  commands: ['dotnet test solution --no-build --no-restore -m:1 -p:OutputPath=bin/GemmaPlanner/ with live catalog and CPU fixtures', 'Native clean restart and first chat send', 'Read-only counts and event times for dedicated acceptance chat']
+  results: [268 passed and 0 failed with one pre-existing explicit skip, Host Worker and Desktop restarted on the reviewed build, First new chat send overlapped regression suite with E4B loaded by the new Worker, First task created 52.218s after routing, One user message and one assistant message and exactly one Run completed with judge_accepted]
+  native_question: 日本の首都はどこですか。日本語で一文だけ答えてください。
+  native_answer: 日本の首都は東京です。
+  mandatory_not_run: [Human release sign-off pending]
+human_evidence: {decision: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Review deployed first-send evidence and record release decision}
+progress_reporting: {current: Native first send published on Gemma 4 E4B with a single completed Run. Awaiting human release decision.}

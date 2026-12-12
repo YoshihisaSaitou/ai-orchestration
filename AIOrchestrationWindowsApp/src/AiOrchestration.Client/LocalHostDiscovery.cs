@@ -44,7 +44,7 @@ public static class LocalHostDiscovery
                 endpointPath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                FileShare.Read | FileShare.Delete,
                 bufferSize: 4096,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             endpoint = await JsonSerializer.DeserializeAsync<LocalHostEndpointV1>(stream, JsonOptions, cancellationToken)
@@ -73,10 +73,10 @@ public static class LocalHostDiscovery
         }
 
         var baseAddress = ValidateEndpoint(endpoint);
+        var tokenPath = ResolveTokenPath(endpointPath, endpoint.TokenRef);
         ValidateProcess(endpoint);
         await ValidateHealthAsync(httpClient, baseAddress, cancellationToken);
 
-        var tokenPath = ResolveTokenPath(endpointPath, endpoint.TokenRef);
         string token;
         try
         {

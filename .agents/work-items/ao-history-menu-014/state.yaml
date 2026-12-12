@@ -1,0 +1,66 @@
+work_item_id: AO-HISTORY-MENU-014
+summary: Rename and archive the targeted history row from its context menu.
+status: done
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/dotnet-winui.md]
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-CHT-013]
+acceptance_criteria:
+  - MENU-1 right-click on a history row or activate its keyboard-accessible ellipsis on the right of its title to show the same two actions; normal row activation still opens the chat.
+  - MENU-2 rename the targeted ID and reflect its accepted title in filtered history; preserve another open conversation and its draft.
+  - MENU-3 confirm the named target before archive; dismissing performs no write. Only deleting the open chat clears its composer.
+  - MENU-4 version conflicts and active-run archive refusals preserve the workspace and report errors.
+test_ids: [MENU-1, MENU-2, MENU-3, MENU-4]
+documentation: {action: update, update_required: true, affected_docs: *docs, updated_docs: *docs, reason: History gesture and target semantics change; existing API and storage contracts suffice, status: complete}
+decisions_needed: []
+risks: [Virtualized row reuse, filtered or duplicate titles, stale edits]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Share dialog and versioned mutation], review: [Verify row identity and cancellation], test: [Solution build and regression tests], human_verification: [Verify native gestures keyboard and scaling]}
+findings: [RV-001 Medium closed - shared per-window edit admission spans lookup through dismissal and mutation]
+defects: []
+loop_control: {phase_return_count: 2, same_cause_failure_count: 0}
+implementation_evidence:
+  changed_files: [MainWindow.xaml, MainWindow.xaml.cs, ChatViewModel.History.cs, ChatViewModelTests.cs, docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, .agents/work-items/ao-history-menu-014/state.yaml]
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx -m:1
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/HistoryMenu/
+    - dotnet test tests/AiOrchestration.Desktop.Tests --no-build --no-restore -p:OutputPath=bin/HistoryMenu/
+    - Native Windows UI Automation on the same MainWindow and Presentation with an isolated in-memory HTTP fixture
+  test_results: [Restore passed, Full solution built with zero warnings and errors, Desktop 43 passed, Native ellipsis and row right-click each exposed both actions; rename and named delete dialogs opened and cancelled]
+  transition_matrix_refs: [MENU-1 through MENU-4 and FR-CHT-013 detailed design]
+  known_limitations: [Native gesture smoke uses a synthetic history; actual persistence verified separately by API integration tests]
+review_evidence: {reviewed_revision: 1de7c64 plus working-tree changes listed above, documentation_checked: *docs, recommendation: pass, reviewer: Separate agent without implementation authorship, findings: [RV-001 verified closed], reviewed_blobs: [c9311474bed9ab19565f4e0ec56ec2b5028b64c6, 15222a6, a6e4d7a, 2f0968d]}
+test_evidence:
+  build_identity: 1de7c64 plus working-tree changes, Debug x64 bin/HistoryMenu
+  environment: [Windows x64, .NET SDK 10.0.400, Windows App SDK 2.4.0]
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:OutputPath=bin/HistoryMenu/ --verbosity minimal
+    - Windows UI Automation with the same MainWindow and an isolated synthetic chat; invoke ellipsis or focus it and press Enter; right-click row text and cancel named dialogs
+  results:
+    - Normal Windows run passed 270 of 275 with zero failures. Five opt-in live model or catalog tests skipped.
+    - Restricted sandbox run had 20 failures in unrelated integration scenarios; same binaries passed in the normal Windows run.
+    - MENU-1 to MENU-4 have native gesture, presentation and authenticated API evidence. Fixture did not use user chat storage.
+    - Revised RC full suite passed 273 of 278; 0 failures; 5 opt-in live model/catalog skips. Includes 46 Desktop tests and API/SQLite checks.
+    - Post-review native UI verification used a synthetic chat with identical MainWindow.xaml and MainWindow.xaml.cs source and the revised Presentation project. The physical display reported 192 DPI (200 percent) in both modes. Enter on the ellipsis and right-click on row title both opened both actions. Both named dialogs cancelled.
+    - Agent visually inspected all eight screenshot crops. Menus, focused item, input title, delete target and cancel button were legible in normal and Windows high contrast. Both style variants rendered distinct focus/selection. Windows contrast flags were restored; a separate query confirmed high contrast off.
+    - High contrast wrapper returned 1 after both PASS messages and restore confirmation; underlying gesture run and the saved native images were verified separately.
+    - Final trailing-layout RC built with zero warnings and errors. Full suite 273 passed, 0 failed and 5 opt-in live tests skipped.
+    - Native geometry and visual check on a 192 DPI Windows display passed for short and truncated Japanese titles. The right-side button on the long-title row opened both actions on mouse click. Enter and right-click opened the expected dialogs on the short-title row. Both dialogs cancelled.
+    - High contrast appearance was checked on the previous candidate; this placement-only revision reuses its button and styles. Latest visual check used the normal theme.
+  screenshots: docs/evidence/history-menu-014/trailing/
+  final_desktop_sha256: fd8fdf25e7dd3d158666f5e052e09e60f6ad0772ca5d29538b680d80e72a8835
+  final_presentation_sha256: 2119a11c2e3a2f6b30559c840740cb7ffa04ea54c0fa1a8c8d473cf424a6b3f1
+  mandatory_not_run: []
+human_evidence:
+  decision: approve
+  approver: requesting user
+  approved_at: "2026-12-11 JST"
+  release_candidate: "Debug x64 HistoryMenu build identified by test_evidence.final_desktop_sha256 and test_evidence.final_presentation_sha256"
+  environment: "Windows x64, 192 DPI (200 percent), normal theme for the final trailing layout"
+  rationale: "三点メニューはタイトルの右側で問題ありません。この配置で最終承認として記録してください。"
+  previous_decision: request_specification_changes
+  requested_change: Move the ellipsis to the right of each history title
+  evidence: docs/evidence/history-menu-014/trailing/normal-rows.png
+handoff: {from_role: human, to_role: none, gate_result: pass, evidence_refs: [human_evidence, test_evidence], unresolved: [], first_next_action: Work item complete}
+progress_reporting: {current: User gave final approval for the right-side history menu placement; work item complete}

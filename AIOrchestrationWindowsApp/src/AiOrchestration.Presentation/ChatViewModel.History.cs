@@ -1,6 +1,9 @@
+using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
 
 namespace AiOrchestration.Presentation;
+
+public sealed record ChatEditTarget(string Id, string Title, long Version, string ProjectId, string? FolderId);
 
 public sealed partial class ChatViewModel
 {
@@ -9,6 +12,7 @@ public sealed partial class ChatViewModel
     private string _historyQuery = string.Empty;
     private string _pendingChatId = string.Empty;
     private string _activeChatTitle = "チャット";
+    private int _chatEditInProgress;
 
     public AsyncCommand RefreshHistoryCommand { get; }
 
@@ -16,9 +20,56 @@ public sealed partial class ChatViewModel
 
     public bool CanManageChat => IsConnected && ChatId.Length > 0 && CanSwitchChat;
 
+    public async Task EditChatAsync(string id, Func<ChatEditTarget, Task> showDialogAsync)
+    {
+        if (!IsConnected || !CanSwitchChat || string.IsNullOrEmpty(id)) return;
+        if (Interlocked.CompareExchange(ref _chatEditInProgress, 1, 0) != 0) return;
+        var token = _lifetimeCancellation.Token;
+        try
+        {
+            await ClearErrorAsync();
+            var target = id == ChatId ? new ChatEditTarget(id, ActiveChatTitle, ChatVersion, ProjectId, ChatFolderId)
+                : await ReadChatEditTargetAsync(id, token);
+            if (!token.IsCancellationRequested) await showDialogAsync(target);
+        }
+        catch (Exception ex) { if (!token.IsCancellationRequested) await ShowErrorAsync(ex); }
+        finally { Interlocked.Exchange(ref _chatEditInProgress, 0); }
+    }
+
+    private async Task<ChatEditTarget> ReadChatEditTargetAsync(string id, CancellationToken token)
+    {
+        await SetBusyAsync(true);
+        try
+        {
+            var chat = (await _client!.GetChatAsync(id, token)).Value;
+            return new(chat.Id, chat.Title, chat.Version, chat.ProjectId, chat.ChatFolderId);
+        }
+        finally { if (!_disposed) await SetBusyAsync(false); }
+    }
+
+    public Task MoveHistoryChatAsync(string id,
+        Func<ChatEditTarget, IReadOnlyList<ChatFolderItemViewModel>, Task<ChatFolderItemViewModel?>> chooseFolderAsync) =>
+        EditChatAsync(id, async target =>
+        {
+            var token = _lifetimeCancellation.Token;
+            await SetBusyAsync(true);
+            try
+            {
+                var folders = (await _client!.ListChatFoldersAsync(target.ProjectId, token)).Value;
+                var choices = CreateFolderChoices(folders);
+                token.ThrowIfCancellationRequested();
+                var selected = await chooseFolderAsync(target, choices);
+                if (selected is null || selected.Id == target.FolderId || !choices.Contains(selected)) return;
+
+                token.ThrowIfCancellationRequested();
+                await MoveChatToFolderAsync(target.Id, target.Version, selected, token, choices);
+            }
+            finally { if (!_disposed) await SetBusyAsync(false); }
+        });
+
     public async Task ChangeChatAsync(string id, long version, string? newTitle)
     {
-        if (!CanManageChat || id != ChatId || version != ChatVersion) return;
+        if (!IsConnected || !CanSwitchChat || string.IsNullOrEmpty(id)) return;
         var token = _lifetimeCancellation.Token;
         await SetBusyAsync(true);
         try
@@ -29,8 +80,12 @@ public sealed partial class ChatViewModel
                 var result = await _client!.RenameChatAsync(id, version, newTitle, token);
                 await _dispatcher.EnqueueAsync(() =>
                 {
-                    ActiveChatTitle = result.Value.Title;
-                    ChatVersion = result.Value.Version;
+                    if (ChatId == id)
+                    {
+                        ActiveChatTitle = result.Value.Title;
+                        ChatVersion = result.Value.Version;
+                    }
+                    _history = _history.Select(item => item.Id == id ? item with { Title = result.Value.Title, Version = result.Value.Version } : item).ToArray();
                     StatusMessage = "チャットのタイトルを変更しました。";
                 });
             }
@@ -39,27 +94,36 @@ public sealed partial class ChatViewModel
                 await _client!.DeleteChatAsync(id, version, token);
                 await _dispatcher.EnqueueAsync(() =>
                 {
-                    ChatId = ActiveBranchId = PendingChatId = RunId = RunState = Prompt = EditContent = string.Empty;
-                    ChatVersion = LastAppliedSequence = 0;
-                    ActiveChatTitle = "チャット";
-                    RunStateLabel = "未実行";
-                    ChatFolderId = null;
-                    SelectedMessage = null;
-                    SelectedSystemPromptVersion = null;
-                    SystemPromptVersions.Clear();
-                    Messages.Clear();
-                    RunEvents.Clear();
+                    if (ChatId == id) ClearDeletedChat();
                     _history = _history.Where(item => item.Id != id).ToArray();
-                    OnPropertyChanged(nameof(FilteredHistory));
-                    OnPropertyChanged(nameof(HistoryHint));
                     StatusMessage = "チャットを削除しました。";
                 });
             }
+            await _dispatcher.EnqueueAsync(() =>
+            {
+                OnPropertyChanged(nameof(SidebarChats));
+                OnPropertyChanged(nameof(FilteredHistory));
+                OnPropertyChanged(nameof(HistoryHint));
+            });
             await ReadHistorySafelyAsync(token);
         }
         catch (Exception ex) when (!token.IsCancellationRequested) { await ShowErrorAsync(ex); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally { if (!_disposed) await SetBusyAsync(false); }
+    }
+
+    private void ClearDeletedChat()
+    {
+        ChatId = ActiveBranchId = PendingChatId = RunId = RunState = Prompt = EditContent = string.Empty;
+        ChatVersion = LastAppliedSequence = 0;
+        ActiveChatTitle = "チャット";
+        RunStateLabel = "未実行";
+        ChatFolderId = null;
+        SelectedMessage = null;
+        SelectedSystemPromptVersion = null;
+        SystemPromptVersions.Clear();
+        Messages.Clear();
+        RunEvents.Clear();
     }
 
     public string ActiveChatTitle
@@ -85,6 +149,9 @@ public sealed partial class ChatViewModel
         {
             if (SetProperty(ref _historyQuery, value))
             {
+                if (!string.IsNullOrWhiteSpace(value)) _browsedFolder = null;
+                OnPropertyChanged(nameof(BrowsingLabel));
+                OnPropertyChanged(nameof(HasBrowsedFolder));
                 OnPropertyChanged(nameof(FilteredHistory));
                 OnPropertyChanged(nameof(HistoryHint));
             }
@@ -93,53 +160,112 @@ public sealed partial class ChatViewModel
 
     public string HistoryHint => !IsConnected || FilteredHistory.Count > 0 ? string.Empty
         : HistoryQuery.Trim().Length > 0 ? "一致する会話がありません。"
-        : "＋ からチャットを作成できます。";
+        : _browsedFolder is not null ? "このフォルダーに会話はありません。" : "「新しいチャット」で会話を始めましょう。";
 
     public IReadOnlyList<ChatHistoryItemV1> FilteredHistory
     {
         get
         {
             var query = HistoryQuery.Trim();
-            return query.Length == 0 ? _history : _history.Where(item =>
+            if (query.Length == 0)
+                return _browsedFolder is null ? _history : _history.Where(item =>
+                    item.ProjectId == ProjectId && item.FolderId == _browsedFolder.Id).ToArray();
+            return _history.Where(item =>
                 item.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || item.ProjectName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || (item.FolderName ?? "未分類").Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+                || HistoryLocation(item).Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         }
     }
 
     private async Task RefreshHistoryAsync(CancellationToken token)
     {
         await ClearErrorAsync();
-        await ReadHistorySafelyAsync(token);
+        if (!_disposed) await ReadHistoryAsync(token, connectingClient: null, refreshActiveOutline: true);
     }
 
-    private async Task ReadHistorySafelyAsync(CancellationToken token)
+    private Task ReadHistorySafelyAsync(CancellationToken token) =>
+        _disposed ? Task.CompletedTask : ReadHistoryAsync(token, connectingClient: null);
+
+    private async Task ReadHistoryAsync(CancellationToken token, ILocalApiClient? connectingClient, bool refreshActiveOutline = false)
     {
         var version = Interlocked.Increment(ref _historyReadVersion);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetimeCancellation.Token);
         try
         {
             var items = new List<ChatHistoryItemV1>();
+            ChatWorkspaceV1? workspace = null;
             string? cursor = null;
             do
             {
-                var page = (await _client!.ListHistoryAsync(cursor, linked.Token)).Value;
+                var page = (await (connectingClient ?? _client!).ListHistoryAsync(cursor, linked.Token)).Value;
+                if (cursor is null) workspace = page.Workspace;
                 items.AddRange(page.Items);
                 cursor = page.NextCursor;
             } while (cursor is not null);
 
+            var outlines = new Dictionary<string, IReadOnlyList<ChatFolderItemViewModel>>();
+            var client = connectingClient ?? _client!;
+            var incompleteOutline = false;
+            var activeProject = ProjectId;
+            var projects = items.Select(row => row.ProjectId).OfType<string>().ToHashSet();
+            if (workspace != null)
+            {
+                projects.Add(workspace.StandaloneId);
+                projects.UnionWith(workspace.Projects.Select(project => project.Id));
+            }
+            if (refreshActiveOutline && activeProject.Length > 0) projects.Add(activeProject);
+            else projects.Remove(activeProject);
+            foreach (var project in projects)
+            {
+                try
+                {
+                    var response = await client.ListChatFoldersAsync(project, linked.Token);
+                    outlines[project] = CreateFolderChoices(response.Value);
+                }
+                catch (Exception ex) when (!linked.IsCancellationRequested &&
+                    (ex is HttpRequestException or OperationCanceledException ||
+                     ex is LocalApiException { StatusCode: System.Net.HttpStatusCode.NotFound }))
+                {
+                    // The chat page is usable even if a project was removed or its outline timed out.
+                    incompleteOutline = true;
+                }
+            }
             await _dispatcher.EnqueueAsync(() =>
             {
                 if (version != Volatile.Read(ref _historyReadVersion) || linked.IsCancellationRequested)
                 {
                     return;
                 }
+                foreach (var id in _historyFolders.Keys.Where(id => id != activeProject && !projects.Contains(id)).ToArray())
+                    _historyFolders.Remove(id);
+                foreach (var outline in outlines) _historyFolders[outline.Key] = outline.Value;
                 _history = items;
+                StandaloneId = workspace?.StandaloneId;
+                OnPropertyChanged(nameof(StandaloneId));
+                if (refreshActiveOutline && activeProject == ProjectId && outlines.TryGetValue(activeProject, out var activeChoices))
+                {
+                    var selected = SelectedChatFolder;
+                    var name = ChatFolderName;
+                    var edited = name != (selected?.Id is null ? string.Empty : selected.Name);
+                    ApplyFolderChoices(activeChoices, selected?.Id, invalidateHistoryReads: false);
+                    if (edited) ChatFolderName = name;
+                }
+                else OnPropertyChanged(nameof(SidebarChats));
                 OnPropertyChanged(nameof(FilteredHistory));
                 OnPropertyChanged(nameof(HistoryHint));
             });
+            if (incompleteOutline && version == Volatile.Read(ref _historyReadVersion) && !linked.IsCancellationRequested)
+                await ShowErrorAsync("FOLDER_LIST_INCOMPLETE", "一部のフォルダーを取得できませんでした。「履歴を更新」で再取得してください。");
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException) when (connectingClient is null && linked.IsCancellationRequested)
+        {
+            // A cancelled refresh leaves the last published list in place.
+        }
+        catch (OperationCanceledException) when (connectingClient is null)
+        {
+            if (version == Volatile.Read(ref _historyReadVersion) && !linked.IsCancellationRequested)
+                await ShowErrorAsync("HISTORY_TIMEOUT", "履歴の取得がタイムアウトしました。「履歴を更新」で再取得してください。");
+        }
+        catch (Exception exception) when (connectingClient is null)
         {
             if (version == Volatile.Read(ref _historyReadVersion) && !linked.IsCancellationRequested)
             {

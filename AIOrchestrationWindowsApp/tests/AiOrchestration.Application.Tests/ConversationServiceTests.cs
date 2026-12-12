@@ -125,6 +125,9 @@ public sealed class ConversationServiceTests
         public Task<ChatRunContextV1?> ReadChatRunContextAsync(string chatId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public Task<ChatWorkspaceV1> ReadWorkspaceAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new ChatWorkspaceV1("prj_personal", []));
+
         public Task AddProjectAsync(Project project, CancellationToken cancellationToken)
         {
             _project = project;
@@ -157,6 +160,8 @@ public sealed class ConversationServiceTests
             _folders.Remove(folder);
             return Task.CompletedTask;
         }
+
+        public Task MoveChatsAsync(string projectId, MoveChatsRequestV1 request, CancellationToken token) => throw new NotSupportedException();
 
         public Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken)
         {

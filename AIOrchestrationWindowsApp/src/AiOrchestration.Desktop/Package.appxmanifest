@@ -17,7 +17,7 @@
   <Properties>
     <DisplayName>AI Orchestration</DisplayName>
     <PublisherDisplayName>yoshihisa</PublisherDisplayName>
-    <Logo>Assets\StoreLogo.png</Logo>
+    <Logo>Assets\Brand\StoreLogo.png</Logo>
   </Properties>
 
   <Dependencies>
@@ -37,10 +37,10 @@
         DisplayName="AI Orchestration"
         Description="Local AI orchestration application"
         BackgroundColor="transparent"
-        Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
-        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+        Square150x150Logo="Assets\Brand\Square150x150Logo.png"
+        Square44x44Logo="Assets\Brand\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Brand\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\Brand\SplashScreen.png" />
       </uap:VisualElements>
     </Application>
   </Applications>

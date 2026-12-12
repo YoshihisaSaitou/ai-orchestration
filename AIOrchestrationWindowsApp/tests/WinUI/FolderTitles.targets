@@ -1,0 +1,7 @@
+<Project>
+  <!-- Only the isolated WinUI regression build replaces the normal Host startup. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'AiOrchestration.Desktop'">
+    <Compile Remove="App.xaml.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)FolderTitles.cs" />
+  </ItemGroup>
+</Project>

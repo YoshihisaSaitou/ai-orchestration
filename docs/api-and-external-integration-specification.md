@@ -1054,3 +1054,13 @@ Worker報告のsequenceはインスタンスごとに1から単調増加する�
 GET /api/v1/model-installations はローカル一覧を返し、POST /api/v1/model-installations/{id}/load が明示的な切り替え要求を受け付ける。defaultは起動設定のモデルを示す。Workerが切り替え結果を返す。モデルのロード完了は実セッションのプローブで判定する。PUT /api/v1/chats/{chatId}/title と DELETE /api/v1/chats/{chatId} はIf-Matchを要求する。削除済みチャットは通常の履歴・チャット取得から除外する。
 
 保存済みモデルをロードしたWorkerのモデル報告は、ファイル名・共有Role IDに加えてRepository、Revision、InstallationIdを返す。起動設定のモデルではこれら3項目を省略できる。GET /api/v1/model-runtime/selection はpending、loading、unconfirmed、loaded、failedを返す。unconfirmedはWorkerとの通信が途切れて結果を確認できない状態を表す。
+
+### チャットフォルダーの整理
+
+チャット作成は任意の chatFolderId、フォルダー作成は任意の parentFolderId を受け付ける。省略はそれぞれ未分類・最上位。フォルダー一覧の supportsHierarchy が true の場合に階層操作を提供する。旧Hostがこの項目を返さない場合、Desktopは階層の書き込みを中止し再接続を案内する。フォルダー更新は changeParent が true の場合だけ parentFolderId を適用する。履歴の folderName は末端名を保ち、folderPath、projectId、folderId、version を併記する。POST /api/v1/projects/{projectId}/chats/move は chatFolderId と items（id、version）を受け取り、同じプロジェクトの選択を一括で移動する。競合時は全件取り消し、同じ保存先なら版を維持する。
+
+### 履歴の内部所有先と互換性
+
+GET /api/v1/chats の先頭ページに workspace（standaloneId と projects）を追加する。projects は空を含む active なユーザープロジェクトの id、name、createdAt を新しいID順で返す。通常チャットは standaloneId を既存のチャット・整理用フォルダーAPIで使う。旧Hostで workspace がない場合は既存履歴を維持し、新しい作成機能では更新を案内する。
+
+Desktop はプロジェクト管理を廃止し、POST /api/v1/projects を呼び出さない。既存の v1 API は互換性のために維持する。Desktop は projects の ID を旧フォルダー取得にのみ使用し、名前を検索・表示しない。

@@ -9,6 +9,8 @@ public interface IConversationRepository
 {
     Task AddProjectAsync(Project project, CancellationToken cancellationToken);
 
+    Task<ChatWorkspaceV1> ReadWorkspaceAsync(CancellationToken cancellationToken);
+
     Task<Project?> GetProjectAsync(string projectId, CancellationToken cancellationToken);
 
     Task AddChatFolderAsync(ChatFolder folder, CancellationToken cancellationToken);
@@ -28,6 +30,8 @@ public interface IConversationRepository
     Task<ChatRunContextV1?> ReadChatRunContextAsync(string chatId, CancellationToken cancellationToken);
 
     Task ArchiveChatAsync(ChatConversation chat, long expectedVersion, CancellationToken token);
+
+    Task MoveChatsAsync(string projectId, MoveChatsRequestV1 request, CancellationToken token);
 
     Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken);
 

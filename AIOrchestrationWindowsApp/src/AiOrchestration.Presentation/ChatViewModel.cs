@@ -40,8 +40,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     private CancellationTokenSource? _streamCancellation;
     private Task? _streamTask;
     private string _connectionStatus = "未接続";
-    private string _projectName = "My Project";
-    private string _chatTitle = "New Chat";
+    private string _chatTitle = "新しいチャット";
     private string _projectId = string.Empty;
     private string _chatId = string.Empty;
     private string? _chatFolderId;
@@ -81,9 +80,8 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
 
         RefreshHistoryCommand = CreateCommand(RefreshHistoryAsync, () => IsConnected && !_disposed && !IsBusy);
         ConnectCommand = CreateCommand(ConnectAsync, () => !_disposed && !IsConnected && !IsBusy);
-        CreateInProjectCommand = CreateCommand(token => CreateConversationAsync(token, true),
-            () => CanSwitchChat && !string.IsNullOrEmpty(ProjectId));
-        CreateConversationCommand = CreateCommand(token => CreateConversationAsync(token, false), () => CanSwitchChat);
+        QuickChatCommand = CreateCommand(token => CreateConversationAsync(token, title: "新しいチャット"), () => CanSwitchChat);
+        CreateConversationCommand = CreateCommand(token => CreateConversationAsync(token), () => CanSwitchChat);
         LoadChatCommand = CreateCommand(LoadChatAsync, () => CanSwitchChat && !string.IsNullOrWhiteSpace(PendingChatId));
         SendMessageCommand = CreateCommand(
             SendMessageAsync,
@@ -143,7 +141,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public AsyncCommand ConnectCommand { get; }
 
-    public AsyncCommand CreateInProjectCommand { get; }
+    public AsyncCommand QuickChatCommand { get; }
 
     public AsyncCommand CreateConversationCommand { get; }
 
@@ -177,12 +175,6 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         get => _connectionStatus;
         private set => SetProperty(ref _connectionStatus, value);
-    }
-
-    public string ProjectName
-    {
-        get => _projectName;
-        set => SetProperty(ref _projectName, value);
     }
 
     public string ChatTitle
@@ -229,7 +221,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public string ChatFolderSummary => ChatFolderId is null
         ? "未分類"
-        : ChatFolders.FirstOrDefault(item => item.Id == ChatFolderId)?.Name ?? ChatFolderId;
+        : ChatFolders.FirstOrDefault(item => item.Id == ChatFolderId)?.Path ?? ChatFolderId;
 
     public string ChatFolderName
     {
@@ -389,6 +381,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             if (SetProperty(ref _isConnected, value))
             {
                 OnPropertyChanged(nameof(NeedsConnection));
+                OnPropertyChanged(nameof(HistoryHint));
                 RefreshCommands();
             }
         }
@@ -482,14 +475,15 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         try
         {
             var client = await _connectionFactory(linked.Token);
+            await ReadHistoryAsync(linked.Token, client);
+            linked.Token.ThrowIfCancellationRequested();
             await _dispatcher.EnqueueAsync(() =>
             {
                 _client = client;
                 IsConnected = true;
                 ConnectionStatus = "接続済み";
-                StatusMessage = "接続しました。会話履歴を開くか、＋ からチャットを作成してください。";
+                StatusMessage = "接続しました。会話履歴を開くか、「新しいチャット」を選んでください。";
             });
-            await ReadHistorySafelyAsync(linked.Token);
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
@@ -510,55 +504,72 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    private async Task CreateConversationAsync(CancellationToken cancellationToken, bool useCurrentProject)
+    private async Task CreateConversationAsync(CancellationToken commandToken, string? targetProjectId = null,
+        string? folderId = null, string? title = null)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(commandToken, _lifetimeCancellation.Token);
+        var cancellationToken = linked.Token;
         if (!await EnsureConnectedAsync(cancellationToken))
         {
             return;
         }
 
-        if ((!useCurrentProject && string.IsNullOrWhiteSpace(ProjectName)) || string.IsNullOrWhiteSpace(ChatTitle))
+        title ??= ChatTitle;
+        if (string.IsNullOrWhiteSpace(title) || title.Trim().Length > 300)
         {
-            await ShowErrorAsync("CHAT_INPUT_INVALID", "Project名とChat名を入力してください。");
+            await ShowErrorAsync("CHAT_INPUT_INVALID", "チャット名は1～300文字で入力してください。");
             return;
         }
 
-        await SetBusyAsync(true, "ProjectとChatを作成しています…");
+        await SetBusyAsync(true, "チャットを作成しています…");
         await ClearErrorAsync();
         try
         {
-            var projectId = ProjectId;
-            if (!useCurrentProject)
+            var projectId = targetProjectId ?? StandaloneId;
+            if (projectId is null)
             {
-                var project = await _client!.CreateProjectAsync(
-                    new CreateProjectRequestV1(ProjectName.Trim()),
-                    NewIdempotencyKey(),
-                    cancellationToken);
-                projectId = project.Value.Id;
+                await ReportOldWorkspaceHostAsync();
+                return;
             }
             // Fetch related data before creating the chat so a failed read cannot leave a duplicate on retry.
-            var folders = useCurrentProject
-                ? (await _client!.ListChatFoldersAsync(projectId, cancellationToken)).Value
-                : new ChatFolderListResponseV1([]);
+            var folders = (await _client!.ListChatFoldersAsync(projectId, cancellationToken)).Value;
+            if (folderId is not null && !folders.SupportsHierarchy)
+            {
+                await ReportOldFolderHostAsync();
+                return;
+            }
             var chat = await _client!.CreateChatAsync(
                 projectId,
-                new CreateChatRequestV1(ChatTitle.Trim()),
+                new CreateChatRequestV1(title.Trim(), folderId),
                 NewIdempotencyKey(),
                 cancellationToken);
             await _dispatcher.EnqueueAsync(() =>
             {
+                if (_disposed) return;
+                HistoryQuery = string.Empty;
+                BrowseFolder(null);
+                ChatTitle = "新しいチャット";
                 ApplyWorkspace(chat.Value, folders, ChatRunContextV1.Empty);
-                StatusMessage = "新しいChatを作成しました。";
+                StatusMessage = "新しいチャットを作成しました。";
             });
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            await ShowErrorAsync("LOCAL_HOST_TIMEOUT", "チャット作成の応答がありません。履歴を更新して作成結果を確認してください。");
+            return;
+        }
+        catch (Exception exception)
         {
             await ShowErrorAsync(exception);
             return;
         }
         finally
         {
-            await SetBusyAsync(false);
+            if (!_disposed) await SetBusyAsync(false);
         }
         await ReadHistorySafelyAsync(cancellationToken);
     }
@@ -669,12 +680,12 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private async Task RefreshChatFoldersAsync(CancellationToken cancellationToken)
     {
-        await SetBusyAsync(true, "Chat Folderを更新しています…");
+        await SetBusyAsync(true, "フォルダーを更新しています…");
         await ClearErrorAsync();
         try
         {
             await RefreshChatFoldersCoreAsync(SelectedChatFolder?.Id ?? ChatFolderId, cancellationToken);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "Chat Folder一覧を更新しました。");
+            await _dispatcher.EnqueueAsync(() => StatusMessage = "フォルダー一覧を更新しました。");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -689,7 +700,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     private async Task CreateChatFolderAsync(CancellationToken cancellationToken)
     {
         var name = ChatFolderName.Trim();
-        await SetBusyAsync(true, "Chat Folderを作成しています…");
+        await SetBusyAsync(true, "フォルダーを作成しています…");
         await ClearErrorAsync();
         try
         {
@@ -699,7 +710,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
                 NewIdempotencyKey(),
                 cancellationToken);
             await RefreshChatFoldersCoreAsync(response.Value.Id, cancellationToken);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "Chat Folderを作成しました。");
+            await _dispatcher.EnqueueAsync(() => StatusMessage = "フォルダーを作成しました。");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -715,7 +726,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         var selected = SelectedChatFolder!;
         var name = ChatFolderName.Trim();
-        await SetBusyAsync(true, "Chat Folder名を変更しています…");
+        await SetBusyAsync(true, "フォルダー名を変更しています…");
         await ClearErrorAsync();
         try
         {
@@ -725,7 +736,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
                 new UpdateChatFolderRequestV1(name, selected.SortOrder),
                 cancellationToken);
             await RefreshChatFoldersCoreAsync(response.Value.Id, cancellationToken);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "Chat Folder名を変更しました。");
+            await _dispatcher.EnqueueAsync(() => StatusMessage = "フォルダー名を変更しました。");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -742,13 +753,13 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     private async Task DeleteChatFolderAsync(CancellationToken cancellationToken)
     {
         var selected = SelectedChatFolder!;
-        await SetBusyAsync(true, "空のChat Folderを削除しています…");
+        await SetBusyAsync(true, "空のフォルダーを削除しています…");
         await ClearErrorAsync();
         try
         {
             _ = await _client!.DeleteChatFolderAsync(selected.Id!, selected.Version!.Value, cancellationToken);
             await RefreshChatFoldersCoreAsync(null, cancellationToken);
-            await _dispatcher.EnqueueAsync(() => StatusMessage = "空のChat Folderを削除しました。");
+            await _dispatcher.EnqueueAsync(() => StatusMessage = "空のフォルダーを削除しました。");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -763,21 +774,11 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     private async Task MoveChatAsync(CancellationToken cancellationToken)
     {
         var selected = SelectedChatFolder!;
-        await SetBusyAsync(true, "Chatを移動しています…");
+        await SetBusyAsync(true, "チャットを移動しています…");
         await ClearErrorAsync();
         try
         {
-            var response = await _client!.MoveChatAsync(
-                ChatId,
-                ChatVersion,
-                new MoveChatRequestV1(selected.Id),
-                cancellationToken);
-            await _dispatcher.EnqueueAsync(() =>
-            {
-                ChatVersion = response.Value.Version;
-                ChatFolderId = response.Value.ChatFolderId;
-                StatusMessage = $"Chatを「{ChatFolderSummary}」へ移動しました。";
-            });
+            await MoveChatToFolderAsync(ChatId, ChatVersion, selected, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -788,6 +789,36 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             await SetBusyAsync(false);
         }
+    }
+
+    private async Task MoveChatToFolderAsync(string chatId, long version, ChatFolderItemViewModel selected,
+        CancellationToken cancellationToken, IReadOnlyList<ChatFolderItemViewModel>? choices = null)
+    {
+        var chat = (await _client!.MoveChatAsync(chatId, version, new MoveChatRequestV1(selected.Id), cancellationToken)).Value;
+        await _dispatcher.EnqueueAsync(() =>
+        {
+            if (chatId == ChatId)
+            {
+                var previousFolderId = ChatFolderId;
+                ChatVersion = chat.Version;
+                ChatFolderId = chat.ChatFolderId;
+                if (choices is not null)
+                {
+                    var selectedId = SelectedChatFolder?.Id;
+                    var nameDraft = ChatFolderName;
+                    var nameEdited = nameDraft != (selectedId is null ? string.Empty : SelectedChatFolder!.Name);
+                    var followChat = selectedId == previousFolderId && !nameEdited;
+                    ApplyFolderChoices(choices, followChat ? chat.ChatFolderId : selectedId);
+                    if (nameEdited) ChatFolderName = nameDraft;
+                }
+            }
+            var folderName = selected.Id is null ? null : selected.Name;
+            _history = _history.Select(item => item.Id == chatId ? item with { FolderName = folderName, FolderId = selected.Id, FolderPath = selected.Id is null ? null : selected.Path, Version = chat.Version } : item).ToArray();
+            OnPropertyChanged(nameof(SidebarChats));
+            OnPropertyChanged(nameof(FilteredHistory));
+            OnPropertyChanged(nameof(HistoryHint));
+            StatusMessage = $"チャットを「{selected.Name}」へ移動しました。";
+        });
         await ReadHistorySafelyAsync(cancellationToken);
     }
 
@@ -797,17 +828,37 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         await _dispatcher.EnqueueAsync(() => ApplyFolders(response.Value, selectedFolderId));
     }
 
-    private void ApplyFolders(ChatFolderListResponseV1 folders, string? selectedFolderId)
+    private static IReadOnlyList<ChatFolderItemViewModel> CreateFolderChoices(ChatFolderListResponseV1 folders)
     {
-        ChatFolders.Clear();
-        var unfiled = ChatFolderItemViewModel.Unfiled;
-        ChatFolders.Add(unfiled);
+        var byId = folders.Items.ToDictionary(f => f.Id);
+        var choices = new List<ChatFolderItemViewModel> { ChatFolderItemViewModel.Unfiled };
         foreach (var folder in folders.Items)
         {
-            ChatFolders.Add(new ChatFolderItemViewModel(folder.Id, folder.Name, folder.SortOrder, folder.Version));
+            var names = new Stack<string>();
+            for (var ancestor = folder; ancestor != null; ancestor = ancestor.ParentFolderId is null ? null : byId[ancestor.ParentFolderId])
+                names.Push(ancestor.Name);
+            choices.Add(new(folder.Id, folder.Name, folder.SortOrder, folder.Version, folder.ParentFolderId, string.Join(" › ", names)));
         }
-        SelectedChatFolder = ChatFolders.FirstOrDefault(item => item.Id == selectedFolderId) ?? unfiled;
+        return choices;
+    }
+
+    private void ApplyFolders(ChatFolderListResponseV1 folders, string? selectedFolderId)
+    {
+        ApplyFolderChoices(CreateFolderChoices(folders), selectedFolderId);
+    }
+
+    private void ApplyFolderChoices(IReadOnlyList<ChatFolderItemViewModel> choices, string? selectedFolderId, bool invalidateHistoryReads = true)
+    {
+        if (invalidateHistoryReads) Interlocked.Increment(ref _historyReadVersion);
+        if (ProjectId.Length > 0) _historyFolders[ProjectId] = choices;
+        ChatFolders.Clear();
+        foreach (var folder in choices) ChatFolders.Add(folder);
+        SelectedChatFolder = ChatFolders.FirstOrDefault(item => item.Id == selectedFolderId) ?? ChatFolderItemViewModel.Unfiled;
+        if (_browsedFolder is not null)
+            SetBrowsedFolder(choices.FirstOrDefault(f => f.Id == _browsedFolder.Id));
         OnPropertyChanged(nameof(ChatFolderSummary));
+        OnPropertyChanged(nameof(ChatFolders));
+        OnPropertyChanged(nameof(SidebarChats));
     }
 
     private async Task EditMessageAsync(CancellationToken cancellationToken)
@@ -1178,6 +1229,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         LastAppliedSequence = run.LastSequence;
         ActiveChatTitle = chat.Title;
+        if (ProjectId != chat.ProjectId) BrowseFolder(null);
         ProjectId = chat.ProjectId;
         ChatId = chat.Id;
         ChatVersion = chat.Version;
@@ -1314,9 +1366,10 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         OnPropertyChanged(nameof(CanSwitchChat));
         OnPropertyChanged(nameof(CanManageChat));
+        OnPropertyChanged(nameof(CanOrganizeFolders));
         RefreshHistoryCommand.RaiseCanExecuteChanged();
         ConnectCommand.RaiseCanExecuteChanged();
-        CreateInProjectCommand.RaiseCanExecuteChanged();
+        QuickChatCommand.RaiseCanExecuteChanged();
         CreateConversationCommand.RaiseCanExecuteChanged();
         LoadChatCommand.RaiseCanExecuteChanged();
         SendMessageCommand.RaiseCanExecuteChanged();
@@ -1364,8 +1417,12 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         return true;
     }
 
-    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        if (propertyName is nameof(ChatId) or nameof(ChatFolderSummary))
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ActiveLocation)));
+    }
 
     private static bool IsTerminal(string state) =>
         state is "completed" or "failed" or "cancelled";
@@ -1437,7 +1494,10 @@ public sealed record SystemPromptVersionItemViewModel(
 
 public sealed record RunEventItemViewModel(long Sequence, string EventType, string Description);
 
-public sealed record ChatFolderItemViewModel(string? Id, string Name, int SortOrder, long? Version)
+public sealed record ChatFolderItemViewModel(string? Id, string Name, int SortOrder, long? Version,
+    string? ParentId = null, string? FullPath = null)
 {
+    public string Path => FullPath ?? Name;
+    public override string ToString() => Name;
     public static ChatFolderItemViewModel Unfiled { get; } = new(null, "未分類", 0, null);
 }

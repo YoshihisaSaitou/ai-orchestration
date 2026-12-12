@@ -45,6 +45,38 @@ public class ProjectReferenceTests
         Assert.Equal("Project", debugProfile.GetProperty("commandName").GetString());
     }
 
+    [Fact]
+    public void DesktopIconContainsMatchingShellImages()
+    {
+        var desktop = Path.Combine(FindSolutionDirectory(), "src", "AiOrchestration.Desktop");
+        var project = XDocument.Load(Path.Combine(desktop, "AiOrchestration.Desktop.csproj"));
+        var icon = project.Descendants("ApplicationIcon").Single().Value.Replace('\\', '/');
+        var manifest = XDocument.Load(Path.Combine(desktop, "Package.appxmanifest"));
+        var logo = manifest.Descendants().Single(e => e.Name.LocalName == "VisualElements")
+            .Attribute("Square44x44Logo")!.Value.Replace('\\', '/');
+        var stem = Path.Combine(desktop, Path.ChangeExtension(logo, null));
+
+        using var reader = new BinaryReader(File.OpenRead(Path.Combine(desktop, icon)));
+        Assert.Equal(0, reader.ReadUInt16());
+        Assert.Equal(1, reader.ReadUInt16());
+        int count = reader.ReadUInt16();
+        var sizes = new HashSet<int>();
+        for (int i = 0; i < count; i++)
+        {
+            reader.BaseStream.Position = 6 + 16 * i;
+            int size = reader.ReadByte();
+            Assert.Equal(size, reader.ReadByte());
+            if (size == 0) size = 256;
+            sizes.Add(size);
+            reader.BaseStream.Position += 6;
+            int length = reader.ReadInt32();
+            reader.BaseStream.Position = reader.ReadUInt32();
+            var png = File.ReadAllBytes($"{stem}.targetsize-{size}_altform-unplated.png");
+            Assert.Equal(png, reader.ReadBytes(length));
+        }
+        Assert.True(sizes.IsSupersetOf([16, 24, 32, 48, 256]));
+    }
+
     private static string FindSolutionDirectory()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

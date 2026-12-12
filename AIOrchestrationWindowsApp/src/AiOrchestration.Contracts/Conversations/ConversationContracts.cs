@@ -6,20 +6,30 @@ public sealed record CreateProjectRequestV1(string Name);
 
 public sealed record ProjectResponseV1(string Id, string Name, DateTimeOffset CreatedAt);
 
-public sealed record ChatHistoryItemV1(string Id, string Title, string ProjectName, string? FolderName);
+public sealed record ChatWorkspaceV1(string StandaloneId, IReadOnlyList<ProjectResponseV1> Projects);
+
+public sealed record ChatHistoryItemV1(string Id, string Title, string ProjectName, string? FolderName,
+    string? ProjectId = null, string? FolderId = null, string? FolderPath = null, long Version = 0);
 
 public sealed record ChatRunContextV1(string? RunId, string? State, long LastSequence)
 {
     public static ChatRunContextV1 Empty { get; } = new(null, null, 0);
 }
 
-public sealed record ChatHistoryPageV1(IReadOnlyList<ChatHistoryItemV1> Items, string? NextCursor);
+public sealed record ChatHistoryPageV1(IReadOnlyList<ChatHistoryItemV1> Items, string? NextCursor,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChatWorkspaceV1? Workspace = null);
 
-public sealed record CreateChatRequestV1(string Title);
+public sealed record CreateChatRequestV1(string Title,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChatFolderId = null);
 
-public sealed record CreateChatFolderRequestV1(string Name, int SortOrder = 0);
+public sealed record CreateChatFolderRequestV1(string Name, int SortOrder = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentFolderId = null);
 
-public sealed record UpdateChatFolderRequestV1(string Name, int SortOrder);
+public sealed record UpdateChatFolderRequestV1(string Name, int SortOrder,
+    string? ParentFolderId = null, bool ChangeParent = false);
+
+public sealed record ChatMoveItemV1(string Id, long Version);
+public sealed record MoveChatsRequestV1(string? ChatFolderId, IReadOnlyList<ChatMoveItemV1> Items);
 
 public sealed record MoveChatRequestV1(
     [property: JsonPropertyName("chat_folder_id")] string? ChatFolderId);
@@ -31,9 +41,9 @@ public sealed record ChatFolderResponseV1(
     int SortOrder,
     long Version,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt, string? ParentFolderId = null);
 
-public sealed record ChatFolderListResponseV1(IReadOnlyList<ChatFolderResponseV1> Items);
+public sealed record ChatFolderListResponseV1(IReadOnlyList<ChatFolderResponseV1> Items, bool SupportsHierarchy = false);
 
 public sealed record CreateSystemPromptVersionRequestV1(string ContentArtifactId, string ContentHash);
 

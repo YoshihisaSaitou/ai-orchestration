@@ -1,0 +1,42 @@
+work_item_id: AO-CHAT-LATENCY-013
+summary: Reduce first-message latency in local managed chat
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: { mode: false, repository_discovery_complete: true }
+profiles: [.agents/profiles/local-model-runtime.md]
+spec_refs: [docs/requirements-specification.md, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+requirements: [FR-AGT-001, AC-035, "LAT-01: reduce first-submit to displayed final answer latency on the current Gemma E4B deployment"]
+acceptance_criteria:
+  - "AC-1: Managed Planner caps private reasoning at 32 and Critic at 64 tokens, each also limited to half the generation budget rounded down, including structural repair."
+  - "AC-2: Preserve ordinary generation, unsupported modes, Judge, schema and Host validation, and actual assistant publication."
+  - "AC-3: Compare one initial send in fresh balanced chats after each three-process restart, same Gemma and text. Measure click to assistant row, report planning and answer and confirm one run per submission."
+test_ids: [LAT-CONTRACT, LAT-SUITE, LAT-DESKTOP]
+documentation: { action: update, update_required: true, affected_docs: [docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], updated_docs: [docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], reason: "Change managed provider token limits only; public API, schema, defaults for other endpoints, and storage stay compatible.", status: complete }
+decisions_needed: []
+risks: ["Measured latency depends on machine load and generated answer. A tighter private budget can affect plan/review quality on complex prompts."]
+phase_tasks: { specification: [complete], implementation: [adapter, regression], review: [independent], test: [suite, desktop], human_verification: [acceptance] }
+findings: []
+defects: []
+loop_control: { phase_return_count: 0, same_cause_failure_count: 0, max_phase_returns_before_human_review: 6, max_same_cause_failures_before_human_review: 3 }
+implementation_evidence:
+  changed_files: [OpenAiCompatibleLocalModelRuntime.cs, OpenAiCompatibleLocalModelRuntimeTests.cs, docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+  commands: ['dotnet build AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/GemmaLatency/', 'dotnet test AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests --no-build --no-restore -p:OutputPath=bin/GemmaLatency/ --filter ''FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~PlannerGenerationExecutorTests|FullyQualifiedName~CriticGenerationExecutorTests''', 'git -c core.whitespace=cr-at-eol diff --check']
+  test_results: [Build zero warnings and errors, 44 focused tests passed, CRLF-aware diff check passed]
+  transition_matrix_refs: ["Request serialization only. Initial and repair use the same managed role discriminator. No new transitions or persistent fields."]
+review_evidence: { reviewed_revision: "1de7c64 plus reviewed worktree; Worker adapter SHA256 34C2E6B6C431D82F3BAF91CE99B26AF019DDCDB153875365D2C13C9C2DB3E00D", documentation_checked: [docs/detailed-design.md, docs/adr/adr-003-local-model-runtime-adapter.md], findings: [], recommendation: pass, evidence: "Independent reviewer checked managed initial and repair paths, odd and minimum limits, Judge and ordinary generation, validation and final publication." }
+test_evidence:
+  build_identity: "GemmaPlanner then GemmaLatency; reviewed Worker adapter hash above"
+  date: "2026-12-11 JST"
+  environment: "Windows x64, Core i7-1185G7, 31.8 GiB OS-visible RAM, CPU llama.cpp b10715, 4 threads, configured context 4096, same Gemma 4 E4B Q4_0 (google/gemma-4-E4B-it-qat-q4_0-gguf, 4b4a2c1d) and balanced profile."
+  commands: ["dotnet test AIOrchestrationWindowsApp/AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:OutputPath=bin/GemmaLatency/ with AO_TEST_LIVE_MODEL_HUB=1 and AO_TEST_STATUS_SERVER, AO_TEST_STATUS_GGUF, AO_TEST_SWITCH_GGUF fixtures", "Restart Host, Worker and Desktop for each build. Connect, select project, create a fresh chat, wait until E4B is displayed, enter identical text, click once and sample the native assistant row at 500 ms intervals. Run no test suite during either timing.", "Read-only query of app_runs, app_messages and ordered app_run_events for both dedicated chats."]
+  results: ["LAT-CONTRACT pass: 44 focused cases", "LAT-SUITE: 271 passed, 0 failed, 1 existing explicit skip (RealManagedRuntimeRequiresAuthenticationRestrictsCorsAndStopsCleanly).", "LAT-DESKTOP pass: one user message, one Run completed with judge_accepted and one final assistant message for each build. Restarts and current model verified. One sample per build."]
+  text: "日本の首都はどこですか。日本語で一文だけ答えてください。"
+  response_both: "日本の首都は東京です。"
+  before: { run: run_01a262688f787938955e12cecbc421b7, last_absent_seconds: 192.564, first_visible_seconds: 193.220, planning_seconds: 38.163, critic_seconds: 81.720, judging_seconds: 38.541 }
+  after: { run: run_01a26271841c790187a9d45cb33a93e1, last_absent_seconds: 124.308, first_visible_seconds: 124.987, planning_seconds: 34.893, critic_seconds: 42.707, judging_seconds: 40.916 }
+  limitations: ["The prior 52.218 s planning observation overlapped a suite and is not the paired baseline. One observation each cannot establish latency distribution or quality on complex prompts. Changes in durations of other stages need not result from the reasoning caps."]
+  mandatory_not_run: []
+human_evidence: { decision: null }
+handoff: { from_role: test, to_role: human, gate_result: pass, first_next_action: "Review measured latency and record release decision" }
+progress_reporting: { current: "Restarted revised app; matching first native send published the correct answer. UI wait reduced 68.233s in this paired check. Awaiting human release decision." }

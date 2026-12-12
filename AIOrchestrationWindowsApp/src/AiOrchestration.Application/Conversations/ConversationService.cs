@@ -39,12 +39,15 @@ public sealed class ConversationService(
     {
         _ = await repository.GetProjectAsync(projectId, cancellationToken)
             ?? throw new ResourceNotFoundException("PROJECT_NOT_FOUND", "The project was not found.");
+        if (request.ChatFolderId is not null)
+            _ = await repository.GetChatFolderAsync(projectId, request.ChatFolderId, cancellationToken)
+                ?? throw new ResourceNotFoundException("CHAT_FOLDER_NOT_FOUND", "保存先のフォルダーが見つかりません。");
         var chat = ChatConversation.Create(
             idGenerator.NewId("cht"),
             projectId,
             request.Title,
             idGenerator.NewId("cbr"),
-            clock.UtcNow);
+            clock.UtcNow, request.ChatFolderId);
         await repository.AddChatAsync(chat, cancellationToken);
         return Map(chat);
     }
@@ -106,7 +109,8 @@ public sealed class ConversationService(
         var next = rows.Count > pageSize
             ? Convert.ToBase64String(Encoding.UTF8.GetBytes(rows[pageSize - 1].Id))
             : null;
-        return new ChatHistoryPageV1([.. rows.Take(pageSize)], next);
+        return new ChatHistoryPageV1([.. rows.Take(pageSize)], next,
+            cursor is null ? await repository.ReadWorkspaceAsync(cancellationToken) : null);
     }
 
     public async Task<ChatResponseV1> GetChatForMessageAsync(
@@ -126,7 +130,7 @@ public sealed class ConversationService(
             projectId,
             request.Name,
             request.SortOrder,
-            clock.UtcNow);
+            clock.UtcNow, request.ParentFolderId);
         await repository.AddChatFolderAsync(folder, cancellationToken);
         return Map(folder);
     }
@@ -138,7 +142,7 @@ public sealed class ConversationService(
         _ = await repository.GetProjectAsync(projectId, cancellationToken)
             ?? throw new ResourceNotFoundException("PROJECT_NOT_FOUND", "The project was not found.");
         return new ChatFolderListResponseV1(
-            [.. (await repository.ListChatFoldersAsync(projectId, cancellationToken)).Select(Map)]);
+            [.. (await repository.ListChatFoldersAsync(projectId, cancellationToken)).Select(Map)], SupportsHierarchy: true);
     }
 
     public async Task<ChatFolderResponseV1> GetChatFolderAsync(
@@ -154,7 +158,7 @@ public sealed class ConversationService(
     {
         var folder = await LoadChatFolderAsync(folderId, cancellationToken);
         EnsureExpectedVersion(folder, expectedVersion);
-        folder.Update(request.Name, request.SortOrder, clock.UtcNow);
+        folder.Update(request.Name, request.SortOrder, clock.UtcNow, request.ParentFolderId, request.ChangeParent);
         await repository.SaveChatFolderAsync(folder, expectedVersion, cancellationToken);
         return Map(folder);
     }
@@ -168,6 +172,15 @@ public sealed class ConversationService(
         EnsureExpectedVersion(folder, expectedVersion);
         await repository.DeleteChatFolderAsync(folder, expectedVersion, cancellationToken);
         return Map(folder);
+    }
+
+    public async Task<bool> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, CancellationToken token)
+    {
+        if (request.Items is not { Count: > 0 } || request.Items.Any(i => i is null || string.IsNullOrWhiteSpace(i.Id) || i.Version < 0)
+            || request.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() != request.Items.Count)
+            throw new ArgumentException("移動するチャットの選択が無効です。");
+        await repository.MoveChatsAsync(projectId, request, token);
+        return true;
     }
 
     public async Task<ChatResponseV1> MoveChatAsync(
@@ -619,7 +632,7 @@ public sealed class ConversationService(
             folder.SortOrder,
             folder.Version,
             folder.CreatedAt,
-            folder.UpdatedAt);
+            folder.UpdatedAt, folder.ParentFolderId);
 
     private static ChatResponseV1 Map(ChatConversation chat) =>
         new(

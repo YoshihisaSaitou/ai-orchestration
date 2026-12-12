@@ -22,6 +22,8 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
     private const int MaximumFrameBytes = 1024 * 1024;
     private const int MaximumProbeBytes = 1024 * 1024;
     private const int MaximumPublicOutputCharacters = 1000000;
+    private const int MaximumPlannerReasoningTokens = 32;
+    private const int MaximumCriticReasoningTokens = 64;
     private static readonly TimeSpan MaximumGenerationDuration = TimeSpan.FromMinutes(30);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -317,11 +319,15 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
         {
             body["response_format"] = ManagedRoleSchemas.ResponseFormat(format);
             body["temperature"] = 0;
-            if (format == RoleOutputFormat.Judge)
+            // Private reasoning and the public role result share llama.cpp's output budget.
+            int halfBudget = request.MaxOutputTokens / 2;
+            body["reasoning_budget_tokens"] = format switch
             {
-                // llama.cpp counts thinking tokens against max_tokens too. Leave room for the scores.
-                body["reasoning_budget_tokens"] = request.MaxOutputTokens / 2;
-            }
+                RoleOutputFormat.Planner => Math.Min(MaximumPlannerReasoningTokens, halfBudget),
+                RoleOutputFormat.Critic => Math.Min(MaximumCriticReasoningTokens, halfBudget),
+                RoleOutputFormat.Judge => halfBudget,
+                _ => throw new ArgumentOutOfRangeException(nameof(request)),
+            };
         }
 
         return JsonSerializer.Serialize(body, JsonOptions);

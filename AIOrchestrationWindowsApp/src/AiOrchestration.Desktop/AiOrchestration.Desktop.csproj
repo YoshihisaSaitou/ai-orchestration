@@ -5,6 +5,7 @@
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>AiOrchestration.Desktop</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Brand\AiOrchestration.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
@@ -19,13 +20,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="Assets\SplashScreen.scale-200.png" />
-    <Content Include="Assets\LockScreenLogo.scale-200.png" />
-    <Content Include="Assets\Square150x150Logo.scale-200.png" />
-    <Content Include="Assets\Square44x44Logo.scale-200.png" />
-    <Content Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" />
-    <Content Include="Assets\StoreLogo.png" />
-    <Content Include="Assets\Wide310x150Logo.scale-200.png" />
+    <Content Include="$(ApplicationIcon)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Brand\*.png" />
   </ItemGroup>
 
   <ItemGroup>
@@ -49,7 +45,21 @@
     <ProjectReference Include="..\AiOrchestration.Client\AiOrchestration.Client.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
     <ProjectReference Include="..\AiOrchestration.Presentation\AiOrchestration.Presentation.csproj" />
+    <ProjectReference Include="..\AiOrchestration.Host\AiOrchestration.Host.csproj" ReferenceOutputAssembly="false"
+                      BuildReference="false" SkipGetTargetFrameworkProperties="true" Private="false" PrivateAssets="all" />
   </ItemGroup>
+
+  <Target Name="IncludeBundledHost" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="..\AiOrchestration.Host\AiOrchestration.Host.csproj" Targets="GetDesktopHostFiles"
+             RemoveProperties="OutputPath;OutDir;TargetFramework;PublishProfile;PublishDir;PublishTrimmed;PublishReadyToRun;PublishSingleFile"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=win-x64;SelfContained=true">
+      <Output TaskParameter="TargetOutputs" ItemName="_DesktopHostFile" />
+    </MSBuild>
+    <ItemGroup>
+      <Content Include="@(_DesktopHostFile)" Link="Host\%(_DesktopHostFile.RelativePath)" TargetPath="Host\%(_DesktopHostFile.RelativePath)"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <!--
     Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
@@ -64,7 +74,7 @@
   <PropertyGroup>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
     <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
-    <PublishTrimmed Condition="'$(Configuration)' == 'Debug'">False</PublishTrimmed>
-    <PublishTrimmed Condition="'$(Configuration)' != 'Debug'">True</PublishTrimmed>
+    <!-- Local endpoint discovery and the typed API client deserialize contracts using reflection. -->
+    <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
 </Project>

@@ -63,6 +63,7 @@ public interface ILocalApiClient
         CancellationToken cancellationToken = default);
 
     Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token);
+    Task<LocalApiResponse<bool>> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, string key, CancellationToken token);
     Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token);
 
     Task<LocalApiResponse<ChatResponseV1>> MoveChatAsync(
@@ -231,6 +232,9 @@ public sealed partial class LocalApiClient(HttpClient httpClient, Uri baseAddres
 
     public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) =>
         SendAsync<ChatResponseV1>(HttpMethod.Put, $"chats/{Escape(id)}/title", new CreateChatRequestV1(title), null, version, token);
+
+    public Task<LocalApiResponse<bool>> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, string key, CancellationToken token) =>
+        SendAsync<bool>(HttpMethod.Post, $"projects/{Escape(projectId)}/chats/move", request, key, null, token);
 
     public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token) =>
         SendAsync<bool>(HttpMethod.Delete, $"chats/{Escape(id)}", null, null, version, token);

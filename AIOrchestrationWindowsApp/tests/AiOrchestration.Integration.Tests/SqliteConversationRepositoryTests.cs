@@ -9,6 +9,13 @@ namespace AiOrchestration.Integration.Tests;
 
 public sealed class SqliteConversationRepositoryTests
 {
+    private const string RemoveWorkspaceMigration = """
+        create temp table internal_owner as select project_id from app_standalone_scope;
+        drop table app_standalone_scope;
+        delete from app_projects where id in (select project_id from internal_owner);
+        delete from app_schema_migrations where migration_id = '015_chat_workspace';
+        """;
+
     private static readonly DateTimeOffset Now = new(2026, 8, 24, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -20,7 +27,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(13, secondHealth.UserVersion);
+        Assert.Equal(15, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -61,14 +68,81 @@ public sealed class SqliteConversationRepositoryTests
     }
 
     [Fact]
-    public async Task VersionOneDatabaseUpgradesIdempotentlyToVersionTwelve()
+    public async Task VersionFourteenNeverReclassifiesNamedProjectsAndReusesTheStandaloneScope()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repo = new SqliteConversationRepository(database.ConnectionString);
+        var chat = CreateChat();
+        await repo.AddProjectAsync(Project.Create(chat.ProjectId, "通常チャット", Now), default);
+        await repo.AddChatAsync(chat, default);
+        await using (var connection = new SqliteConnection(database.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var downgrade = connection.CreateCommand();
+            downgrade.CommandText = $"""
+                {RemoveWorkspaceMigration}
+                pragma user_version = 14;
+                """;
+            await downgrade.ExecuteNonQueryAsync();
+        }
+
+        var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
+        Assert.Equal(15, health.UserVersion);
+        Assert.Equal("ok", health.IntegrityResult);
+        var workspace = await repo.ReadWorkspaceAsync(default);
+        Assert.Equal(chat.ProjectId, Assert.Single(workspace.Projects).Id);
+        Assert.NotEqual(chat.ProjectId, workspace.StandaloneId);
+        Assert.Equal(chat.ProjectId, Assert.Single(await repo.ReadHistoryAsync(null, 50, default)).ProjectId);
+        await SqliteSchema.InitializeAsync(database.ConnectionString);
+        Assert.Equal(workspace.StandaloneId, (await repo.ReadWorkspaceAsync(default)).StandaloneId);
+    }
+
+    [Fact]
+    public async Task VersionThirteenFoldersAndAssignmentsSurviveTreeMigration()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repo = new SqliteConversationRepository(database.ConnectionString);
+        var chat = CreateChat();
+        await repo.AddProjectAsync(Project.Create(chat.ProjectId, "案件", Now), default);
+        await repo.AddChatFolderAsync(ChatFolder.Create("cfd_old", chat.ProjectId, "旧資料", 0, Now), default);
+        chat.MoveToFolder("cfd_old");
+        await repo.AddChatAsync(chat, default);
+        await using (var db = new SqliteConnection(database.ConnectionString))
+        {
+            await db.OpenAsync();
+            await using var legacy = db.CreateCommand();
+            legacy.CommandText = $"""
+                {RemoveWorkspaceMigration}
+                drop view app_chat_folder_paths;
+                drop trigger trg_folder_parent_insert;
+                drop trigger trg_folder_parent_update;
+                drop index ix_app_chat_folders_parent;
+                drop index ux_app_chat_folders_sibling_name;
+                alter table app_chat_folders drop column parent_folder_id;
+                create unique index ux_app_chat_folders_project_name on app_chat_folders(project_id, lower(name));
+                delete from app_schema_migrations where migration_id = '014_chat_folder_tree';
+                pragma user_version = 13;
+                """;
+            await legacy.ExecuteNonQueryAsync();
+        }
+        var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
+        Assert.Equal(15, health.UserVersion);
+        Assert.Null(Assert.Single(await repo.ListChatFoldersAsync(chat.ProjectId, default)).ParentFolderId);
+        var row = Assert.Single(await repo.ReadHistoryAsync(null, 50, default));
+        Assert.Equal(chat.Id, row.Id);
+        Assert.Equal(chat.ChatFolderId, row.FolderId);
+        Assert.Equal("旧資料", row.FolderPath);
+    }
+
+    [Fact]
+    public async Task VersionOneDatabaseUpgradesIdempotentlyToCurrentVersion()
     {
         await using var database = await TempSqliteDatabase.CreateAsync();
         await using (var connection = new SqliteConnection(database.ConnectionString))
         {
             await connection.OpenAsync();
             await using var downgrade = connection.CreateCommand();
-            downgrade.CommandText = """
+            downgrade.CommandText = $"""
                 drop trigger trg_app_verifications_scope_insert;
                 drop trigger trg_app_claims_scope_insert;
                 drop trigger trg_app_verification_batches_scope_insert;
@@ -108,6 +182,8 @@ public sealed class SqliteConversationRepositoryTests
                 drop trigger trg_app_chats_folder_project_insert;
                 drop trigger trg_app_chats_folder_project_update;
                 drop index ix_app_chats_project_folder_created;
+                {RemoveWorkspaceMigration}
+                drop view app_chat_folder_paths;
                 drop table app_chat_folders;
                 alter table app_chats drop column chat_folder_id;
                 delete from app_schema_migrations
@@ -117,7 +193,7 @@ public sealed class SqliteConversationRepositoryTests
                     '006_routing_decision_execution', '007_task_plan_commit',
                     '008_task_attempt_execution', '009_worker_generation_result',
                     '010_run_task_outcome', '011_critic_review',
-                    '012_verifier_execution', '013_judge_publication');
+                    '012_verifier_execution', '013_judge_publication', '014_chat_folder_tree');
                 pragma user_version = 1;
                 """;
             await downgrade.ExecuteNonQueryAsync();
@@ -126,8 +202,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(13, health.UserVersion);
-        Assert.Equal(13, repeatedHealth.UserVersion);
+        Assert.Equal(15, health.UserVersion);
+        Assert.Equal(15, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();

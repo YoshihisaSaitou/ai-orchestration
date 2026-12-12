@@ -11,6 +11,34 @@ namespace AiOrchestration.Desktop.Tests;
 public sealed class ChatViewModelTests
 {
     [Fact]
+    public async Task RejectedHistoryCredentialLeavesConnectionAvailableForRetry()
+    {
+        var rejected = new FakeLocalApiClient
+        {
+            HistoryRead = _ => throw new LocalApiException(HttpStatusCode.Unauthorized,
+                new ApiErrorV1("UNAUTHORIZED", "Invalid session.", false, "cor_test", new Dictionary<string, object?>())),
+        };
+        var discoveries = 0;
+        await using var viewModel = new ChatViewModel(
+            _ => Task.FromResult<ILocalApiClient>(++discoveries == 1 ? rejected : new FakeLocalApiClient()),
+            new ImmediateDispatcher());
+        await viewModel.ConnectCommand.ExecuteAsync();
+        Assert.Equal("UNAUTHORIZED", viewModel.ErrorCode);
+        Assert.False(viewModel.IsConnected);
+        Assert.True(viewModel.ConnectCommand.CanExecute(null));
+        string? displayedHint = null;
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(viewModel.HistoryHint))
+                displayedHint = viewModel.HistoryHint;
+        };
+        await viewModel.ConnectCommand.ExecuteAsync();
+        Assert.True(viewModel.IsConnected);
+        Assert.Equal("「新しいチャット」で会話を始めましょう。", displayedHint);
+        Assert.Equal(2, discoveries);
+    }
+
+    [Fact]
     public async Task DiscoveryFailureIsVisibleAndDoesNotEnableSend()
     {
         await using var viewModel = new ChatViewModel(
@@ -393,7 +421,9 @@ public sealed class ChatViewModelTests
         };
         await using var vm = CreateViewModel(client);
         await ConnectAndLoadAsync(vm);
-        foreach (var query in new[] { "設計", "alpha", "DRAFT" })
+        vm.HistoryQuery = "alpha";
+        Assert.Empty(vm.FilteredHistory);
+        foreach (var query in new[] { "設計", "DRAFT" })
         {
             vm.HistoryQuery = query;
             Assert.Equal("cht_test", Assert.Single(vm.FilteredHistory).Id);
@@ -409,6 +439,157 @@ public sealed class ChatViewModelTests
         Assert.Equal("run", vm.SelectedPane);
         await vm.ShowConversationPaneCommand.ExecuteAsync();
         Assert.Equal("下書き", vm.Prompt);
+    }
+
+    [Fact]
+    public async Task LegacyHistoryNeverTurnsStandaloneCreationIntoANamedProject()
+    {
+        var client = new FakeLocalApiClient { History = [new("cht_old", "以前", "My Project", null, "prj_old")] };
+        await using var vm = CreateViewModel(client);
+        await vm.CreateConversationCommand.ExecuteAsync();
+        Assert.Equal("HOST_UPDATE_REQUIRED", vm.ErrorCode);
+        Assert.Null(client.LastCreateChat);
+        Assert.Equal("cht_old", Assert.Single(vm.SidebarChats).Chat!.Id);
+        Assert.Equal("未分類", ChatViewModel.HistoryLocation(Assert.Single(vm.FilteredHistory)));
+        vm.HistoryQuery = "My Project";
+        Assert.Empty(vm.FilteredHistory);
+    }
+
+    [Fact]
+    public async Task StandaloneCreationUsesNoFolderEvenWhenBrowsingAndKeepsFirstDraft()
+    {
+        var client = new FakeLocalApiClient { Workspace = new("prj_test", []) };
+        await using var vm = CreateViewModel(client);
+        await vm.ConnectCommand.ExecuteAsync();
+        vm.Prompt = "下書き";
+        vm.BrowseFolder(new("cfd_a", "選択中", 0, 1));
+        vm.ChatTitle = "";
+        await vm.QuickChatCommand.ExecuteAsync();
+        Assert.NotNull(client.LastCreateChat);
+        Assert.Null(client.LastCreateChat.ChatFolderId);
+        Assert.Null(vm.BrowsedFolder);
+        Assert.Equal("下書き", vm.Prompt);
+        Assert.Equal("未分類", vm.ActiveLocation);
+    }
+
+    [Fact]
+    public async Task SidebarKeepsAssignedChatVisibleWhenProjectOutlineTimesOutAndRecoversOnRefresh()
+    {
+        var client = new FakeLocalApiClient
+        {
+            SupportsHierarchy = true,
+            History = [new("cht_test", "会話", "案件", "資料", "prj_test", "cfd_child", "計画 › 資料")],
+            FolderRead = _ => throw new TaskCanceledException("HTTP timeout")
+        };
+        await using var vm = CreateViewModel(client);
+        await vm.ConnectCommand.ExecuteAsync();
+        Assert.True(vm.IsConnected);
+        Assert.Equal("FOLDER_LIST_INCOMPLETE", vm.ErrorCode);
+        var fallback = Assert.Single(vm.SidebarChats);
+        Assert.Equal("計画 › 資料", fallback.Title);
+        Assert.Equal("cht_test", Assert.Single(fallback.Children).Chat!.Id);
+        client.FolderRead = null;
+        client.FolderItems.Add(new("cfd_parent", "prj_test", "計画", 0, 0, default, default));
+        client.FolderItems.Add(new("cfd_child", "prj_test", "資料", 0, 0, default, default, "cfd_parent"));
+        await vm.RefreshHistoryCommand.ExecuteAsync();
+        var parent = Assert.Single(vm.SidebarChats);
+        var child = Assert.Single(parent.Children);
+        Assert.Equal("計画", parent.Title);
+        Assert.Equal("資料", child.Title);
+        Assert.Equal("cht_test", Assert.Single(child.Children).Chat!.Id);
+    }
+
+    [Fact]
+    public async Task FolderBrowserUsesIdsWhileGlobalSearchIncludesAncestorNames()
+    {
+        var client = new FakeLocalApiClient
+        {
+            History = [new("cht_a", "仕様", "案件", "資料", "prj_test", "cfd_leaf", "開発 › 資料"),
+                       new("cht_b", "仕様", "案件", "資料", "prj_test", "cfd_other", "運用 › 資料")],
+        };
+        client.FolderItems.Add(new("cfd_root", "prj_test", "開発", 0, 0, default, default));
+        client.FolderItems.Add(new("cfd_leaf", "prj_test", "資料", 0, 0, default, default, "cfd_root"));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "下書き";
+        vm.BrowseFolder(vm.ChatFolders.Single(f => f.Id == "cfd_leaf"));
+        Assert.Equal("開発 › 資料", vm.BrowsingLabel);
+        Assert.Equal("cht_a", Assert.Single(vm.FilteredHistory).Id);
+        vm.HistoryQuery = "運用";
+        Assert.Equal("運用 › 資料", ChatViewModel.HistoryLocation(Assert.Single(vm.FilteredHistory)));
+        Assert.Equal("下書き", vm.Prompt);
+        Assert.Equal("すべての会話", vm.BrowsingLabel);
+    }
+
+    [Theory]
+    [InlineData(6, "履歴を更新")]
+    [InlineData(8, "会話を開き直して")]
+    public async Task BulkMovePreservesOpenDraftWhenRowAndEditorVersionsDiffer(long rowVersion, string guidance)
+    {
+        var client = new FakeLocalApiClient { ChatResponse = CreateAdvancedChat() with { Version = 7 } };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "未保存";
+        await vm.MoveSelectionAsync([new(vm.ChatId, "対象", "案件", null, vm.ProjectId, Version: rowVersion)],
+            vm.ProjectId, ChatFolderItemViewModel.Unfiled);
+        Assert.Equal("PRECONDITION_FAILED", vm.ErrorCode);
+        Assert.Contains(guidance, vm.ErrorMessage);
+        Assert.Equal(7, vm.ChatVersion);
+        Assert.Equal("未保存", vm.Prompt);
+    }
+
+    [Fact]
+    public async Task LegacyHostCannotSilentlyCreateAnUnfiledChat()
+    {
+        var client = new FakeLocalApiClient();
+        client.FolderItems.Add(new("cfd_place", "prj_test", "資料", 0, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "下書き";
+        var folder = vm.ChatFolders.Single(f => f.Id == "cfd_place");
+        await vm.CreateChatHereAsync(folder, "仕様");
+        Assert.Equal("HOST_UPDATE_REQUIRED", vm.ErrorCode);
+        Assert.Equal("下書き", vm.Prompt);
+        Assert.Null(client.LastCreateChat);
+        client.SupportsHierarchy = true;
+        client.FolderRead = _ => throw new TaskCanceledException("Request timed out");
+        await vm.CreateChatHereAsync(folder, "仕様");
+        Assert.Equal("LOCAL_HOST_TIMEOUT", vm.ErrorCode);
+        Assert.Equal("下書き", vm.Prompt);
+        client.FolderRead = null;
+        await vm.CreateChatHereAsync(folder, "仕様");
+        Assert.Equal("cfd_place", client.LastCreateChat?.ChatFolderId);
+        Assert.Equal("cfd_place", vm.ChatFolderId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PostCreateHistoryTimeoutOrCloseKeepsCommittedFolderChat(bool closeWindow)
+    {
+        var client = new FakeLocalApiClient { SupportsHierarchy = true };
+        client.FolderItems.Add(new("cfd_place", "prj_test", "資料", 0, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.HistoryRead = token => { entered.SetResult(); return refresh.Task.WaitAsync(token); };
+        var create = vm.CreateChatHereAsync(vm.ChatFolders.Single(f => f.Id == "cfd_place"), "仕様");
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (closeWindow) await vm.DisposeAsync();
+        else refresh.SetException(new TaskCanceledException("HTTP timeout"));
+        await create;
+        Assert.Equal("cfd_place", vm.ChatFolderId);
+        Assert.Equal("仕様", client.LastCreateChat?.Title);
+        Assert.Equal(closeWindow ? string.Empty : "HISTORY_TIMEOUT", vm.ErrorCode);
+        if (!closeWindow)
+        {
+            Assert.Contains("履歴を更新", vm.ErrorMessage);
+            client.HistoryRead = null;
+            client.History = [new(vm.ChatId, "仕様", "案件", "資料", vm.ProjectId, "cfd_place")];
+            await vm.RefreshHistoryCommand.ExecuteAsync();
+            Assert.Equal("仕様", Assert.Single(vm.FilteredHistory).Title);
+        }
     }
 
     [Fact]
@@ -430,7 +611,7 @@ public sealed class ChatViewModelTests
     [InlineData(true)]
     public async Task FirstDestinationKeepsPretypedMessage(bool create)
     {
-        await using var vm = CreateViewModel(new FakeLocalApiClient());
+        await using var vm = CreateViewModel(new FakeLocalApiClient { Workspace = new("prj_test", []) });
         vm.Prompt = "書きかけの本文";
         vm.PendingChatId = "cht_test";
         await (create ? vm.CreateConversationCommand : vm.LoadChatCommand).ExecuteAsync();
@@ -651,7 +832,7 @@ public sealed class ChatViewModelTests
         {
             client.HistoryRead = null;
             client.History = [new("cht_test", "New Chat", "Project", null)];
-            await vm.CreateInProjectCommand.ExecuteAsync();
+            await vm.CreateChatHereAsync(ChatFolderItemViewModel.Unfiled, "New Chat");
             Assert.Equal(client.History, vm.FilteredHistory);
         }
         finally
@@ -757,6 +938,202 @@ public sealed class ChatViewModelTests
             ]);
     }
 
+    [Theory]
+    [InlineData("別の名前")]
+    [InlineData(null)]
+    public async Task HistoryActionUsesTargetVersionAndPreservesOpenChat(string? newTitle)
+    {
+        var client = new FakeLocalApiClient
+        {
+            History = [new("cht_test", "同名", "A", null), new("cht_other", "同名", "B", null)],
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var openTitle = vm.ActiveChatTitle;
+        var openVersion = vm.ChatVersion;
+        vm.Prompt = "未送信";
+        vm.HistoryQuery = "同名";
+        client.ChatResponse = CreateAdvancedChat() with { Id = "cht_other", Title = "対象の最新名", Version = 17 };
+
+        ChatEditTarget? shown = null;
+        await vm.EditChatAsync("cht_other", target =>
+        {
+            shown = target;
+            return vm.ChangeChatAsync(target.Id, target.Version, newTitle);
+        });
+        Assert.Equal(new ChatEditTarget("cht_other", "対象の最新名", 17, "prj_test", null), shown);
+
+        Assert.Equal(("cht_other", 17L), client.LastChatChange);
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal(openTitle, vm.ActiveChatTitle);
+        Assert.Equal(openVersion, vm.ChatVersion);
+        Assert.Equal("未送信", vm.Prompt);
+        Assert.Equal("cht_test", Assert.Single(vm.FilteredHistory).Id);
+        vm.HistoryQuery = string.Empty;
+        Assert.Equal(newTitle, vm.FilteredHistory.SingleOrDefault(item => item.Id == "cht_other")?.Title);
+    }
+
+    [Fact]
+    public async Task MissingHistoryTargetReportsErrorBeforeConfirmation()
+    {
+        await using var vm = CreateViewModel(new FakeLocalApiClient());
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "未送信";
+        var opened = false;
+        await vm.EditChatAsync("cht_missing", _ => { opened = true; return Task.CompletedTask; });
+        Assert.False(opened);
+        Assert.Equal("CHAT_NOT_FOUND", vm.ErrorCode);
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("未送信", vm.Prompt);
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task ChatDialogIgnoresOverlappingRequestsAndReopensAfterFailure()
+    {
+        var client = new FakeLocalApiClient();
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var dismissal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        Task Show(ChatEditTarget _) { calls++; return dismissal.Task; }
+        var first = vm.EditChatAsync(vm.ChatId, Show);
+        await vm.EditChatAsync("cht_missing", Show);
+        Assert.False(first.IsCompleted);
+        Assert.Equal(string.Empty, vm.ErrorCode);
+        Assert.Equal(1, calls);
+        dismissal.SetException(new InvalidOperationException("Dialog closed unexpectedly"));
+        await first;
+        Assert.Equal("DESKTOP_UNEXPECTED_ERROR", vm.ErrorCode);
+        await vm.EditChatAsync(vm.ChatId, _ => { calls++; return Task.CompletedTask; });
+        Assert.Equal(2, calls);
+        Assert.Null(client.LastChatChange);
+    }
+
+    [Theory]
+    [InlineData("VERSION_CONFLICT", "new title")]
+    [InlineData("CHAT_RUN_ACTIVE", null)]
+    public async Task RejectedHistoryEditKeepsWorkspaceAndShowsHostError(string code, string? title)
+    {
+        var client = new FakeLocalApiClient
+        {
+            History = [new("cht_other", "別のチャット", "Project", null)],
+            ChatChangeException = new LocalApiException(
+                title is null ? System.Net.HttpStatusCode.Conflict : System.Net.HttpStatusCode.PreconditionFailed,
+                new ApiErrorV1(code, "変更できません。", false, "cor_test", new Dictionary<string, object?>())),
+        };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "下書き";
+        client.ChatResponse = CreateAdvancedChat() with { Id = "cht_other", Title = "別のチャット", Version = 3 };
+        await vm.EditChatAsync("cht_other", target => vm.ChangeChatAsync(target.Id, target.Version, title));
+        Assert.Equal(code, vm.ErrorCode);
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal("下書き", vm.Prompt);
+        Assert.Equal("別のチャット", Assert.Single(vm.FilteredHistory).Title);
+    }
+
+    [Fact]
+    public async Task HistoryMoveUsesOtherRowsProjectAndVersionAndPreservesOpenDraft()
+    {
+        var client = new FakeLocalApiClient
+        {
+            History = [new("cht_test", "同名", "A", null), new("cht_other", "同名", "B", null)],
+        };
+        client.FolderItems.Add(new("cfd_a", "prj_test", "作業中", 0, 0, default, default));
+        client.FolderItems.Add(new("cfd_b", "prj_other", "作業中", 0, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        var openVersion = vm.ChatVersion;
+        var openSelection = vm.SelectedChatFolder;
+        vm.Prompt = "下書き";
+        vm.HistoryQuery = "作業中";
+        client.ChatResponse = CreateAdvancedChat() with { Id = "cht_other", ProjectId = "prj_other", Version = 17 };
+
+        IReadOnlyList<ChatFolderItemViewModel>? offered = null;
+        await vm.MoveHistoryChatAsync("cht_other", (_, choices) =>
+        {
+            offered = choices;
+            return Task.FromResult(choices.LastOrDefault());
+        });
+        Assert.Equal(new string?[] { null, "cfd_b" }, offered!.Select(folder => folder.Id));
+        Assert.Equal(("cht_other", 17L), client.LastMoveTarget);
+        Assert.Equal("cfd_b", client.LastMoveRequest?.ChatFolderId);
+        Assert.Equal("cht_other", Assert.Single(vm.FilteredHistory).Id);
+        Assert.Equal("cht_test", vm.ChatId);
+        Assert.Equal(openVersion, vm.ChatVersion);
+        Assert.Null(vm.ChatFolderId);
+        Assert.Same(openSelection, vm.SelectedChatFolder);
+        Assert.Equal("下書き", vm.Prompt);
+    }
+
+    [Fact]
+    public async Task HistoryMoveCanCancelKeepCurrentFolderOrMoveOpenChatToUnfiled()
+    {
+        var client = new FakeLocalApiClient
+        {
+            ChatResponse = CreateAdvancedChat() with { ChatFolderId = "cfd_old" },
+            History = [new("cht_test", "チャット", "Project", "元の場所")],
+        };
+        client.FolderItems.Add(new("cfd_old", "prj_test", "元の場所", 0, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "下書き";
+        await vm.MoveHistoryChatAsync(vm.ChatId, (_, _) => Task.FromResult<ChatFolderItemViewModel?>(null));
+        await vm.MoveHistoryChatAsync(vm.ChatId, (target, choices) =>
+            Task.FromResult(choices.FirstOrDefault(folder => folder.Id == target.FolderId)));
+        Assert.Null(client.LastMoveRequest);
+        await vm.MoveHistoryChatAsync(vm.ChatId, (_, choices) => Task.FromResult(choices.FirstOrDefault(folder => folder.Id is null)));
+        Assert.NotNull(client.LastMoveRequest);
+        Assert.Null(client.LastMoveRequest.ChatFolderId);
+        Assert.Null(vm.ChatFolderId);
+        Assert.Equal(8, vm.ChatVersion);
+        Assert.Equal(ChatFolderItemViewModel.Unfiled, vm.SelectedChatFolder);
+        Assert.Null(Assert.Single(vm.FilteredHistory).FolderName);
+        Assert.Equal("下書き", vm.Prompt);
+    }
+
+    [Fact]
+    public async Task HistoryMovePreservesIndependentFolderManagerSelectionAndNameDraft()
+    {
+        var client = new FakeLocalApiClient { ChatResponse = CreateAdvancedChat() };
+        client.FolderItems.Add(new("cfd_draft", "prj_test", "編集元", 0, 0, default, default));
+        client.FolderItems.Add(new("cfd_target", "prj_test", "移動先", 1, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.SelectedChatFolder = vm.ChatFolders.Single(folder => folder.Id == "cfd_draft");
+        vm.ChatFolderName = "未保存のフォルダー名";
+        await vm.MoveHistoryChatAsync(vm.ChatId, (_, choices) => Task.FromResult(choices.FirstOrDefault(folder => folder.Id == "cfd_target")));
+        Assert.Equal("cfd_target", vm.ChatFolderId);
+        Assert.Equal("移動先", vm.ChatFolderSummary);
+        Assert.Equal("cfd_draft", vm.SelectedChatFolder?.Id);
+        Assert.Equal("未保存のフォルダー名", vm.ChatFolderName);
+    }
+
+    [Fact]
+    public async Task FailedHistoryMovePreservesPlacementAndReleasesDialog()
+    {
+        var client = new FakeLocalApiClient
+        {
+            ChatResponse = CreateAdvancedChat(),
+            History = [new("cht_test", "チャット", "Project", null)],
+            MoveException = new LocalApiException(HttpStatusCode.PreconditionFailed,
+                new ApiErrorV1("PRECONDITION_FAILED", "Chat changed.", false, "cor_test", new Dictionary<string, object?>())),
+        };
+        client.FolderItems.Add(new("cfd_new", "prj_test", "移動先", 0, 0, default, default));
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        await vm.MoveHistoryChatAsync(vm.ChatId, (_, choices) => Task.FromResult(choices.LastOrDefault()));
+        Assert.Equal("PRECONDITION_FAILED", vm.ErrorCode);
+        Assert.Null(vm.ChatFolderId);
+        Assert.Equal(7, vm.ChatVersion);
+        Assert.Null(Assert.Single(vm.FilteredHistory).FolderName);
+        Assert.True(vm.CanManageChat);
+        var reopened = false;
+        await vm.EditChatAsync(vm.ChatId, _ => { reopened = true; return Task.CompletedTask; });
+        Assert.True(reopened);
+    }
+
     private sealed class ImmediateDispatcher : IUiDispatcher
     {
         public Task EnqueueAsync(Action action)
@@ -776,14 +1153,23 @@ public sealed class ChatViewModelTests
 
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
+        public (string Id, long Version)? LastChatChange { get; private set; }
+        public LocalApiException? ChatChangeException { get; init; }
+
         public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token)
         {
+            LastChatChange = (id, version);
+            if (ChatChangeException is not null) throw ChatChangeException;
             ChatResponse = (ChatResponse ?? CreateChat()) with { Title = title, Version = version + 1 };
             History = History.Select(item => item.Id == id ? item with { Title = title } : item).ToArray();
             return Task.FromResult(new LocalApiResponse<ChatResponseV1>(ChatResponse, version + 1, "cor_test"));
         }
+        public Task<LocalApiResponse<bool>> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, string key, CancellationToken token) => throw new NotSupportedException();
+
         public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token)
         {
+            LastChatChange = (id, version);
+            if (ChatChangeException is not null) throw ChatChangeException;
             History = History.Where(item => item.Id != id).ToArray();
             return Task.FromResult(new LocalApiResponse<bool>(true, null, "cor_test"));
         }
@@ -818,6 +1204,8 @@ public sealed class ChatViewModelTests
         public Exception? MoveException { get; init; }
 
         public ChatResponseV1? ChatResponse { get; set; }
+        public bool SupportsHierarchy { get; set; }
+        public CreateChatRequestV1? LastCreateChat { get; private set; }
 
         public Func<CancellationToken, Task>? FolderRead { get; set; }
 
@@ -830,6 +1218,7 @@ public sealed class ChatViewModelTests
         public RegenerateMessageRequestV1? LastRegenerateRequest { get; private set; }
 
         public MoveChatRequestV1? LastMoveRequest { get; private set; }
+        public (string ChatId, long Version)? LastMoveTarget { get; private set; }
 
         public List<ChatFolderResponseV1> FolderItems { get; } = [];
 
@@ -837,6 +1226,7 @@ public sealed class ChatViewModelTests
 
         public bool StreamCancellationObserved { get; private set; }
 
+        public ChatWorkspaceV1? Workspace { get; set; }
         public IReadOnlyList<ChatHistoryItemV1> History { get; set; } = [];
 
         public async Task<LocalApiResponse<ChatHistoryPageV1>> ListHistoryAsync(string? cursor, CancellationToken cancellationToken = default)
@@ -844,7 +1234,7 @@ public sealed class ChatViewModelTests
             var snapshot = History;
             if (HistoryRead is not null)
                 await HistoryRead(cancellationToken);
-            return new(new(snapshot, null), null, null);
+            return new(new(snapshot, null, Workspace), null, null);
         }
 
         public Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
@@ -860,8 +1250,12 @@ public sealed class ChatViewModelTests
             string projectId,
             CreateChatRequestV1 request,
             string idempotencyKey,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new LocalApiResponse<ChatResponseV1>(CreateChat(), 0, "cor_test"));
+            CancellationToken cancellationToken = default)
+        {
+            LastCreateChat = request;
+            return Task.FromResult(new LocalApiResponse<ChatResponseV1>(
+                CreateChat() with { ChatFolderId = request.ChatFolderId }, 0, "cor_test"));
+        }
 
         public ChatRunContextV1 RunContext { get; set; } = ChatRunContextV1.Empty;
 
@@ -888,7 +1282,7 @@ public sealed class ChatViewModelTests
         {
             if (FolderRead is not null)
                 await FolderRead(cancellationToken);
-            return new(new([.. FolderItems]), null, "cor_test");
+            return new(new([.. FolderItems.Where(folder => folder.ProjectId == projectId)], SupportsHierarchy), null, "cor_test");
         }
 
         public Task<LocalApiResponse<ChatFolderResponseV1>> CreateChatFolderAsync(
@@ -945,19 +1339,19 @@ public sealed class ChatViewModelTests
             string chatId,
             long expectedVersion,
             MoveChatRequestV1 request,
-            CancellationToken cancellationToken = default) =>
-            MoveChat(expectedVersion, request);
-
-        private Task<LocalApiResponse<ChatResponseV1>> MoveChat(long expectedVersion, MoveChatRequestV1 request)
+            CancellationToken cancellationToken = default)
         {
             LastMoveRequest = request;
+            LastMoveTarget = (chatId, expectedVersion);
             if (MoveException is not null)
             {
                 throw MoveException;
             }
 
+            var name = FolderItems.FirstOrDefault(folder => folder.Id == request.ChatFolderId)?.Name;
+            History = History.Select(item => item.Id == chatId ? item with { FolderName = name } : item).ToArray();
             return Task.FromResult(new LocalApiResponse<ChatResponseV1>(
-                (ChatResponse ?? CreateChat()) with { Version = expectedVersion + 1, ChatFolderId = request.ChatFolderId },
+                (ChatResponse ?? CreateChat()) with { Id = chatId, Version = expectedVersion + 1, ChatFolderId = request.ChatFolderId },
                 expectedVersion + 1,
                 "cor_test"));
         }

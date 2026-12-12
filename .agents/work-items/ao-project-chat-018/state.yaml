@@ -1,0 +1,83 @@
+work_item_id: AO-PROJECT-CHAT-018
+summary: Remove Desktop project functionality and keep one history of folders and chats
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true, missing_artifacts: []}
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md]
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+requirements: [FR-CHT-007, FR-CHT-009a, FR-CHT-013, FR-CHT-014, FR-CHT-015, FR-CHT-016]
+acceptance_criteria:
+  - AC18-R1 FR-CHT-015 T18-R1 Global creation unfiled. Optional filing and removal persist after restart.
+  - AC18-R2 FR-CHT-007/013/014 T18-R2 Show existing chats and folders once. No phantom entries for empty owners. Retain boundaries and drafts and versions.
+  - AC18-R3 FR-CHT-009a/016 T18-R3 Remove project UI commands and labels and name filtering. Older hosts still show history and cannot accidentally create a project.
+  - AC18-R4 FR-CHT-014/016 T18-R4 Check native flat tree and accessible names and repeated expansion, selection and drag to root.
+test_ids: [T18-R1, T18-R2, T18-R3, T18-R4]
+documentation: {action: update, update_required: true, affected_docs: *docs, updated_docs: *docs, reason: Retire project UX and define compatibility with existing chats, status: complete}
+decisions_needed: []
+human_direction: Remove projects after trying Projects18. Supersedes prior request for named projects.
+routing: Prior return for name-only scope and human_verification to specification for project removal (human_rejection).
+scope: Desktop project feature removed. Preserve v1 compatibility and SQLite owners for prior runs and isolation.
+risks: [Earlier uncommitted work, old host, duplicate folder names across legacy scopes]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Persistence and API, navigation, regression], review: [Contract and scope audit], test: [Automated and native checks], human_verification: [UX and signoff]}
+findings: []
+defects: []
+loop_control: {phase_return_count: 2, same_cause_failure_count: 0, max_phase_returns_before_human_review: 6, max_same_cause_failures_before_human_review: 3}
+previous_candidate:
+  identity: Projects18 at 1de7c64 plus worktree
+  decision: request_specification_changes
+  evidence: Build zero errors and warnings. Automated 302 pass 5 skipped. Native navigation passed. User requested project removal.
+implementation_evidence:
+  transition_matrix_refs:
+    - No schema migration. Local Host remains sole writer. Read active IDs to recover old folders including empty folders. No title used as identity.
+    - Group folders by owner and parent ID then place each active chat in its folder or at root in history order. Latest successful read wins.
+    - Quick creation always uses standalone ID with null folder. Explicit placement and moves use original owner. Reject mixed owners. No retries on ambiguous writes.
+    - Restart reprojects saved rows. No owner changes or deletions. Older hosts without standalone ID retain read access.
+  changed_files:
+    - This state and all six spec_refs
+    - Desktop/MainWindow.xaml and MainWindow.xaml.cs and MainWindow.{Folders,FolderDrag}.cs
+    - Presentation/ChatViewModel.cs and ChatViewModel.{History,FolderTree,Sidebar}.cs and FolderDrag.cs
+    - Desktop.Tests/ChatViewModelTests.cs and Integration.Tests/LocalHostConversationApiTests.cs and tests/WinUI/FolderTitles.cs
+  identity: &build 'main 1de7c64 plus current worktree, bin/ChatOnly Debug x64'
+  desktop_sha256: 3AA85EB83E0F15A7DB156D0AEA210C203140AF74E038ACFFB1ECE6673CC5A2F8
+  presentation_sha256: 8F08A9FA78AAEA510BFBA44AFD947BD0088C72E970539F5CDCAA9DEB214706F9
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -p:NuGetAudit=false --verbosity quiet
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ChatOnly/ --verbosity quiet
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ChatOnlyNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" --verbosity quiet
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/ChatOnly/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/ChatOnly/AiOrchestration.Integration.Tests.dll '--TestCaseFilter:FullyQualifiedName~ChatViewModelTests|FullyQualifiedName~FolderDragTests|FullyQualifiedName~LocalHostConversationApiTests'
+    - '& ./src/AiOrchestration.Desktop/bin/ChatOnlyNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - git -c core.whitespace=cr-at-eol diff --check
+  test_results:
+    - Restore pass and no lock drift. Both builds pass zero warnings and errors with analyzers. Whitespace check passed.
+    - T18-R1..R3 pass 56 desktop and 21 integration. T18-R4 WinUI fixture passed with 40 expansion cycles.
+  known_limitations: [Historical ownership boundaries restrict moves between old scopes, no working directory integration, final human interaction and accessibility checks pending]
+review_evidence:
+  reviewed_revision: *build
+  documentation_checked: *docs
+  method: Separate read-only pass in same agent session after implementation handoff. No second reviewer.
+  findings: []
+  checks:
+    - R1/R3. No project name or creation command remains in Desktop or Presentation source or production assembly member scan. New chat still passes null folder and standalone ID. Existing v1 API unchanged.
+    - R2. Verified folder lookup keys, owner filtering on writes, first-page metadata and history read version. Prior users keep data and no rows are migrated. No new dependency or permission.
+    - R4. Verified root drop uses drag owner. Row selection determines folder creation. Matching Presentation hashes across production, native test and both affected suites. No fixture entry point in production assembly.
+  recommendation: pass_to_test
+test_evidence:
+  build_identity: *build
+  environment: [Windows 11 x64 build 26300, .NET SDK 10.0.400, Windows App SDK 2.4.0, Windows SDK target 10.0.26100.0, Microsoft.Data.Sqlite 10.0.11, schema 15]
+  executed: '2026-12-12 20:54 JST Test role'
+  commands:
+    - dotnet vstest tests/*/bin/ChatOnly/AiOrchestration.*.Tests.dll
+    - '& ./src/AiOrchestration.Desktop/bin/ChatOnlyNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+  results:
+    - Normal user. Passed 302 failed 0 skipped 5. Integration 180 Desktop 64 Domain 25 Application 19 CLI 12 Security 1 Contract 1.
+    - T18-R1 pass. Unfiled new chat and folder move and return to root verified with draft and restart.
+    - T18-R2 pass. Older chats and empty folders retained, three same-name folders distinct, empty owner invisible, prior IDs and placements stable. Foreign moves rejected.
+    - T18-R3 pass. No name matches on old project names. Titles and ancestor folder search and old Host update guidance verified.
+    - T18-R4 automated pass. Native WinUI fixture confirmed both old and new unfiled rows directly at root and selected creation scope. 40 expansion cycles with multi-selection and accessible names and draft assertions.
+  mandatory_not_run: [Human keyboard and pointer assessment, high contrast, screen reader and 200 percent scaling]
+  excluded: [Five opt-in external runtime and model catalog checks unrelated to removal, no new schema migration or package or deployment]
+
+human_evidence: {release_candidate: *build, decision: null, approver: null}
+handoff: {from_role: test, to_role: human, gate_result: pass_to_human, evidence_refs: [implementation_evidence, review_evidence, test_evidence], unresolved: [Usability and accessibility signoff], first_next_action: Inspect chat-only history and folder actions in bin/ChatOnly}
+progress_reporting: {current: Automation passed. Human verification and final approval pending.}

@@ -50,6 +50,7 @@ public sealed class PlannerGenerationExecutorTests
         Assert.True(result.Succeeded);
         Assert.Equal(2, runtime.Requests.Count);
         Assert.Equal("planner_run_planner_repair", runtime.Requests[1].RequestId);
+        Assert.All(runtime.Requests, request => Assert.Equal(RoleOutputFormat.Planner, request.OutputFormat));
         Assert.Equal(runtime.Requests[0].Deadline, runtime.Requests[1].Deadline);
         Assert.Contains("previous response failed", runtime.Requests[1].Messages[1].PublicText, StringComparison.Ordinal);
         Assert.Contains("not-json", runtime.Requests[1].Messages[1].PublicText, StringComparison.Ordinal);

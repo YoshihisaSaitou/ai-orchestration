@@ -16,6 +16,7 @@ public sealed partial class ModelSearchWindow : Window
         CurrentModel = currentModel;
         ViewModel = new(connect);
         InitializeComponent();
+        WindowIcon.Apply(AppWindow);
         Root.DataContext = ViewModel;
         Root.Loaded += OnLoaded;
         Closed += (_, _) => { ready = false; ViewModel.Dispose(); };

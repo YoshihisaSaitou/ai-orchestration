@@ -96,7 +96,7 @@ public sealed class LocalHostConversationApiTests
         var restartedClient = new LocalApiClient(httpClient, GetApiAddress(restartedHost), new string('r', 48));
         var history = await restartedClient.ListHistoryAsync(null);
         var summary = Assert.Single(history.Value.Items);
-        Assert.Equal(new ChatHistoryItemV1(createdChat.Value.Id, "Chat", "Project", null), summary);
+        Assert.Equal(new ChatHistoryItemV1(createdChat.Value.Id, "Chat", "Project", null, createdProject.Value.Id, Version: 5), summary);
         Assert.Null(history.Value.NextCursor);
         var invalidCursor = await Assert.ThrowsAsync<LocalApiException>(() => restartedClient.ListHistoryAsync("invalid"));
         Assert.Equal(HttpStatusCode.BadRequest, invalidCursor.StatusCode);
@@ -289,10 +289,12 @@ public sealed class LocalHostConversationApiTests
         for (var index = 0; index < 51; index++)
             ids.Add((await client.CreateChatAsync(project.Id, new($"Chat {index}"), $"chat-{index}")).Value.Id);
         var first = (await client.ListHistoryAsync(null)).Value;
+        Assert.Equal(project.Id, Assert.Single(first.Workspace!.Projects).Id);
         Assert.Equal(50, first.Items.Count);
         Assert.NotNull(first.NextCursor);
         await client.CreateChatAsync(project.Id, new("Later"), "later");
         var last = (await client.ListHistoryAsync(first.NextCursor)).Value;
+        Assert.Null(last.Workspace);
         Assert.Null(last.NextCursor);
         Assert.Equal(ids.OrderDescending(StringComparer.Ordinal), first.Items.Concat(last.Items).Select(row => row.Id));
     }
@@ -400,6 +402,244 @@ public sealed class LocalHostConversationApiTests
         Assert.Null(unfiled.Value.ChatFolderId);
         await client.DeleteChatFolderAsync(folder.Value.Id, 1);
         Assert.Empty((await client.ListChatFoldersAsync(project.Value.Id)).Value.Items);
+    }
+
+    [Fact]
+    public async Task DesktopFolderActionsPersistFullPathAndPreserveDraftDuringBatchMove()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("案件"), "project")).Value.Id;
+        var first = (await client.CreateChatAsync(project, new("先の会話"), "first")).Value;
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await vm.ConnectCommand.ExecuteAsync();
+        vm.PendingChatId = first.Id;
+        await vm.LoadChatCommand.ExecuteAsync();
+        await vm.CreateFolderHereAsync(null, "計画");
+        await vm.CreateFolderHereAsync(vm.ChatFolders.Single(f => f.Name == "計画"), "調査");
+        await vm.CreateChatHereAsync(vm.ChatFolders.Single(f => f.Name == "調査"), "仕様");
+        Assert.Equal("計画 › 調査", vm.ChatFolderSummary);
+        vm.Prompt = "編集中";
+        var openedId = vm.ChatId;
+        await vm.ChooseAndMoveSelectionAsync(vm.FilteredHistory,
+            choices => Task.FromResult(choices.SingleOrDefault(f => f.Name == "計画")));
+        Assert.Equal("編集中", vm.Prompt);
+        Assert.Equal(openedId, vm.ChatId);
+        Assert.Equal(1, vm.ChatVersion);
+        Assert.Equal(2, vm.FilteredHistory.Count);
+        Assert.All(vm.FilteredHistory, row => Assert.Equal("計画", ChatViewModel.HistoryLocation(row)));
+        await vm.ReparentFolderAsync(vm.ChatFolders.Single(f => f.Name == "調査"), ChatFolderItemViewModel.Unfiled);
+        Assert.Equal("調査", vm.ChatFolders.Single(f => f.Name == "調査").Path);
+    }
+
+    [Fact]
+    public async Task SingleHistoryKeepsLegacyChatsAndFoldersWithoutProjectRowsAcrossRestart()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        // Seed older clients' data, including an empty owner and an empty folder.
+        var legacy = (await client.CreateProjectAsync(new("旧案件"), "old")).Value.Id;
+        var empty = (await client.CreateProjectAsync(new("空の案件"), "empty")).Value.Id;
+        var folderOnly = (await client.CreateProjectAsync(new("旧資料"), "folders")).Value.Id;
+        var emptyFolder = (await client.CreateChatFolderAsync(folderOnly, new("資料"), "empty-folder")).Value;
+        var oldFolder = (await client.CreateChatFolderAsync(legacy, new("資料"), "old-folder")).Value;
+        var old = (await client.CreateChatAsync(legacy, new("会話A"), "old-chat")).Value;
+        var filed = (await client.CreateChatAsync(legacy, new("会話B", oldFolder.Id), "old-filed")).Value;
+
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await vm.ConnectCommand.ExecuteAsync();
+        var standalone = Assert.IsType<string>(vm.StandaloneId);
+        Assert.DoesNotContain(vm.SidebarChats, item => item.ProjectId == empty);
+        Assert.Empty(vm.SidebarChats.Single(item => item.Folder?.Id == emptyFolder.Id).Children);
+        Assert.Equal(old.Id, Assert.Single(vm.SidebarChats, item => item.Chat != null).Chat!.Id);
+        Assert.Equal(filed.Id, Assert.Single(vm.SidebarChats.Single(item => item.Folder?.Id == oldFolder.Id).Children).Chat!.Id);
+        vm.PendingChatId = filed.Id;
+        await vm.LoadChatCommand.ExecuteAsync();
+        Assert.Equal("資料", vm.ActiveLocation);
+        vm.HistoryQuery = "旧案件";
+        Assert.Empty(vm.FilteredHistory);
+        vm.HistoryQuery = "資料";
+        Assert.Equal(filed.Id, Assert.Single(vm.FilteredHistory).Id);
+        vm.BrowseFolder(vm.ChatFolders.Single(f => f.Id == oldFolder.Id));
+        vm.ChatTitle = "会話C";
+        await vm.CreateConversationCommand.ExecuteAsync();
+        Assert.Equal(standalone, vm.ProjectId);
+        var chat = vm.SidebarChats.Single(item => item.Chat?.Id == vm.ChatId).Chat!;
+        Assert.Null(chat.FolderId);
+        Assert.Equal(vm.FilteredHistory.Where(c => c.FolderId == null).Select(c => c.Id),
+            vm.SidebarChats.Where(item => item.Chat != null).Select(item => item.Chat!.Id));
+        vm.Prompt = "下書き";
+        await vm.CreateFolderHereAsync(standalone, null, "資料");
+        var folder = vm.ChatFolders.Single(f => f.Id != null);
+        Assert.Equal(3, vm.SidebarChats.Count(item => item.Title == "資料"));
+        await vm.MoveSelectionAsync([chat], standalone, folder);
+        Assert.Equal("下書き", vm.Prompt);
+        Assert.Equal(chat.Id, Assert.Single(vm.SidebarChats.Single(item => item.Folder?.Id == folder.Id).Children).Chat!.Id);
+        Assert.Equal(3, (await client.ListHistoryAsync(null)).Value.Workspace!.Projects.Count);
+
+        await host.StopAsync();
+        await using var restarted = await StartHostAsync(db.ConnectionString, new string('s', 48));
+        var api = new LocalApiClient(http, GetApiAddress(restarted), new string('s', 48));
+        await using var reopened = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(api), new ImmediateDispatcher());
+        await reopened.ConnectCommand.ExecuteAsync();
+        Assert.Equal(standalone, reopened.StandaloneId);
+        Assert.All(reopened.SidebarChats, item => Assert.True(item.Chat != null || item.Folder != null));
+        var saved = Assert.Single(reopened.SidebarChats.Single(item => item.Folder?.Id == folder.Id).Children).Chat!;
+        await reopened.MoveSelectionAsync([saved], standalone, ChatFolderItemViewModel.Unfiled);
+        await reopened.RefreshHistoryCommand.ExecuteAsync();
+        Assert.Contains(reopened.SidebarChats, item => item.Chat?.Id == chat.Id);
+        Assert.Null((await api.GetChatAsync(chat.Id)).Value.ChatFolderId);
+        Assert.Equal(oldFolder.Id, (await api.GetChatAsync(filed.Id)).Value.ChatFolderId);
+        Assert.Equal(3, reopened.FilteredHistory.Count);
+    }
+
+    [Fact]
+    public async Task SidebarShowsAssignedChatUnderItsFolderBeforeOpeningAndAfterMoving()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("案件"), "project")).Value.Id;
+        var parent = (await client.CreateChatFolderAsync(project, new("設計"), "parent")).Value;
+        var child = (await client.CreateChatFolderAsync(project, new("資料", ParentFolderId: parent.Id), "child")).Value;
+        var chat = (await client.CreateChatAsync(project, new("仕様", child.Id), "chat")).Value;
+        var other = (await client.CreateProjectAsync(new("別案件"), "other")).Value.Id;
+        var sameName = (await client.CreateChatFolderAsync(other, new("資料"), "other-folder")).Value;
+        await client.CreateChatAsync(other, new("別の仕様", sameName.Id), "other-chat");
+
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await vm.ConnectCommand.ExecuteAsync();
+        ChatSidebarItem Parent() => vm.SidebarChats.Single(node => node.Folder?.Id == parent.Id);
+        ChatSidebarItem Child() => Parent().Children.Single(node => node.Folder?.Id == child.Id);
+        Assert.Equal(chat.Id, Assert.Single(Child().Children).Chat!.Id);
+        Assert.Equal("別の仕様", Assert.Single(vm.SidebarChats.Single(n => n.Folder?.Id == sameName.Id).Children).Title);
+
+        vm.PendingChatId = chat.Id;
+        await vm.LoadChatCommand.ExecuteAsync();
+        vm.Prompt = "書きかけ";
+        vm.SelectedChatFolder = vm.ChatFolders.Single(folder => folder.Id == parent.Id);
+        await vm.MoveChatCommand.ExecuteAsync();
+        Assert.Empty(Child().Children);
+        Assert.Equal(chat.Id, Assert.Single(Parent().Children, n => n.Chat != null).Chat!.Id);
+        Assert.Equal("書きかけ", vm.Prompt);
+        await vm.MoveHistoryChatAsync(chat.Id, (_, choices) => Task.FromResult(choices.SingleOrDefault(f => f.Id == null)));
+        Assert.DoesNotContain(Parent().Children, n => n.Chat != null);
+        Assert.Equal(chat.Id, Assert.Single(vm.SidebarChats, n => n.Chat != null).Chat!.Id);
+        Assert.Equal("書きかけ", vm.Prompt);
+
+        await using var reopened = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await reopened.ConnectCommand.ExecuteAsync();
+        Assert.Equal(chat.Id, Assert.Single(reopened.SidebarChats, n => n.Chat != null).Chat!.Id);
+        var savedParent = reopened.SidebarChats.Single(n => n.Folder?.Id == parent.Id).Folder!;
+        await reopened.CreateFolderHereAsync(project, savedParent, "確認");
+        var newFolder = reopened.FoldersForProject(project).Single(f => f.Name == "確認");
+        await reopened.ReparentFolderAsync(project, newFolder, ChatFolderItemViewModel.Unfiled);
+        var rootFolder = reopened.SidebarChats.Single(n => n.Folder?.Id == newFolder.Id);
+        await reopened.CreateChatHereAsync(project, rootFolder.Folder!, "フォローアップ");
+        Assert.Equal(project, reopened.ProjectId);
+        Assert.Equal(newFolder.Id, reopened.ChatFolderId);
+        Assert.Equal(reopened.ChatId, Assert.Single(reopened.SidebarChats.Single(n => n.Folder?.Id == newFolder.Id).Children).Chat!.Id);
+    }
+
+    [Fact]
+    public async Task ManualSidebarRefreshReconcilesActiveOutlineAndSearchCreationScope()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("案件"), "project")).Value.Id;
+        var source = (await client.CreateChatFolderAsync(project, new("元"), "source")).Value;
+        var target = (await client.CreateChatFolderAsync(project, new("移動先"), "target")).Value;
+        var chat = (await client.CreateChatAsync(project, new("編集中", source.Id), "editor")).Value;
+        var other = (await client.CreateProjectAsync(new("別の案件"), "other")).Value.Id;
+        var otherFolder = (await client.CreateChatFolderAsync(other, new("元"), "other-folder")).Value;
+        await client.CreateChatAsync(other, new("検索対象", otherFolder.Id), "other-chat");
+
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await vm.ConnectCommand.ExecuteAsync();
+        vm.PendingChatId = chat.Id;
+        await vm.LoadChatCommand.ExecuteAsync();
+        vm.BrowseFolder(vm.ChatFolders.Single(f => f.Id == source.Id));
+        vm.Prompt = "本文の下書き";
+        vm.ChatFolderName = "編集中のフォルダー名";
+        await client.UpdateChatFolderAsync(source.Id, source.Version, new("更新後", 0, target.Id, true));
+        var nested = (await client.CreateChatFolderAsync(project, new("新規", ParentFolderId: source.Id), "nested")).Value;
+        var added = (await client.CreateChatAsync(project, new("新規の会話", nested.Id), "new-chat")).Value;
+
+        await vm.RefreshHistoryCommand.ExecuteAsync();
+        var moved = Assert.Single(vm.SidebarChats.Single(n => n.Folder?.Id == target.Id).Children);
+        Assert.Equal("更新後", moved.Title);
+        var created = moved.Children.Single(n => n.Folder?.Id == nested.Id);
+        Assert.Equal(added.Id, Assert.Single(created.Children).Chat!.Id);
+        Assert.Equal(source.Id, vm.SelectedChatFolder?.Id);
+        Assert.Equal("移動先 › 更新後", vm.BrowsedFolder?.Path);
+        Assert.Equal("編集中のフォルダー名", vm.ChatFolderName);
+        Assert.Equal("本文の下書き", vm.Prompt);
+        Assert.Equal(chat.Id, vm.ChatId);
+        vm.HistoryQuery = "検索対象";
+        await vm.RefreshHistoryCommand.ExecuteAsync();
+        Assert.Equal("検索対象", vm.HistoryQuery);
+        var result = Assert.Single(vm.FilteredHistory);
+        var location = vm.CreationFolderForHistory(result);
+        Assert.Equal(otherFolder.Id, location?.Id);
+        await vm.CreateChatHereAsync(result.ProjectId!, location!, "検索先の会話");
+        Assert.Equal(other, vm.ProjectId);
+        Assert.Equal(otherFolder.Id, vm.ChatFolderId);
+    }
+
+    [Fact]
+    public async Task NestedFoldersRespectParentScopeAndAtomicHistoryMoves()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("案件"), "project")).Value.Id;
+        var foreign = (await client.CreateProjectAsync(new("別案件"), "foreign")).Value.Id;
+        var root = (await client.CreateChatFolderAsync(project, new("設計"), "root")).Value;
+        var other = (await client.CreateChatFolderAsync(project, new("比較"), "other")).Value;
+        var child = (await client.CreateChatFolderAsync(project, new("資料", ParentFolderId: root.Id), "child")).Value;
+        var sibling = (await client.CreateChatFolderAsync(project, new("資料", ParentFolderId: other.Id), "sibling")).Value;
+        Assert.Equal(root.Id, child.ParentFolderId);
+        var cycle = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.UpdateChatFolderAsync(root.Id, 0, new(root.Name, 0, child.Id, true)));
+        Assert.Equal("CHAT_FOLDER_CYCLE", cycle.Error.Code);
+        var conflict = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.UpdateChatFolderAsync(child.Id, 0, new(child.Name, 0, other.Id, true)));
+        Assert.Equal("CHAT_FOLDER_NAME_CONFLICT", conflict.Error.Code);
+        var nonempty = await Assert.ThrowsAsync<LocalApiException>(() => client.DeleteChatFolderAsync(root.Id, 0));
+        Assert.Equal("CHAT_FOLDER_NOT_EMPTY", nonempty.Error.Code);
+        var invalid = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.CreateChatFolderAsync(foreign, new("不可", ParentFolderId: root.Id), "invalid-parent"));
+        Assert.Equal(HttpStatusCode.NotFound, invalid.StatusCode);
+        await Assert.ThrowsAsync<LocalApiException>(() => client.CreateChatAsync(foreign, new("不可", child.Id), "invalid-chat"));
+
+        var a = (await client.CreateChatAsync(project, new("会話A", child.Id), "a")).Value;
+        var b = (await client.CreateChatAsync(project, new("会話B"), "b")).Value;
+        Assert.Equal(child.Id, a.ChatFolderId);
+        Assert.Equal(0, a.Version);
+        var history = (await client.ListHistoryAsync(null)).Value.Items;
+        Assert.Equal("設計 › 資料", history.Single(row => row.Id == a.Id).FolderPath);
+        var stale = new MoveChatsRequestV1(sibling.Id, [new(a.Id, 0), new(b.Id, 1)]);
+        var rejected = await Assert.ThrowsAsync<LocalApiException>(() => client.MoveChatsAsync(project, stale, "stale", default));
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Equal(child.Id, (await client.GetChatAsync(a.Id)).Value.ChatFolderId);
+        var move = stale with { Items = [new(a.Id, 0), new(b.Id, 0)] };
+        await client.MoveChatsAsync(project, move, "both", default);
+        await client.MoveChatsAsync(project, move, "both", default);
+        var renamed = await client.UpdateChatFolderAsync(sibling.Id, 0, new("運用", 0));
+        Assert.Equal(other.Id, renamed.Value.ParentFolderId);
+        await client.UpdateChatFolderAsync(sibling.Id, 1, new("運用", 0, null, true));
+        history = (await client.ListHistoryAsync(null)).Value.Items;
+        Assert.All(history, row => { Assert.Equal("運用", row.FolderPath); Assert.Equal(1, row.Version); });
+        await client.MoveChatsAsync(project, new(sibling.Id, [new(a.Id, 1)]), "noop", default);
+        Assert.Equal(1, (await client.GetChatAsync(a.Id)).Value.Version);
     }
 
     [Fact]

@@ -5,12 +5,16 @@ using AiOrchestration.Desktop.Presentation;
 using AiOrchestration.Presentation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace AiOrchestration.Desktop;
 
 public sealed partial class MainWindow : Window
 {
-    private const double CompactWidth = 900;
+    private readonly HistoryPaneLayout _historyLayout = new();
     private bool? _compact;
     private readonly CancellationTokenSource _statusLifetime = new();
     private ModelSearchWindow? _modelSearch;
@@ -24,6 +28,8 @@ public sealed partial class MainWindow : Window
         CurrentModel = new(readStatus);
         ViewModel = new ChatViewModel(connectionFactory, new DispatcherQueueUiDispatcher(DispatcherQueue));
         InitializeComponent();
+        WindowIcon.Apply(AppWindow);
+        ConfigureFolderTree();
         Workspace.Loaded += StartStatusMonitor;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         Closed += OnClosed;
@@ -35,7 +41,10 @@ public sealed partial class MainWindow : Window
     private async void StartStatusMonitor(object sender, RoutedEventArgs args)
     {
         Workspace.Loaded -= StartStatusMonitor;
-        await CurrentModel.MonitorAsync(_statusLifetime.Token);
+        var lifetime = _statusLifetime.Token;
+        await ViewModel.ConnectCommand.ExecuteAsync(lifetime);
+        if (!lifetime.IsCancellationRequested)
+            await CurrentModel.MonitorAsync(lifetime);
     }
 
     private void OpenModelSearch(object sender, RoutedEventArgs args)
@@ -50,7 +59,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWorkspaceSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        var compact = args.NewSize.Width < CompactWidth;
+        var compact = args.NewSize.Width < HistoryPaneLayout.CompactWidth;
         if (_compact != compact)
         {
             _compact = compact;
@@ -62,36 +71,115 @@ public sealed partial class MainWindow : Window
         ApplyLayout();
     }
 
-    private async void RenameChat(object sender, RoutedEventArgs args) => await EditChatDialogAsync(false);
-    private async void DeleteChat(object sender, RoutedEventArgs args) => await EditChatDialogAsync(true);
+    private async void RenameChat(object sender, RoutedEventArgs args) => await EditChatDialogAsync(ViewModel.ChatId, false);
+    private async void DeleteChat(object sender, RoutedEventArgs args) => await EditChatDialogAsync(ViewModel.ChatId, true);
 
-    private async Task EditChatDialogAsync(bool deleting)
+    private void OnHistoryMenuClick(object sender, RoutedEventArgs args)
     {
-        if (!ViewModel.CanManageChat) return;
-        var id = ViewModel.ChatId;
-        var version = ViewModel.ChatVersion;
-        var title = ViewModel.ActiveChatTitle;
-        var entry = new TextBox { Header = "チャット名", Text = title, MaxLength = 300 };
+        if (sender is Button { DataContext: ChatHistoryItemV1 item } button)
+            ShowHistoryMenu(button, item.Id, new FlyoutShowOptions());
+    }
+
+    private void OnHistoryContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        var source = args.OriginalSource as DependencyObject;
+        while (source is not null && source != HistoryList && source is not ListViewItem)
+            source = VisualTreeHelper.GetParent(source);
+        if (source is not ListViewItem { Content: ChatHistoryItemV1 item } row) return;
+
+        var options = new FlyoutShowOptions();
+        if (args.TryGetPosition(row, out var point)) options.Position = point;
+        args.Handled = true;
+        ShowHistoryMenu(row, item.Id, options);
+    }
+
+    private void ShowHistoryMenu(FrameworkElement anchor, string id, FlyoutShowOptions options)
+    {
+        var menu = new MenuFlyout();
+        var rename = new MenuFlyoutItem { Text = "タイトルを変更" };
+        var move = new MenuFlyoutItem { Text = "フォルダーへ移動" };
+        var delete = new MenuFlyoutItem { Text = "チャットを削除" };
+        rename.Click += async (_, _) => await EditChatDialogAsync(id, false);
+        move.Click += async (_, _) => await ViewModel.MoveHistoryChatAsync(id, ChooseFolderAsync);
+        delete.Click += async (_, _) => await EditChatDialogAsync(id, true);
+        menu.Items.Add(rename);
+        menu.Items.Add(move);
+        menu.Items.Add(delete);
+        menu.ShowAt(anchor, options);
+    }
+
+    private async Task<ChatFolderItemViewModel?> ChooseFolderAsync(
+        ChatEditTarget target, IReadOnlyList<ChatFolderItemViewModel> folders)
+    {
+        var picker = new ComboBox
+        {
+            Header = "移動先",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            DisplayMemberPath = nameof(ChatFolderItemViewModel.Path),
+            ItemsSource = folders,
+            SelectedItem = folders.FirstOrDefault(folder => folder.Id == target.FolderId),
+        };
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock { Text = target.Title, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(picker);
+        if (folders.Count == 1 && target.FolderId is null)
+            content.Children.Add(new TextBlock { Text = "移動先は「フォルダーを管理」から作成できます。", TextWrapping = TextWrapping.Wrap });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Workspace.XamlRoot,
+            Title = "フォルダーへ移動",
+            Content = content,
+            PrimaryButtonText = "移動",
+            CloseButtonText = "キャンセル",
+            IsPrimaryButtonEnabled = false,
+        };
+        picker.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled =
+            picker.SelectedItem is ChatFolderItemViewModel selected && selected.Id != target.FolderId;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? picker.SelectedItem as ChatFolderItemViewModel : null;
+    }
+
+    private Task EditChatDialogAsync(string id, bool deleting) =>
+        ViewModel.EditChatAsync(id, target => ShowChatDialogAsync(target, deleting));
+
+    private async Task ShowChatDialogAsync(ChatEditTarget target, bool deleting)
+    {
+        var entry = new TextBox { Header = "チャット名", Text = target.Title, MaxLength = 300 };
         var dialog = new ContentDialog
         {
             XamlRoot = Workspace.XamlRoot,
             Title = deleting ? "チャットを削除しますか？" : "タイトルを変更",
-            Content = deleting ? $"「{title}」を会話履歴から削除します。" : entry,
+            Content = deleting ? $"「{target.Title}」を会話履歴から削除します。" : entry,
             PrimaryButtonText = deleting ? "削除" : "保存",
             CloseButtonText = "キャンセル",
             DefaultButton = deleting ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
         entry.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(entry.Text);
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            await ViewModel.ChangeChatAsync(id, version, deleting ? null : entry.Text.Trim());
+            await ViewModel.ChangeChatAsync(target.Id, target.Version, deleting ? null : entry.Text.Trim());
     }
 
     private void ToggleHistory(object sender, RoutedEventArgs args)
     {
         Shell.IsPaneOpen = !Shell.IsPaneOpen;
         if (Shell.IsPaneOpen)
-            HistoryList.Focus(FocusState.Programmatic);
+            (UsesHistoryList ? (Control)HistoryList : FolderTree).Focus(FocusState.Programmatic);
         ApplyLayout();
+    }
+
+    private void ResizeHistory(object sender, DragDeltaEventArgs args) => ResizeHistoryBy(args.HorizontalChange);
+
+    private void OnHistoryGripKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Left or VirtualKey.Right)) return;
+        ResizeHistoryBy(args.Key == VirtualKey.Left ? -8 : 8);
+        args.Handled = true;
+    }
+
+    private void ResizeHistoryBy(double delta)
+    {
+        if (Shell.IsPaneOpen && !ViewModel.IsCompactLayout)
+            Shell.OpenPaneLength = _historyLayout.ResizeBy(delta, Workspace.ActualWidth, ViewModel.SelectedPane == "run");
     }
 
     private async void ToggleInspector(object sender, RoutedEventArgs args)
@@ -102,10 +190,17 @@ public sealed partial class MainWindow : Window
 
     private async void OnHistoryClick(object sender, ItemClickEventArgs args)
     {
-        if (args.ClickedItem is not ChatHistoryItemV1 item || !ViewModel.CanSwitchChat)
-            return;
-        ViewModel.PendingChatId = item.Id;
-        await ViewModel.LoadChatCommand.ExecuteAsync();
+        if (args.ClickedItem is ChatHistoryItemV1 item) await OpenHistoryItemAsync(item);
+    }
+
+    private async Task OpenHistoryItemAsync(ChatHistoryItemV1 item)
+    {
+        if (!ViewModel.CanSwitchChat) return;
+        if (ViewModel.ChatId != item.Id)
+        {
+            ViewModel.PendingChatId = item.Id;
+            await ViewModel.LoadChatCommand.ExecuteAsync();
+        }
         SelectActiveHistoryItem();
         if (_compact == true && ViewModel.ChatId == item.Id)
         {
@@ -128,7 +223,17 @@ public sealed partial class MainWindow : Window
                 ErrorText.Visibility = string.IsNullOrEmpty(ViewModel.VisibleError) ? Visibility.Collapsed : Visibility.Visible;
                 UpdateInspectorError();
                 break;
+            case nameof(ChatViewModel.SidebarChats):
+                RebuildFolderTree();
+                break;
+            case nameof(ChatViewModel.CanSwitchChat):
+            case nameof(ChatViewModel.IsConnected):
+            case nameof(ChatViewModel.HistoryHint):
+                UpdateSidebarMode();
+                break;
             case nameof(ChatViewModel.FilteredHistory):
+                UpdateSidebarMode();
+                UpdateMoveCount();
                 SelectActiveHistoryItem();
                 break;
             case nameof(ChatViewModel.RunId):
@@ -148,23 +253,31 @@ public sealed partial class MainWindow : Window
         InspectorError.Visibility = ViewModel.IsCompactLayout && ViewModel.SelectedPane == "run"
             && !string.IsNullOrEmpty(ViewModel.VisibleError) ? Visibility.Visible : Visibility.Collapsed;
 
-    private void SelectActiveHistoryItem() =>
-        HistoryList.SelectedItem = ViewModel.FilteredHistory.FirstOrDefault(item => item.Id == ViewModel.ChatId);
+    private void SelectActiveHistoryItem()
+    {
+        if (MultiSelect.IsChecked != true)
+            HistoryList.SelectedItem = ViewModel.FilteredHistory.FirstOrDefault(item => item.Id == ViewModel.ChatId);
+    }
 
     private void ApplyLayout()
     {
         var inspect = ViewModel.SelectedPane == "run";
         var detailOnly = inspect && ViewModel.IsCompactLayout;
+        var canResize = Shell.IsPaneOpen && !ViewModel.IsCompactLayout;
+        if (!canResize && HistoryGrip.IsDragging) HistoryGrip.CancelDrag();
+        HistoryGrip.Visibility = canResize ? Visibility.Visible : Visibility.Collapsed;
+        Shell.OpenPaneLength = _historyLayout.WidthFor(Workspace.ActualWidth, inspect);
         UpdateInspectorError();
         InspectorButton.IsChecked = inspect;
         ConversationPane.Visibility = detailOnly ? Visibility.Collapsed : Visibility.Visible;
         InspectorPane.Visibility = inspect ? Visibility.Visible : Visibility.Collapsed;
         ConversationColumn.Width = detailOnly ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        InspectorColumn.Width = detailOnly ? new GridLength(1, GridUnitType.Star) : new GridLength(inspect ? 284 : 0);
+        InspectorColumn.Width = detailOnly ? new GridLength(1, GridUnitType.Star) : new GridLength(inspect ? HistoryPaneLayout.InspectorWidth : 0);
     }
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
+        EndFolderDrag();
         _statusLifetime.Cancel();
         _statusLifetime.Dispose();
         _modelSearch?.Close();

@@ -17,7 +17,7 @@ public static class CurrentUserFileAccess
         EnsureWindows();
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var directory = Directory.CreateDirectory(path);
+        var directory = new DirectoryInfo(path);
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(
@@ -26,6 +26,8 @@ public static class CurrentUserFileAccess
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
+        // A concurrent discovery must never observe a newly created directory with inherited permissions.
+        directory.Create(security);
         directory.SetAccessControl(security);
     }
 

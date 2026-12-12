@@ -236,7 +236,7 @@ MessageはInsert-onlyとし、`public_content`、`branch_id`、親参照を更�
 | `created_at`, `updated_at` | text | UTC lifecycle timestamps |
 | `version` | bigint | Concurrency |
 
-Unique `(project_id, lower(name))`。Folder削除は空の場合だけ許可し、Chat削除へCascadeしない。
+同一Project・同一親（最上位を含む）内で lower(name) を一意とする。子FolderやChatを含む場合は削除を拒否する。
 
 ### 8.7 `app.chat_branches`
 
@@ -1076,3 +1076,11 @@ Judge 判定は `app_judge_results` に Run ごとに1件保存する。採用�
 ### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）
 
 チャットの名称変更は既存のapp_chats.titleを更新する。削除は同一トランザクションでstatusをarchivedへ変更し、chat_folder_idを解除する。両操作でversionを照合・更新し、既存のRunや証跡を保持する。
+
+### チャットフォルダーの整理
+
+マイグレーション014で app_chat_folders に同一プロジェクトの親を指す nullable な parent_folder_id を追加する。既存行は最上位になる。名称の一意性はプロジェクトと親単位。子フォルダーまたはチャットを含むフォルダーは削除できない。チャットの所属と版の一括更新は一つの書き込みトランザクションで確定する。
+
+### 通常チャットの保存先
+
+015 で app_standalone_scope の唯一の行が通常チャットの内部 app_projects 行を参照する。初期化と同じトランザクションで作成し、既存行は再分類しない。app_chats.project_id と Run の外部キーは維持し、未分類は chat_folder_id が null。Desktop のプロジェクト機能削除に伴うデータ移行や削除は行わない。旧行の ID、所属、版、フォルダー階層を維持する。

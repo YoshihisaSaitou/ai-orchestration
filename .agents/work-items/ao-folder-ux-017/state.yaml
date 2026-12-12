@@ -1,0 +1,150 @@
+work_item_id: AO-FOLDER-UX-017
+summary: Nested chat organization and accessible history actions from LM Studio analysis
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md]
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+requirements: [FR-CHT-007, FR-CHT-013, FR-CHT-014]
+acceptance_criteria:
+  - UX1 Show and search a project and full folder path on each history row including Unfiled.
+  - UX2 Create a child or a chat directly at the chosen location. Existing callers create at root or unfiled.
+  - UX3 Move folders with optimistic versioning. Reject cycles, foreign parents, nonempty deletion and sibling name collisions. Older folders survive migration at root.
+  - UX4 Drag or use keyboard controls to move one or multiple chats to a folder or Unfiled. Mixed projects or stale versions produce no partial move. Keep the open draft.
+  - UX5 Japanese labels, visible folder entry point and native expandable nodes with accessible names.
+  - UX6 Browse saved chats inside project and folder nodes at startup. Open leaves in place. Reveal destination after assignment; search and multi-selection remain usable.
+  - UX7 Show source and destination near pointer and outline valid targets. Support direct root drop, hover expansion, edge scroll, invalid feedback and cancellation. Test rule boundaries and native gestures.
+test_ids: [UX1, UX2, UX3, UX4, UX5, UX6, UX7]
+documentation: {action: update, update_required: true, affected_docs: *docs, updated_docs: *docs, reason: UI and additive Host and storage contract, status: complete}
+decisions_needed: []
+risks: [Concurrent destination removal, cyclic moves, old data and old idempotency hashes, stale multi-selection]
+phase_tasks: {specification: [Complete], implementation: [Contract and schema, UI actions, regression tests], review: [Independent conformity check], test: [Build and regression and native UI checks], human_verification: [User approves interaction]}
+findings: [R-017-04 Medium - UX4 Desktop/MainWindow.xaml OneWay checked state sticks on a recycled row after direct check and parent collapse and reopen. Only the selected ID should show checked. resolved_and_independently_verified, R-017-01 High - timed out history refresh after successful folder chat creation can escape UI event handler; resolved_and_independently_verified, R-017-02 High - manual refresh skips active project outline after external folder changes; resolved_and_independently_verified, R-017-03 Medium - search creation used hidden tree selection; resolved_and_independently_verified]
+defects: [D-017-01 UX6 - repeated folder toggling loses chat titles - implementation_defect resolved_and_verified]
+defect_documentation: {action: none, update_required: false, affected_docs: [], reason: FR-CHT-014 already requires visible chat rows on every expansion. No contract change, status: not_required}
+loop_control: {phase_return_count: 6, same_cause_failure_count: 0}
+implementation_evidence:
+  transition_matrix_refs: [Create with destination in initial insert, reparent with version and ancestor validation in writer transaction, batch move validates all rows before commit, reject leaves tree and drafts intact, reopen reads persisted parent and chat placement]
+  title_transitions: Collapse hides children only. Rapid reopen or container recycling must render the current node title and actions and checked state by ID. Rebuild after refresh and restart projects Host data anew. Toggles do not write to storage.
+  drag_transitions: Press to pending then capture after six DIPs; hover changes presentation only; valid release issues a single versioned command; cancellation or invalid release emits no request. Host remains the authority on refresh and restart.
+  changed_files:
+    - D-017-01 Desktop/MainWindow.Folders.cs and MainWindow.xaml plus tests/WinUI/FolderTitles.cs and FolderTitles.targets
+    - UX7 Desktop/MainWindow.FolderDrag.cs and MainWindow.Folders.cs and MainWindow.xaml and MainWindow.xaml.cs
+    - UX7 Presentation/FolderDrag.cs and Desktop.Tests/FolderDragTests.cs plus requirements and basic and detailed design and operations guide
+    - Contracts/Conversations/ConversationContracts.cs
+    - Domain/Conversations/{ChatConversation,ChatFolder}.cs
+    - Application/Conversations/ConversationService.cs and Ports/IConversationRepository.cs
+    - Infrastructure.Persistence/SqliteConversationRepository.cs and Migrations/014_chat_folder_tree.sql
+    - Host/ConversationEndpoints.cs and Client/LocalApiClient.cs
+    - Desktop/MainWindow.xaml, MainWindow.xaml.cs and MainWindow.Folders.cs
+    - Presentation/ChatViewModel.cs, ChatViewModel.History.cs and ChatViewModel.FolderTree.cs
+    - Desktop.Tests/ChatViewModelTests.cs and Integration.Tests/{LocalHostConversationApiTests,SqliteConversationRepositoryTests}.cs
+    - Application.Tests/ConversationServiceTests.cs and Cli.Tests/CliApplicationTests.cs (test doubles)
+    - All six spec_refs and docs/evidence/folder-ux-017
+  drag_build_identity: main 1de7c64 plus scoped working tree edits; bin/FolderDrag
+  build_identity: main 1de7c64 plus scoped working tree edits using bin/FolderTitles
+  desktop_sha256: 3B80F52969FC4F1A4ADB9BD0AACDCD0744B79286B18B4F918CB3510FB0514EBE
+  initial_title_desktop_sha256: 4FCA7E85CFE0F31C76B2B55BDD2A47208D1B2ED96A6F53AD5FA453D8C4DA189B
+  drag_desktop_sha256: 32ABEEF8597CCE0217F810B2740F407D88BF0E7038C66716ED1E209CD165DA48
+  presentation_sha256: 97E451194E3930EC0E757232984121326001277F041E4E869F102C59FB32EC77
+  bundled_persistence_sha256: 84B0EEA0063908E4B980C5F47C8D2D7E3A7CA87CBE969547577CBC233BE01696
+  commands:
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:OutputPath=bin/TitleTest/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" --verbosity quiet
+    - '& ./src/AiOrchestration.Desktop/bin/TitleTest/AiOrchestration.Desktop.exe | Out-Host'
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/FolderTitles/ --verbosity quiet
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/FolderTitles/AiOrchestration.Desktop.Tests.dll '--TestCaseFilter:FullyQualifiedName~Sidebar|FullyQualifiedName~FolderDragTests'
+    - dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -p:NuGetAudit=false --verbosity quiet
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/FolderDrag/ --verbosity quiet
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/FolderDrag/AiOrchestration.Desktop.Tests.dll --TestCaseFilter:FullyQualifiedName~FolderDragTests
+    - dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/FolderUX/ --verbosity quiet
+    - dotnet test AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/FolderUX/ --verbosity quiet
+    - git -c core.whitespace=cr-at-eol diff --check
+  results:
+    - R-017-04 fixed by TwoWay binding and a shared IsChecked setter. Repeated full build clean and five targeted tests passed. Extended TitleTest passed 40 cycles with the last 20 verifying three checkbox values and the actual selected chat ID after direct control toggle.
+    - R-017-04 native fixture using matching window sources. Selected first of two chats and reopened parent via Right arrow. Only first checked. Selected second via row and unchecked first. Reopened child and dragged second to root. Only second moved. Opened action menu then Esc then first chat by title.
+    - D-017-01 before fix failed cycle 2 with data intact for cfd_b and for cht_a when checking the leaf first. Native WinUI isolated HTTP fixture with unmodified window sources.
+    - D-017-01 after fix native regression passed 40 cycles including 20 in multiple selection mode. Verified rendered titles and accessible names and action buttons for 3 chat leaves plus both folders and project.
+    - D-017-01 restore passed with no changed package locks. Full solution build passed with zero warnings or errors. Five Sidebar and FolderDrag focused tests passed. No project reference changes. Whitespace check passed with Git line-ending notices only.
+    - Full solution build passed. Win11 x64, .NET SDK 10.0.400, Windows App SDK 2.4.0, Microsoft.Data.Sqlite 10.0.11.
+    - All seven test projects passed under normal user ACLs; 289 passed and 5 opt-in real-model or catalog tests skipped. Initial sandbox ACL failures did not reproduce outside sandbox.
+    - Previous native drag implementation emitted drag-start but not drop. Replaced with window-local pointer capture. Repeated native sample confirmed single and multi-chat drops, and subfolder reparent with full path change.
+    - Native WinUI fixture confirmed tree keyboard expansion, folder browse and direct create action, accessible row names, bulk destination picker and preserved selection on cancel.
+    - Rebuilt candidate after R-017-01 with zero warnings and errors. PostCreateHistoryTimeoutOrCloseKeepsCommittedFolderChat passed both timeout and window-close cases (dotnet test Desktop.Tests --no-build --filter FullyQualifiedName~PostCreateHistoryTimeoutOrCloseKeepsCommittedFolderChat using bin/FolderUX).
+    - UX6 corrected missing leaves in the sidebar. Rebuilt with dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/ChatSidebar/ --verbosity quiet, zero warnings and errors. Previous FolderUX output was locked. Restore and diff checks passed.
+    - ChatViewModel.Sidebar.cs plus existing Desktop and Presentation files join persisted rows and folder IDs. Updated LocalHostConversationApiTests and ChatViewModelTests. Both new Sidebar regressions passed with dotnet vstest using the ChatSidebar artifacts.
+    - Native WinUI fixture confirmed collapsed destination opens after dragging an unfiled chat into it, chat opens by name, and two checked chats move back to project root. The drag hint overlays the tree without moving the target. Screenshot docs/evidence/folder-ux-017/unified-chat-tree.png.
+    - R-017-02 and R-017-03 corrected. Full candidate built with zero warnings/errors. dotnet test Integration.Tests with filter FullyQualifiedName~Sidebar passed both cases. An initial test mixed browse and search modes; rerun asserted both modes in sequence.
+    - Native WinUI search case selected 調査 in tree then searched 仕様 and opened the matching chat. New folder was disabled until selection and the dialog then offered 調査 › 資料, the visible result's destination.
+    - UX7 restore and whitespace checks passed. No changed locks. Solution built without warnings or errors. All four new FolderDragTests passed.
+    - Native standalone fixture verified chat to folder, subfolder to root band, parent with contents to folder. Held-preview fixture verified invalid descendants, hover expansion, up and down scrolling and row outline in docs/evidence/folder-ux-017/folder-drag.png. Temporary hold hook only in ignored fixture and removed from source after capture.
+  checks_remaining: [Human screen reader speech, high contrast and 200 percent layout assessment]
+previous_review_evidence: {recommendation: pass_to_test, independent: true, finding: R-017-01 closed, evidence: Independent reviewer inspected timeout and cancellation branches and reran both regressions with dotnet vstest against the matching Presentation SHA256; both passed.}
+sidebar_review_evidence: {recommendation: pass_to_test, independent: true, evidence: R-017-02 and R-017-03 closed. Reviewer checked visible selection and active outline publication and independently ran both SQLite Sidebar integration tests against matching Presentation hash.}
+initial_title_review: {independent: true, recommendation: pass_to_test, evidence: Initial title fix independently reviewed. Follow-up check of mixed selection recommended. Supplementary manual verification exposed R-017-04 before handoff.}
+review_evidence: {recommendation: pass_to_test, independent: true, evidence: Verified final bin/FolderTitles hashes against the worktree record. Confirmed UX5 through UX7 and TwoWay selection identity and template ownership and extended native test checks and GUI evidence. R-017-04 closed and no new findings.}
+drag_review_evidence: {recommendation: pass_to_test, independent: true, evidence: UX7 scope and four docs reviewed against FR-CHT-014. Identity and release decision and capture cleanup and Host writer boundaries and screenshot checked. No findings. Desktop and Presentation hashes verified and four focused tests independently passed.}
+test_evidence:
+  date_jst: '2026-12-12'
+  tester: Test role
+  candidate: bin/FolderTitles as identified in implementation_evidence
+  environment: Windows x64 normal user ACLs with isolated Host and SQLite suite and a separate WinUI test using the same window sources and a fake HTTP handler
+  command: dotnet test AIOrchestrationWindowsApp.slnx --no-restore --no-build -m:1 -p:OutputPath=bin/FolderTitles/ --verbosity quiet
+  native_command: '& ./src/AiOrchestration.Desktop/bin/TitleTest/AiOrchestration.Desktop.exe | Out-Host'
+  results: {passed: 298, failed: 0, skipped: 5, skip_reason: Opt-in real-model or catalog tests}
+  cases:
+    - UX6 D-017-01 Pass. After review reran native regression. Three levels toggled over 40 cycles. Project and two folder names and three chat titles and row action labels remained present.
+    - UX4 R-017-04 Pass. Last 20 cycles verified one selected ID and the corresponding checked row while two others stayed unchecked. Manual mouse and keyboard and move checks in implementation evidence.
+    - UX1 through UX7 regression in seven test projects including Host and storage and security. No changes to API or persistence or migration or dependency edges.
+    - Desktop startup Pass. Reviewed build opened and connected with the history tree present. Test operations used synthetic chats.
+  pending: [Human confirmation of folder interaction, screen reader speech, high contrast and 200 percent scaling]
+drag_test_evidence:
+  date_jst: '2026-12-12'
+  tester: Test role
+  candidate: bin/FolderDrag as identified in implementation_evidence
+  environment: Windows x64 normal ACLs, isolated SQLite and Host integration, WinUI fixture, startup on reviewed Desktop build
+  command: dotnet test AIOrchestrationWindowsApp.slnx --no-restore --no-build -m:1 -p:OutputPath=bin/FolderDrag/ --verbosity quiet
+  results: {passed: 298, failed: 0, skipped: 5, skip_reason: Opt-in real-model or catalog tests}
+  cases:
+    - UX1 through UX6 rerun in all seven test projects. Scope, stale moves, persistence, migration and search regressions passed.
+    - UX7 four FolderDragTests passed for valid root, nesting, no-op, invalid targets, sibling conflict and project isolation.
+    - UX7 native fixture with matching production interaction code confirmed off-pane release, click to expand, subfolder to top band and back, chat to collapsed child and opening from that row. No user chats changed.
+    - UX7 held-preview fixture confirmed nested path, automatic expansion, up and down edge scrolling and invalid descendant feedback. Screenshot captured with preview held for inspection.
+    - Reviewed Desktop launched and connected with history tree visible.
+  visual_evidence: [docs/evidence/folder-ux-017/folder-drag.png]
+  pending: [Human acceptance, Esc during a held mouse drag verified by code review only, screen reader speech, high contrast and 200 percent scaling]
+sidebar_test_evidence:
+  date_jst: '2026-12-12'
+  tester: Test role
+  candidate: bin/ChatSidebar with reviewed Desktop and Presentation hashes above
+  command: dotnet test AIOrchestrationWindowsApp.slnx --no-restore --no-build -m:1 -p:OutputPath=bin/ChatSidebar/ --verbosity quiet
+  results: {passed: 294, failed: 0, skipped: 5, skip_reason: Opt-in real-model or catalog tests}
+  environment: Windows x64 normal user ACL and isolated local Host/SQLite; native WinUI fixture for pointing and keyboard checks
+  cases:
+    - UX1 to UX5 existing suites passed; native drag and selection rechecked on the unified tree.
+    - UX6 startup restored actual project and nested chat leaves; move via manager and history action preserved draft; reopening a ViewModel verified its persisted destination. Integration and presentation regression checks passed.
+    - UX6 WinUI showed an unfiled chat under a formerly collapsed folder immediately after drop and opened the chat from its new row. Two checked chats moved back to the project root.
+    - R-017-02 external rename/reparent and new child reflected after active manual refresh; editor and folder manager drafts and scope survived.
+    - R-017-03 cross-project creation used search result scope. Native fixture confirmed New Folder enabled only after selecting a search hit and showed its full destination.
+  visual_evidence: [docs/evidence/folder-ux-017/unified-chat-tree.png]
+  pending: [User acceptance of navigation, screen reader speech, high contrast and 200 percent scaling]
+previous_test_evidence:
+  date_jst: '2026-12-12'
+  tester: Test role
+  candidate: Reviewed bin/FolderUX artifacts identified by implementation_evidence hashes
+  environment: Windows x64 normal user ACL; isolated SQLite databases and local Host for integration
+  command: dotnet test AIOrchestrationWindowsApp.slnx --no-restore --no-build -m:1 -p:OutputPath=bin/FolderUX/ --verbosity quiet
+  results: {passed: 291, failed: 0, skipped: 5, skip_reason: Opt-in real-model or catalog checks}
+  cases:
+    - UX1 and UX2 Pass. DesktopFolderActionsPersistFullPathAndPreserveDraftDuringBatchMove created a nested chat through ViewModel and Host and checked its full path.
+    - UX3 Pass. VersionThirteenFoldersAndAssignmentsSurviveTreeMigration and NestedFoldersRespectParentScopeAndAtomicHistoryMoves verified migration and hierarchy constraints.
+    - UX4 Pass. NestedFoldersRespectParentScopeAndAtomicHistoryMoves checked stale batch rejection and replay; DesktopFolderActionsPersistFullPathAndPreserveDraftDuringBatchMove checked editor identity and draft.
+    - UX5 Pass for native fixture keyboard expansion, Japanese accessible row names, drag and destination picker; human accessibility assessment pending.
+    - R-017-01 Pass for HTTP timeout, manual recovery and window dismissal on the reviewed candidate.
+  visual_evidence: [docs/evidence/folder-ux-017/folder-tree.png, docs/evidence/folder-ux-017/bulk-picker.png]
+previous_human_evidence: {decision: request_specification_changes, reason: Assigned chats were missing from folder nodes in previous build.}
+sidebar_human_evidence: {decision: request_specification_changes, reason: ChatSidebar drag targets and folder moves are hard to understand}
+drag_human_evidence: {decision: request_implementation_changes, reason: Chat titles disappear on repeated folder toggles}
+human_evidence: {decision: null}
+handoff: {from_role: test, to_role: human, gate_result: pass, first_next_action: Verify repeated opening and closing of nested folders in the foreground FolderTitles build and confirm selection and accessibility}
+progress_reporting: {current: D-017-01 and R-017-04 passed native and solution regression. Reviewed application started and connected for user acceptance}

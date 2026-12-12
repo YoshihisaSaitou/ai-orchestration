@@ -17,9 +17,8 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _window = new MainWindow(async cancellationToken =>
-            await LocalHostDiscovery.ConnectAsync(
-                _httpClient,
-                cancellationToken: cancellationToken),
+            await Task.Run(() => LocalHostStartup.ConnectAsync(_httpClient, StartBundledHost,
+                cancellationToken: cancellationToken), cancellationToken),
             async cancellationToken => await LocalHostDiscovery.ConnectAsync(_catalogHttp, cancellationToken: cancellationToken),
             async token =>
             {
@@ -35,5 +34,25 @@ public partial class App : Application
         _httpClient.Dispose();
         _catalogHttp.Dispose();
         _window = null;
+    }
+
+    private static void StartBundledHost()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "Host");
+        var executable = Path.Combine(directory, "AiOrchestration.Host.exe");
+        try
+        {
+            using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(executable)
+            {
+                WorkingDirectory = directory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new LocalHostDiscoveryException("LOCAL_HOST_START_FAILED",
+                "同梱の Local Host を起動できません。インストール状態を確認してください。", error);
+        }
     }
 }

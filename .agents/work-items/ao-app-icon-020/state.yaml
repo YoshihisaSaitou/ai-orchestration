@@ -1,0 +1,129 @@
+work_item_id: ao-app-icon-020
+summary: "Create an app icon for AI Orchestration on Windows"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ['WinUI Desktop, two windows, template MSIX images and no ApplicationIcon. No prior app icon spec.']
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/windows-msix-operations.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/desktop-app-icon.md]
+
+requirements: [FR-ICON-001]
+acceptance_criteria: [AC-ICON-01, AC-ICON-02, AC-ICON-03]
+test_ids: [T-ICON-01, T-ICON-02, T-ICON-03]
+
+documentation:
+  action: create
+  update_required: true
+  affected_docs: *docs
+  reason: "Desktop artwork and display criteria. The replacement updates the reference PNG. The same text-free mark contract applies. No changes to workflows, API, storage, deployment or operations."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: *docs
+
+decisions_needed: []
+risks: ['Small-size contrast and Windows shell cache require visual checks. Existing worktree edits must be preserved.']
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-002, status: complete, description: 'Replace ribbon with the user-supplied JPEG icon across all sizes'}]
+  review: [{id: REV-002, status: complete, description: 'Check references, fallback, scope and accessibility'}]
+  test: [{id: TEST-002, status: complete, description: 'Verify resources and regression suite'}]
+  human_verification: [{id: HUM-001, status: pending, description: 'Judge mark and Windows presentation per T-ICON-03'}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: human_rejection
+
+implementation_evidence:
+  changed_files:
+    - .agents/work-items/ao-app-icon-020/state.yaml
+    - docs/desktop-app-icon.md
+    - docs/assets/ai-orchestration.png
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/Assets/Brand/ (ICO and 19 PNGs)
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/Package.appxmanifest
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/ModelSearchWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/WindowIcon.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ProjectReferenceTests.cs
+  artwork:
+    source: 'Human-selected 2048 x 2048 JPEG, SHA256 4A4AAE715BF98D0ADEBD53B484E5F721FCD10D50F3677219157208CAEA56C13A'
+    conversion: 'Use the 1248px square at (400,400) with corner alpha following the original frame. System.Drawing HighQualityBicubic for PNG sizes. ICO carries the ten target-size PNGs.'
+    ico_sha256: F5856B9E5FCC79C73F8BCC85338F0E135936B46F9CD671851758944ABF1E817F
+    revision_scope: 'IMP-002 changes only the reference PNG, 20 Brand assets and state. Code and test changes listed above are from IMP-001.'
+  commands:
+    - 'From AIOrchestrationWindowsApp, dotnet --version = 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526. No tracked lock files.'
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -m:1 --verbosity quiet (pass, no lock drift)'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:UseSharedCompilation=false --verbosity quiet -p:OutputPath=bin/Icon020Debug/'
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests --no-build --no-restore -p:OutputPath=bin/Icon020Debug/'
+    - 'dotnet build src/AiOrchestration.Desktop/AiOrchestration.Desktop.csproj -c Release --no-restore -m:1 -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false -p:AppxSymbolPackageEnabled=false -p:AppxBundle=Never -p:Platform=x64 "-p:AppxPackageDir=$PWD/src/AiOrchestration.Desktop/bin/Icon020ImageMsix/" --verbosity quiet'
+  test_results:
+    - 'Debug solution passed with zero warnings. Desktop tests 72 passed. Unsigned Release MSIX passed, symbols warning for mspdbcmf.exe.'
+    - 'PowerShell LockBits comparison to original JPEG, all 1484806 opaque master pixels identical. Output and embedded EXE checks passed. No source changes requiring formatting.'
+  transition_matrix_refs: []
+  known_limitations: ['No persistent transitions or changes to permissions, input, state, lifecycle or data. Live Windows shell and signed installation not tested.']
+
+previous_iteration:
+  result: 'IMP-001, REV-001, TEST-001 passed for ribbon artwork (310 passed, 5 skipped). Human requested the attached image instead. Prior visual and build evidence does not apply to this revision.'
+  previous_ico_sha256: DC83FCB5E87E2B60258F297F8F04535B20E83AB46CDEEA96740E32EFD0EF8201
+
+review_evidence:
+  reviewed_revision: '1de7c64 plus IMP-002 worktree. Same agent, separate review pass.'
+  documentation_checked: *docs
+  findings: []
+  recommendation: 'Pass to test. No blocking findings.'
+  checks:
+    - 'AC-ICON-01: both window constructors refer to the packaged application-relative ICO. Extracted Debug EXE icon shows the new artwork.'
+    - 'AC-ICON-02: manifest, Content and decorative Raw sidebar image use Brand resources. Wide logo preserves aspect. No changes to state, dependencies, permissions, focus or error handling.'
+    - 'AC-ICON-03: exact original details preserved in master, fine orbit lines less visible at 16px. Live shell review pending.'
+
+test_evidence:
+  build_identity: '1de7c64 + IMP-002. Debug EXE SHA256 FEC662E249B1288A9D5F89EA03662D3059AE3C4E9534053FDB7E083454111BBC. Unsigned MSIX SHA256 400A39EFA191010D8D8865B38DB3B66CF05FD430121CF5021098C092450DDDDC.'
+  environment: ['2026-12-13 07:17 JST, Codex, Windows x64 build 26300, SDK 10.0.400, bin/Icon020Debug and bin/Icon020ImageMsix']
+  results:
+    - 'FR-ICON-001 / AC-ICON-01 / T-ICON-01 Pass. ExtractAssociatedIcon retrieved the new 32px artwork. PowerShell confirmed all ten target PNG payloads inside both Debug and packaged Release EXEs.'
+    - 'AC-ICON-02 / T-ICON-02 Pass. ZipFile manifest and SHA256 checks for all 20 Brand resources against source and Debug output. Bitmap dimensions and transparent corners verified. Wide logo centered, sidebar remains decorative.'
+    - 'AC-ICON-03 / T-ICON-03 preview pass. AIOrchestrationWindowsApp/artifacts/icon020-check.png on white and dark gray at 16,20,24,32,40,48,64. Fine orbit details less distinct at 16.'
+    - 'dotnet test AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore -m:1 -p:OutputPath=bin/Icon020Debug/'
+    - '310 passed, 0 failed, 5 unrelated opt-in runtime and remote model tests skipped. No new state, inputs, permissions, operations or installation behavior.'
+  mandatory_not_run: ['T-ICON-03 live Windows shell and both windows, scaling, restart and high contrast. No signed installation.']
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+  prior_decision: 'Request implementation changes. Use the icon in the supplied JPEG. FR-ICON-001 and the application behavior remain unchanged.'
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: *docs
+  unresolved: ['Human owner: visual acceptance of T-ICON-03']
+  first_next_action: "Verify taskbar, Start and both windows at 100% and 200% including high contrast, then judge the supplied design."
+
+progress_reporting:
+  current: "Replacement icon built and tested. Awaiting human visual verification."

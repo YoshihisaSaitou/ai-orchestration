@@ -312,6 +312,8 @@ public sealed class CliApplicationTests
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
         public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) => throw new NotSupportedException();
+        public Task<LocalApiResponse<bool>> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, string key, CancellationToken token) => throw new NotSupportedException();
+
         public Task<LocalApiResponse<bool>> DeleteChatAsync(string id, long version, CancellationToken token) => throw new NotSupportedException();
         private readonly DateTimeOffset _now = new(2026, 8, 26, 0, 0, 0, TimeSpan.Zero);
         private int _runNumber;

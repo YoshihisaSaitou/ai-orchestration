@@ -41,6 +41,8 @@ For the application-owned llama.cpp runtime, the adapter validates the Critic's 
 
 The managed llama.cpp adapter includes a per-request `reasoning_budget_tokens` limit for the Judge's structured generation. This reserves part of the existing total token budget for the score object on thinking models. The model retains its default reasoning mode. Private tokens are discarded at the adapter boundary.
 
+Managed Planner and Critic requests bound private reasoning to reduce the wait for a validated chat reply. The Planner uses at most 32 reasoning tokens per generation and the Critic uses at most 64. Each limit is also capped at half the configured output limit, rounded down. These limits apply to the initial generation and its structural repair. Both attempts still share a deadline, and their public outputs must satisfy the full role schemas and Host validation.
+
 - Domain and Application remain independent of a concrete Runtime SDK and model family.
 - Users must install or select a supported local Runtime until a later ADR approves a bundled implementation.
 - Loopback is necessary but not sufficient: application-owned Runtime processes require per-launch Bearer authentication, restrictive CORS, current-user ACLs, and lifecycle ownership.

@@ -11,8 +11,9 @@ public sealed class ChatFolder
         int sortOrder,
         long version,
         DateTimeOffset createdAt,
-        DateTimeOffset updatedAt)
+        DateTimeOffset updatedAt, string? parentFolderId)
     {
+        ParentFolderId = parentFolderId is null ? null : EntityIds.Require(parentFolderId, "cfd", nameof(parentFolderId));
         Id = EntityIds.Require(id, "cfd", nameof(id));
         ProjectId = EntityIds.Require(projectId, "prj", nameof(projectId));
         Name = NormalizeName(name);
@@ -25,6 +26,8 @@ public sealed class ChatFolder
     public string Id { get; }
 
     public string ProjectId { get; }
+
+    public string? ParentFolderId { get; private set; }
 
     public string Name { get; private set; }
 
@@ -41,8 +44,8 @@ public sealed class ChatFolder
         string projectId,
         string name,
         int sortOrder,
-        DateTimeOffset createdAt) =>
-        new(id, projectId, name, sortOrder, 0, createdAt, createdAt);
+        DateTimeOffset createdAt, string? parentFolderId = null) =>
+        new(id, projectId, name, sortOrder, 0, createdAt, createdAt, parentFolderId);
 
     public static ChatFolder Restore(
         string id,
@@ -51,11 +54,13 @@ public sealed class ChatFolder
         int sortOrder,
         long version,
         DateTimeOffset createdAt,
-        DateTimeOffset updatedAt) =>
-        new(id, projectId, name, sortOrder, version, createdAt, updatedAt);
+        DateTimeOffset updatedAt, string? parentFolderId = null) =>
+        new(id, projectId, name, sortOrder, version, createdAt, updatedAt, parentFolderId);
 
-    public void Update(string name, int sortOrder, DateTimeOffset updatedAt)
+    public void Update(string name, int sortOrder, DateTimeOffset updatedAt, string? parentFolderId = null, bool changeParent = false)
     {
+        if (changeParent)
+            ParentFolderId = parentFolderId is null ? null : EntityIds.Require(parentFolderId, "cfd", nameof(parentFolderId));
         Name = NormalizeName(name);
         SortOrder = ValidateSortOrder(sortOrder);
         UpdatedAt = updatedAt.ToUniversalTime();

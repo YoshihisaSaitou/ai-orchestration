@@ -288,24 +288,30 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     }
 
     [Theory]
-    [InlineData(true, RoleOutputFormat.Planner)]
-    [InlineData(true, RoleOutputFormat.Critic)]
-    [InlineData(true, RoleOutputFormat.Judge)]
-    [InlineData(true, null)]
-    [InlineData(false, RoleOutputFormat.Judge)]
-    public async Task OnlyManagedRoleRequestsUseFixedResponseSchema(bool managed, RoleOutputFormat? role)
+    [InlineData(true, RoleOutputFormat.Planner, 1024, 32)]
+    [InlineData(true, RoleOutputFormat.Planner, 63, 31)]
+    [InlineData(true, RoleOutputFormat.Planner, 1, 0)]
+    [InlineData(true, RoleOutputFormat.Critic, 1024, 64)]
+    [InlineData(true, RoleOutputFormat.Critic, 127, 63)]
+    [InlineData(true, RoleOutputFormat.Critic, 1, 0)]
+    [InlineData(true, RoleOutputFormat.Judge, 256, 128)]
+    [InlineData(true, RoleOutputFormat.Judge, 1024, 512)]
+    [InlineData(true, null, 256, null)]
+    [InlineData(false, RoleOutputFormat.Judge, 256, null)]
+    [InlineData(false, RoleOutputFormat.Planner, 1024, null)]
+    [InlineData(false, RoleOutputFormat.Critic, 1024, null)]
+    public async Task OnlyManagedRoleRequestsUseFixedResponseSchema(bool managed, RoleOutputFormat? role,
+        int maxTokens, int? expectedReasoningBudget)
     {
         using var handler = new StubHandler(async (request, ct) =>
         {
             using var body = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             bool hasFormat = body.RootElement.TryGetProperty("response_format", out var format);
             bool hasReasoningBudget = body.RootElement.TryGetProperty("reasoning_budget_tokens", out var reasoningBudget);
-            Assert.Equal(managed && role == RoleOutputFormat.Judge, hasReasoningBudget);
-            if (hasReasoningBudget)
-            {
-                Assert.Equal(256, body.RootElement.GetProperty("max_tokens").GetInt32());
-                Assert.Equal(128, reasoningBudget.GetInt32());
-            }
+            Assert.Equal(maxTokens, body.RootElement.GetProperty("max_tokens").GetInt32());
+            Assert.Equal(expectedReasoningBudget.HasValue, hasReasoningBudget);
+            if (expectedReasoningBudget is int expected)
+                Assert.Equal(expected, reasoningBudget.GetInt32());
             Assert.Equal(hasFormat, body.RootElement.TryGetProperty("temperature", out var temperature));
             if (hasFormat) Assert.Equal(0, temperature.GetInt32());
             Assert.Equal(managed && role.HasValue, hasFormat);
@@ -328,7 +334,7 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
         });
         using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
             handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
-        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { OutputFormat = role, MaxOutputTokens = 256 }, default));
+        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { OutputFormat = role, MaxOutputTokens = maxTokens }, default));
     }
 
     [Theory]

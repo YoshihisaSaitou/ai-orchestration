@@ -88,7 +88,22 @@ public static class LocalHostEndpointPublisher
             }
 
             CurrentUserFileAccess.ProtectFile(temporaryPath);
-            File.Move(temporaryPath, destinationPath, overwrite: true);
+            // Windows can deny replacement while another client has the old endpoint open.
+            for (var attempt = 0; ; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    File.Move(temporaryPath, destinationPath, overwrite: true);
+                    break;
+                }
+                catch (Exception error) when (attempt < 20
+                    && error is IOException or UnauthorizedAccessException
+                    && (error.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
+                }
+            }
         }
         finally
         {

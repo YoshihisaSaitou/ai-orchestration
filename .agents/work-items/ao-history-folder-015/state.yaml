@@ -1,0 +1,55 @@
+work_item_id: AO-HISTORY-FOLDER-015
+summary: Move the targeted history chat to a project folder.
+status: done
+current_phase: done
+current_role: human
+bootstrap: {mode: false, repository_discovery_complete: true}
+profiles: [.agents/profiles/dotnet-winui.md]
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-CHT-007, FR-CHT-013]
+acceptance_criteria:
+  - MOVE-1 Both row gestures offer a keyboard-accessible move action targeting that row, including when another project is active.
+  - MOVE-2 Picker shows the target project's folders plus Unfiled with current location selected. Cancel or same location does not write.
+  - MOVE-3 Host accepts target ID and expected version before history and filters update. Only a matching open chat has its version and folder updated; drafts and other workspace state survive.
+  - MOVE-4 Failed lookup or rejected write reports the error without changing placement; concurrent dialogs reuse existing admission guard.
+test_ids: [MOVE-1, MOVE-2, MOVE-3, MOVE-4]
+documentation: {action: update, update_required: true, affected_docs: *docs, updated_docs: *docs, reason: New desktop entry point for existing folder move, status: complete}
+decisions_needed: []
+risks: [Stale versions, deleted destinations, cross-project rows]
+phase_tasks: {specification: [SPEC-001 complete], implementation: [Shared scoped move and picker], review: [Check target and version isolation], test: [Full build and regression, native menu], human_verification: [Final UX approved by requesting user]}
+findings: [RV-015-001 Medium closed - active chat history move must preserve the independent folder manager selection and name draft]
+defects: []
+loop_control: {phase_return_count: 1, same_cause_failure_count: 0}
+implementation_evidence: {transition_matrix_refs: [MOVE-1 through MOVE-4], persistence: Existing Host versioned move transaction}
+review_evidence: {recommendation: pass, independent: true, reviewed_base: 1de7c64, reviewed_blobs: [63bee6f, bd2e4c3, a284569, f36c561], findings: [RV-015-001 verified closed]}
+test_evidence:
+  candidate: AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/HistoryFolder/AiOrchestration.Desktop.exe
+  desktop_dll_sha256: F859152C1CDF427B320DF6DAD34760CFD9DB5933A0A6BD5F3275F611920F3244
+  presentation_dll_sha256: 47725E044EC954B6CD283D95ECF3BCDAE6CCC61F0C0798F6B6927C05FF6FA5FD
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:OutputPath=bin/HistoryFolder/ --verbosity quiet
+    - FolderMoveFixture/verify-move.ps1
+    - FolderMoveFixture/verify-contrast.ps1
+  results:
+    - Pass - 277 automated tests including 50 desktop tests, zero failures. Five opt-in live model or catalog tests skipped.
+    - Pass - WinUI on Windows at 200 percent with isolated chat data and an in-memory HTTP fixture. Right-side ellipsis moved the target to a project folder and row right-click returned it to Unfiled in both normal and high contrast themes. Both changes appeared in history. Original contrast setting restored.
+    - Pass - visually verified captured menu and destination controls in both themes.
+  screenshots:
+    - docs/evidence/history-folder-015/normal-menu.png
+    - docs/evidence/history-folder-015/normal-destination.png
+    - docs/evidence/history-folder-015/contrast-menu.png
+    - docs/evidence/history-folder-015/contrast-destination.png
+human_evidence:
+  decision: approve
+  approver: requesting user
+  date: '2026-12-11'
+  rationale: 'チャット履歴の右クリックメニューと三点メニューからのフォルダー移動は、この仕様で問題ありません。最終承認として記録してください。'
+  build_identity_refs: [test_evidence.candidate, test_evidence.desktop_dll_sha256, test_evidence.presentation_dll_sha256]
+  verification_refs: [review_evidence, test_evidence.results, test_evidence.screenshots]
+handoff: {from_role: human, to_role: none, gate_result: pass, evidence_refs: [human_evidence, test_evidence], unresolved: [], first_next_action: Work item complete}
+progress_reporting: {current: Final human approval recorded for folder moves from both history menus. Work item complete.}
+implementation_checks:
+  build: dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:OutputPath=bin/HistoryFolder/
+  tests: dotnet test tests/AiOrchestration.Desktop.Tests --no-build --no-restore -p:OutputPath=bin/HistoryFolder/
+  result: 0 build warnings/errors and 50 desktop tests passed
+  changed_files: [MainWindow.xaml.cs, ChatViewModel.History.cs, ChatViewModel.cs, ChatViewModelTests.cs, state.yaml, docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]

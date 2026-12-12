@@ -68,7 +68,7 @@ public sealed class ChatConversation
         string projectId,
         string title,
         string initialBranchId,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt, string? chatFolderId = null)
     {
         var branch = new ChatBranch(
             EntityIds.Require(initialBranchId, "cbr", nameof(initialBranchId)),
@@ -89,7 +89,7 @@ public sealed class ChatConversation
             [branch],
             [],
             [],
-            null);
+            chatFolderId);
     }
 
     public static ChatConversation Restore(

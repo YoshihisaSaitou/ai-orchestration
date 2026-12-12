@@ -14,6 +14,10 @@ public static class ConversationEndpoints
         app.MapPost("/api/v1/projects/{projectId}/chat-folders", CreateChatFolderAsync);
         app.MapPatch("/api/v1/chat-folders/{folderId}", UpdateChatFolderAsync);
         app.MapDelete("/api/v1/chat-folders/{folderId}", DeleteChatFolderAsync);
+        app.MapPost("/api/v1/projects/{projectId}/chats/move", (HttpContext context, string projectId,
+            MoveChatsRequestV1 request, ConversationService service, IdempotencyExecutor idempotency) =>
+            idempotency.ExecuteAsync(context, projectId, request, StatusCodes.Status200OK,
+                token => service.MoveChatsAsync(projectId, request, token)));
         app.MapGet("/api/v1/chats", (string? cursor, ConversationService service, CancellationToken token) =>
             service.ListHistoryAsync(cursor, token));
         app.MapGet("/api/v1/chats/{chatId}", GetChatAsync);

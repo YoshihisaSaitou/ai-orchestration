@@ -84,6 +84,11 @@ public static class SqliteSchema
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = sql;
+            if (migrationId == "015_chat_workspace")
+            {
+                command.Parameters.AddWithValue("@standalone", Domain.Common.EntityIds.New("prj"));
+                command.Parameters.AddWithValue("@created", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            }
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 

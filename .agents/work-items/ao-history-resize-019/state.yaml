@@ -1,0 +1,106 @@
+work_item_id: ao-history-resize-019
+summary: チャット履歴一覧の横幅を LM Studio のように変更できるようにする。
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["New request on main 1de7c64 with existing uncommitted chat and folder work. Preserve it. WinUI SplitView currently fixed at 268."]
+profiles: [.agents/profiles/dotnet-winui.md]
+spec_refs: &spec [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-CHT-017, FR-CHT-009, FR-CHT-014]
+acceptance_criteria:
+  - "AC19-1 FR-CHT-017 T19-1: Open inline history starts at 268. Drag the right edge for live resize. Release or capture loss ends tracking. Tab and Left/Right adjust by 8."
+  - "AC19-2 FR-CHT-017/009 T19-2: Clamp to 240..min(520, window minus 420 or 632 with inspector). Preserve preferred width across constraints and reopen. Below 900 use original overlay without grip. New window starts at default."
+  - "AC19-3 FR-CHT-017/014 T19-3: Preserve tree selection, search, draft and run monitoring/cancel. Check accessible name, focus, scaling, contrast and drag separation."
+test_ids: [T19-1, T19-2, T19-3]
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *spec
+  reason: "Desktop layout, keyboard, acceptance and usage change. No Host, schema, CLI, API or runtime change."
+  status: complete
+  updated_docs: *spec
+decisions_needed: []
+risks: ["Session-only width and limits are design choices. Human to assess comfort, contrast and scaling."]
+phase_tasks:
+  specification: [{id: SPEC-001, status: complete, description: "Repository discovery, FR-CHT-017, acceptance and four documents updated."}]
+  implementation: [{id: I19, status: complete, description: "Implement the inline splitter and regression checks."}]
+  review: [{id: R19, status: complete, description: "Verify bounds, interaction isolation, docs and dependency edges."}]
+  test: [{id: T19, status: complete, description: "Run solution and WinUI checks against reviewed revision."}]
+  human_verification: [{id: H19, status: pending, description: "Verify live interaction and accessibility, decide approval."}]
+findings: []
+defects: []
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+implementation_evidence:
+  revision: &build "main 1de7c64 plus worktree Debug x64, 2026-12-12. SHA256 prefixes below."
+  changed_files:
+    - .agents/work-items/ao-history-resize-019/state.yaml
+    - "Four documents in documentation.updated_docs"
+    - "AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml C4433020D0D5, MainWindow.xaml.cs 8E5E12523A5D and HistoryResizeSurface.cs 71450FD8F2EE"
+    - "AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/HistoryPaneLayout.cs AC51BD8D2F6C"
+    - "AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/HistoryPaneLayoutTests.cs 52896C0E7BC0"
+    - "AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs 2111E1F7B4B2"
+  working_directory: AIOrchestrationWindowsApp
+  commands:
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx -m:1 --verbosity quiet'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:UseSharedCompilation=false --verbosity quiet'
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests --no-build --no-restore'
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ResizeNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" --verbosity quiet'
+    - '& ./src/AiOrchestration.Desktop/bin/ResizeNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - '& ./src/AiOrchestration.Desktop/bin/ResizeNative/AiOrchestration.Desktop.exe --interactive | Out-Host; exit $LASTEXITCODE'
+    - 'dotnet format whitespace AIOrchestrationWindowsApp.slnx --no-restore --verify-no-changes --include src/AiOrchestration.Presentation/HistoryPaneLayout.cs src/AiOrchestration.Desktop/HistoryResizeSurface.cs tests/AiOrchestration.Desktop.Tests/HistoryPaneLayoutTests.cs'
+    - 'git -c core.whitespace=cr-at-eol diff --check -- ../docs/requirements-specification.md ../docs/basic-design.md ../docs/detailed-design.md ../docs/operations-and-maintenance-guide.md src/AiOrchestration.Desktop/MainWindow.xaml src/AiOrchestration.Desktop/MainWindow.xaml.cs'
+  test_results:
+    - "Restore passed, NU1900 audit metadata unavailable even on retry. No lock drift. Initial build CS0509 resolved by keeping the sealed Thumb and setting cursor on template surface. Full solution build with analyzers passed, 13 NU1900 warnings."
+    - "Desktop 71 passed including 7 layout cases. Native build and fixture passed (3 NU1900 warnings). Interactive fixture added for reproducible pointer testing."
+    - "Interactive WinUI pass. Drag x262 to x418 at y343 widened by 156, drag back past limit stopped at 240. ID flyout Escape then Tab focused grip. Right and Left moved 8 each. UIA thumb name and help present."
+    - "Formatter initially blocked on pipe, reran and normalized new files to CRLF. Verify passed with workspace load warning. Default diff flagged CRLF, cr-at-eol check passed."
+  transition_matrix_refs: ["docs/detailed-design.md T19-1 through T19-3. Window-owned layout object writes on actual resize only. Temporary constraints are read-only. No persisted state or I/O."]
+  known_limitations: ["Human contrast, DPI, screen reader and live generation checks outstanding."]
+review_evidence:
+  reviewed_revision: *build
+  documentation_checked: *spec
+  findings: []
+  checks:
+    - "Separate review pass by same agent. Checked FR-CHT-017, T19-1..3 and guide against event wiring, layout tests and native fixture."
+    - "At 900 with inspector the cap is 268, at 899 overlay disables grip. Preferred width only mutates on effective user deltas. Open/close, inspector and size changes recompute the cap."
+    - "Thumb is outside row ancestry. No folder drop candidate or ViewModel, Host, I/O, stream, API, schema or project reference changes from resizing. Theme resources, UIA name and key routing checked."
+  recommendation: pass
+test_evidence:
+  build_identity: *build
+  environment: [Windows 11 x64 build 26300, .NET SDK 10.0.400, Windows App SDK 2.4.0, WinUI 2.3.6, Windows SDK target 10.0.26100.0, BuildTools 10.0.28000.2526, xunit 2.9.3]
+  tester: "Codex 2026-12-12 21:33-21:35 JST"
+  commands:
+    - 'dotnet test AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore -m:1'
+    - '& ./src/AiOrchestration.Desktop/bin/ResizeNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+  results:
+    - "First suite run had 23 integration failures in the sandbox involving protected Local Host files. Environment issue resolved on normal Windows rerun of identical binaries. 309 passed, 0 failed. 5 explicit real model or remote catalog tests skipped, unrelated to window layout."
+    - "T19-1/AC19-1 pass. Native WinUI resize, named focusable grip, 40 expansion cycles and interactive input verified per I19."
+    - "T19-2/AC19-2 pass. Unit boundary, repeated/invalid input and separate window tests. Native fixture verified switch at 899/900, 284 inspector, open/close and width restoration at 1100."
+    - "T19-3/AC19-3 automated portion passed. Native tree selection, search, draft, grip alignment. Desktop suite passed including stream and cancellation unit tests. No new durable state, permissions, migration or retry contracts."
+  mandatory_not_run: ["H19: actual high contrast, screen reader, 200 percent scaling, real Run responsiveness and cancellation while resizing, human usability approval"]
+human_evidence:
+  release_candidate: *build
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [test_evidence, review_evidence, implementation_evidence]
+  unresolved: [H19]
+  first_next_action: "Try the history grip during a live Run and assess readability, focus, high contrast, 200 percent and screen reader before deciding."
+progress_reporting:
+  current: "Implementation, review and applicable automated tests passed. H19 human verification pending."

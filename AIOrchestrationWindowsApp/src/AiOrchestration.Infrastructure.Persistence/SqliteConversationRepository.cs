@@ -40,6 +40,36 @@ public sealed partial class SqliteConversationRepository(string connectionString
         }, cancellationToken);
     }
 
+    public async Task<ChatWorkspaceV1> ReadWorkspaceAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            await using var command = CreateCommand(connection, null, """
+                select p.id, p.name, p.created_at, s.project_id
+                from app_projects p
+                left join app_standalone_scope s on s.project_id = p.id
+                where p.status = 'active'
+                order by p.id desc
+                """);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            string? standalone = null;
+            var projects = new List<ProjectResponseV1>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.IsDBNull(3))
+                    projects.Add(new(reader.GetString(0), reader.GetString(1), ParseDate(reader.GetString(2))));
+                else
+                    standalone = reader.GetString(0);
+            }
+            return new(standalone ?? throw new InvalidOperationException("Missing standalone scope."), projects);
+        }
+        catch (SqliteException exception)
+        {
+            throw Map(exception);
+        }
+    }
+
     public async Task<Project?> GetProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         try
@@ -69,9 +99,10 @@ public sealed partial class SqliteConversationRepository(string connectionString
         {
             await using var connection = await OpenConnectionAsync(cancellationToken);
             const string sql = """
-                select c.id, c.title, p.name, f.name
+                select c.id, c.title, p.name, f.name, p.id, c.chat_folder_id, fp.path, c.version
                 from app_chats c join app_projects p on p.id = c.project_id
                 left join app_chat_folders f on f.id = c.chat_folder_id and f.project_id = c.project_id
+                left join app_chat_folder_paths fp on fp.id = c.chat_folder_id
                 where c.status = 'active' and p.status = 'active' and c.id < @before
                 order by c.id desc limit @limit
                 """;
@@ -83,7 +114,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
             while (await reader.ReadAsync(cancellationToken))
             {
                 items.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.IsDBNull(3) ? null : reader.GetString(3)));
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetInt64(7)));
             }
             return items;
         }
@@ -130,16 +162,17 @@ public sealed partial class SqliteConversationRepository(string connectionString
     public Task AddChatFolderAsync(ChatFolder folder, CancellationToken cancellationToken) =>
         ExecuteWriteAsync(async (connection, transaction) =>
         {
-            await EnsureChatFolderNameAvailableAsync(connection, transaction, folder.ProjectId, folder.Name, null, cancellationToken);
+            await EnsureChatFolderNameAvailableAsync(connection, transaction, folder.ProjectId, folder.ParentFolderId, folder.Name, null, cancellationToken);
             const string sql = """
-                insert into app_chat_folders(id, project_id, name, sort_order, created_at, updated_at, version)
-                values (@id, @project_id, @name, @sort_order, @created_at, @updated_at, @version)
+                insert into app_chat_folders(id, project_id, name, sort_order, created_at, updated_at, version, parent_folder_id)
+                values (@id, @project_id, @name, @sort_order, @created_at, @updated_at, @version, @parent)
                 """;
             await using var command = CreateCommand(connection, transaction, sql);
             Add(command, "@id", folder.Id);
             Add(command, "@project_id", folder.ProjectId);
             Add(command, "@name", folder.Name);
             Add(command, "@sort_order", folder.SortOrder);
+            Add(command, "@parent", folder.ParentFolderId);
             Add(command, "@created_at", FormatDate(folder.CreatedAt));
             Add(command, "@updated_at", FormatDate(folder.UpdatedAt));
             Add(command, "@version", folder.Version);
@@ -154,7 +187,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
         {
             await using var connection = await OpenConnectionAsync(cancellationToken);
             const string sql = """
-                select id, project_id, name, sort_order, version, created_at, updated_at
+                select id, project_id, name, sort_order, version, created_at, updated_at, parent_folder_id
                 from app_chat_folders
                 where project_id = @project_id
                 order by sort_order, name collate nocase, id
@@ -185,7 +218,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
         {
             await using var connection = await OpenConnectionAsync(cancellationToken);
             const string sql = """
-                select id, project_id, name, sort_order, version, created_at, updated_at
+                select id, project_id, name, sort_order, version, created_at, updated_at, parent_folder_id
                 from app_chat_folders
                 where id = @id and project_id = @project_id
                 """;
@@ -220,15 +253,16 @@ public sealed partial class SqliteConversationRepository(string connectionString
         CancellationToken cancellationToken) =>
         ExecuteWriteAsync(async (connection, transaction) =>
         {
-            await EnsureChatFolderNameAvailableAsync(connection, transaction, folder.ProjectId, folder.Name, folder.Id, cancellationToken);
+            await EnsureChatFolderNameAvailableAsync(connection, transaction, folder.ProjectId, folder.ParentFolderId, folder.Name, folder.Id, cancellationToken);
             const string sql = """
                 update app_chat_folders
-                set name = @name, sort_order = @sort_order, updated_at = @updated_at, version = @version
+                set name = @name, parent_folder_id = @parent, sort_order = @sort_order, updated_at = @updated_at, version = @version
                 where id = @id and project_id = @project_id and version = @expected_version
                 """;
             await using var command = CreateCommand(connection, transaction, sql);
             Add(command, "@name", folder.Name);
             Add(command, "@sort_order", folder.SortOrder);
+            Add(command, "@parent", folder.ParentFolderId);
             Add(command, "@updated_at", FormatDate(folder.UpdatedAt));
             Add(command, "@version", folder.Version);
             Add(command, "@id", folder.Id);
@@ -247,8 +281,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
         ExecuteWriteAsync(async (connection, transaction) =>
         {
             const string countSql = """
-                select count(*) from app_chats
-                where project_id = @project_id and chat_folder_id = @folder_id
+                select exists(select 1 from app_chats where project_id = @project_id and chat_folder_id = @folder_id)
+                    or exists(select 1 from app_chat_folders where parent_folder_id = @folder_id)
                 """;
             await using (var countCommand = CreateCommand(connection, transaction, countSql))
             {
@@ -256,7 +290,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 Add(countCommand, "@folder_id", folder.Id);
                 if (Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
                 {
-                    throw new ResourceConflictException("CHAT_FOLDER_NOT_EMPTY", "Only an empty Chat Folder can be deleted.");
+                    throw new ResourceConflictException("CHAT_FOLDER_NOT_EMPTY", "子フォルダーまたはチャットを含むフォルダーは削除できません。");
                 }
             }
 
@@ -297,6 +331,38 @@ public sealed partial class SqliteConversationRepository(string connectionString
             Add(command, "@now", FormatDate(DateTimeOffset.UtcNow));
             if (await command.ExecuteNonQueryAsync(token) != 1)
                 throw new ConcurrencyConflictException("チャットが更新されました。読み込み直してください。");
+        }, token);
+
+    public Task MoveChatsAsync(string projectId, MoveChatsRequestV1 request, CancellationToken token) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            if (request.ChatFolderId is not null)
+            {
+                await using var destination = CreateCommand(connection, transaction,
+                    "select 1 from app_chat_folders where project_id = @project and id = @folder");
+                Add(destination, "@project", projectId);
+                Add(destination, "@folder", request.ChatFolderId);
+                if (await destination.ExecuteScalarAsync(token) is null)
+                    throw new ResourceNotFoundException("CHAT_FOLDER_NOT_FOUND", "移動先が見つかりません。");
+            }
+
+            const string sql = """
+                update app_chats set version = version + (chat_folder_id is not @folder),
+                    updated_at = case when chat_folder_id is @folder then updated_at else @now end,
+                    chat_folder_id = @folder
+                where project_id = @project and id = @id and version = @version and status = 'active'
+                """;
+            foreach (var item in request.Items)
+            {
+                await using var command = CreateCommand(connection, transaction, sql);
+                Add(command, "@project", projectId);
+                Add(command, "@folder", request.ChatFolderId);
+                Add(command, "@now", FormatDate(DateTimeOffset.UtcNow));
+                Add(command, "@id", item.Id);
+                Add(command, "@version", item.Version);
+                if (await command.ExecuteNonQueryAsync(token) != 1)
+                    throw new PreconditionFailedException("選択した会話が更新されました。履歴を更新してください。");
+            }
         }, token);
 
     public Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken) =>
@@ -3624,12 +3690,13 @@ public sealed partial class SqliteConversationRepository(string connectionString
             reader.GetInt32(3),
             reader.GetInt64(4),
             ParseDate(reader.GetString(5)),
-            ParseDate(reader.GetString(6)));
+            ParseDate(reader.GetString(6)), reader.IsDBNull(7) ? null : reader.GetString(7));
 
     private static async Task EnsureChatFolderNameAvailableAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string projectId,
+        string? parentFolderId,
         string name,
         string? excludedFolderId,
         CancellationToken cancellationToken)
@@ -3638,16 +3705,17 @@ public sealed partial class SqliteConversationRepository(string connectionString
             select count(*)
             from app_chat_folders
             where project_id = @project_id
-              and lower(name) = lower(@name)
+              and parent_folder_id is @parent and lower(name) = lower(@name)
               and (@excluded_id is null or id <> @excluded_id)
             """;
         await using var command = CreateCommand(connection, transaction, sql);
         Add(command, "@project_id", projectId);
         Add(command, "@name", name);
+        Add(command, "@parent", parentFolderId);
         Add(command, "@excluded_id", excludedFolderId);
         if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
         {
-            throw new ResourceConflictException("CHAT_FOLDER_NAME_CONFLICT", "A Chat Folder with the same name already exists in this Project.");
+            throw new ResourceConflictException("CHAT_FOLDER_NAME_CONFLICT", "同じ場所に同名のフォルダーがあります。");
         }
     }
 
@@ -3704,6 +3772,11 @@ public sealed partial class SqliteConversationRepository(string connectionString
 
     private static Exception Map(SqliteException exception) => exception.SqliteErrorCode switch
     {
+        19 when exception.Message.Contains("folder parent cycle", StringComparison.Ordinal) =>
+            new ResourceConflictException("CHAT_FOLDER_CYCLE", "フォルダーを自身やその子孫の中に移動できません。"),
+        19 when exception.Message.Contains("folder parent missing", StringComparison.Ordinal)
+            || exception.Message.Contains("chat folder project mismatch", StringComparison.Ordinal) =>
+            new ResourceNotFoundException("CHAT_FOLDER_NOT_FOUND", "保存先のフォルダーが見つかりません。"),
         5 or 6 => new SqlitePersistenceException(
             "SQLITE_BUSY_OR_LOCKED",
             "The local database is busy or locked. Retry after the current write completes.",
