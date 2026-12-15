@@ -16,8 +16,13 @@ public sealed class RunService(
 
     public async Task<RunSnapshotResponseV1> GetAsync(
         string runId,
-        CancellationToken cancellationToken) =>
-        Map(await LoadAsync(runId, cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        var snapshot = Map(await LoadAsync(runId, cancellationToken));
+        return snapshot.State == "failed"
+            ? snapshot with { Failure = await repository.ReadRunFailureAsync(runId, cancellationToken) }
+            : snapshot;
+    }
 
     public async Task<(RunSnapshotResponseV1 Response, string ProjectId)> CancelAsync(
         string runId,

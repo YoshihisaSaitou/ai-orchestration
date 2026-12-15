@@ -27,8 +27,8 @@ public sealed record VerificationSnapshot(
     string? LeaseOwner,
     DateTimeOffset? LeaseExpiresAt,
     VerificationCandidateData Candidate,
-    string SourceReviewId,
-    string SourceReviewDecision,
+    string? SourceReviewId,
+    string? SourceReviewDecision,
     PersistedVerificationBatchData? PersistedBatch);
 
 public sealed record VerificationBatchData(
@@ -37,14 +37,14 @@ public sealed record VerificationBatchData(
     string RunId,
     string WorkItemId,
     string AnswerCandidateId,
-    string SourceCriticReviewId,
+    string? SourceCriticReviewId,
     string CommittedByWorkerId,
     string ContextSchemaVersion,
     string ResultSchemaVersion,
     string VerifierVersion,
     string VerificationHash,
     string ResponseJson,
-    string NextWorkItemId,
+    string? NextWorkItemId,
     DateTimeOffset CreatedAt);
 
 public sealed record ClaimData(
@@ -76,11 +76,11 @@ public sealed record VerificationCommit(
     string WorkerId,
     string ExpectedCandidateId,
     string ExpectedCandidateOutputHash,
-    string ExpectedSourceReviewId,
+    string? ExpectedSourceReviewId,
     VerificationBatchData Batch,
     IReadOnlyList<ClaimData> Claims,
     IReadOnlyList<VerificationData> Verifications,
-    WorkItem NextWorkItem,
+    WorkItem? NextWorkItem,
     IReadOnlyList<RunEventRecord> Events,
     IReadOnlyList<OutboxMessage> OutboxMessages,
     DateTimeOffset CommittedAt);

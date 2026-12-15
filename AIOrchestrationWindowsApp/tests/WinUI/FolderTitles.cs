@@ -7,8 +7,11 @@ using System.Net;
 using System.Net.Http.Json;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -23,7 +26,10 @@ public partial class App : Application
         using var http = new HttpClient(new History());
         var client = new LocalApiClient(http, new Uri("http://127.0.0.1/api/v1/"), "fixture");
         var window = new MainWindow(_ => Task.FromResult<ILocalApiClient>(client),
-            _ => throw new NotSupportedException(), _ => Task.FromResult(new Contracts.Models.RuntimeStatusV1("ready", [])));
+            _ => Task.FromResult<IModelSearchClient>(client), _ => Task.FromResult(new Contracts.Models.RuntimeStatusV1(
+                "loaded", [new("fixture", "planner.gguf")],
+                [new("run_fixture", "planner", "generating", new("fixture", "planner.gguf"))],
+                new("plan.gguf", "common.gguf", "common.gguf", "common.gguf"))));
         window.Title = "Folder title regression";
         window.Activate();
         if (Environment.GetCommandLineArgs().Contains("--interactive"))
@@ -37,7 +43,20 @@ public partial class App : Application
         {
             await window.CheckTitlesAsync().WaitAsync(TimeSpan.FromSeconds(20));
             await window.CheckHistoryWidthAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Console.WriteLine("PASS - repeated folder expansion and history resizing");
+            await window.CheckModelHistoryAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await window.CheckSummaryAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await window.CheckInlineEditingAsync().WaitAsync(TimeSpan.FromSeconds(12));
+            window.CurrentModel.TrackRun("run_fixture", "planning");
+            await window.CurrentModel.RefreshAsync(default);
+            var label = (TextBlock)((FrameworkElement)window.Content).FindName("ChatActivity");
+            if (label?.Text != "Planner（計画） · 生成中 · planner.gguf（fixture）" || label.ActualWidth <= 0)
+                throw new InvalidOperationException($"Active role not visible: {label?.Text}");
+            window.CurrentModel.TrackRun("run_fixture", "verifying");
+            if (!label.Text.Contains("モデル不使用") || label.Text.Contains("planner.gguf"))
+                throw new InvalidOperationException("Stale model shown during verification.");
+            window.CurrentModel.TrackRun("", "cancelled");
+            if (!label.Text.StartsWith("利用中モデル")) throw new InvalidOperationException("Activity did not clear.");
+            Console.WriteLine("PASS - repeated folder expansion, history resizing, chat role summary and chat activity");
         }
         catch (Exception error)
         {
@@ -49,10 +68,30 @@ public partial class App : Application
 
     private sealed class History : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        private RoleModelSettingsV1 chat = new(1, RoleModelsV1.Defaults, true, true, true, RoleModelsV1.Defaults, true);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            if (request.Method == HttpMethod.Put)
+            {
+                var update = await request.Content!.ReadFromJsonAsync<ChatRoleModelUpdateV1>(token);
+                if (request.RequestUri!.AbsolutePath != "/api/v1/chats/cht_c/model-role-assignments" ||
+                    request.Headers.IfMatch.Single().Tag != $"\"{chat.Version}\"" ||
+                    update is not { InheritGlobal: false, Models: { } models })
+                    throw new InvalidOperationException("Invalid chat write.");
+                chat = chat with { Models = models, Version = chat.Version + 1, InheritsGlobal = false };
+            }
             object data = request.RequestUri!.AbsolutePath switch
             {
+                "/api/v1/chats/cht_a/current-run" or "/api/v1/chats/cht_c/current-run" => new ChatRunContextV1(null, null, 0),
+                "/api/v1/chats/cht_a" or "/api/v1/chats/cht_c" => new ChatResponseV1(
+                    request.RequestUri.Segments.Last(), "prj_a", "共通のタイトル", "branch", null, 1, default, [], [], []),
+                "/api/v1/chats/cht_a/model-role-assignments" => new RoleModelSettingsV1(1,
+                    RoleModelsV1.Defaults with { Enabled = false, SingleModel = new('a', 64), UseJudge = false },
+                    true, true, false, RoleModelsV1.Defaults, true),
+                "/api/v1/chats/cht_c/model-role-assignments" => chat,
+                "/api/v1/model-installations" => new InstalledModelV1[] {
+                    new(new('a', 64), "org/repo", new('b', 40), new string('x', 150) + ".gguf", "Q4", 100) },
                 "/api/v1/chats" => new ChatHistoryPageV1([
                     new("cht_a", "仕様確認", "案件", "資料", "prj_a", "cfd_b"),
                     new("cht_b", "設計案", "案件", "調査", "prj_a", "cfd_a"),
@@ -65,13 +104,116 @@ public partial class App : Application
                     new("cfd_b", "prj_a", "資料", 0, 1, default, default, "cfd_a")], true),
                 _ => throw new InvalidOperationException(request.RequestUri.AbsolutePath)
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(data) });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(data) };
         }
     }
 }
 
 public sealed partial class MainWindow
 {
+    internal async Task CheckSummaryAsync()
+    {
+        Workspace.Width = 900;
+        await NextFrame();
+        ViewModel.PendingChatId = "cht_a";
+        await ViewModel.LoadChatCommand.ExecuteAsync();
+        await NextFrame();
+        Workspace.UpdateLayout();
+        if (!RoleSummary.Heading.Contains("個別設定 · 単一モデル") || !RoleSummaryText.Text.Contains(".gguf") ||
+            !RoleSummaryText.Text.Contains("省略　Judge") || RoleSummaryText.ActualWidth <= 0 ||
+            RoleSummaryScroll.ActualHeight > 112 || RoleSummaryScroll.ScrollableWidth > 0 ||
+            AutomationProperties.GetName(RefreshRolesButton) != "次回のAI設定を更新" ||
+            !RoleSummaryScroll.Focus(FocusState.Keyboard) || !RefreshRolesButton.Focus(FocusState.Keyboard))
+            throw new InvalidOperationException($"Summary not accessible: {RoleSummary.Heading} {RoleSummaryText.Text} {ViewModel.VisibleError}");
+
+        ViewModel.PendingChatId = "cht_c";
+        await ViewModel.LoadChatCommand.ExecuteAsync();
+        await NextFrame();
+        if (!RoleSummary.Heading.Contains("共通設定") || !RoleSummaryText.Text.Contains("Planner　plan.gguf（既定）") ||
+            !RoleSummaryText.Text.Contains("Worker・Critic・Judge　common.gguf（既定）") ||
+            RoleSummaryText.Text.Contains("planner.gguf") || RoleSummaryText.Text.Contains(new string('x', 150)))
+            throw new InvalidOperationException($"Wrong summary after switching: {RoleSummaryText.Text}");
+    }
+
+    internal async Task CheckInlineEditingAsync()
+    {
+        static void Invoke(Button button) =>
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+        T Find<T>(string name) where T : FrameworkElement => Descendants(InlineRoles)
+            .OfType<T>().Single(t => AutomationProperties.GetName(t) == name);
+        async Task Open()
+        {
+            Invoke(EditRolesButton);
+            while (RoleSummary.Editor is not { Busy: false }) await NextFrame();
+            await NextFrame();
+            Workspace.UpdateLayout();
+        }
+
+        ViewModel.Prompt = "編集中の依頼";
+        await Open();
+        var save = Find<Button>("このチャットの次回のAIを保存");
+        var planner = Find<CheckBox>("Planner を使用");
+        var worker = Find<ComboBox>("Worker のモデル");
+        if (save.IsEnabled || !planner.Focus(FocusState.Keyboard) || !worker.IsEnabled ||
+            worker.ActualWidth < 80 || InlineRoles.ActualWidth > ConversationPane.ActualWidth ||
+            !Descendants(worker).OfType<TextBlock>().Any(t => t.Text.Contains("common.gguf")))
+            throw new InvalidOperationException("Inline editor initial state or keyboard access.");
+        planner.IsChecked = false;
+        worker.SelectedIndex = 1;
+        if (!save.IsEnabled || Find<ComboBox>("Planner のモデル").IsEnabled)
+            throw new InvalidOperationException("Role selection did not update.");
+        Invoke(Find<Button>("次回のAIの編集をキャンセル"));
+        while (RoleSummary.IsEditing) await NextFrame();
+        if (!RoleSummary.Heading.Contains("共通設定")) throw new InvalidOperationException("Cancel changed scope.");
+        await Open();
+        worker = Find<ComboBox>("Worker のモデル");
+        if (worker.SelectedIndex != 0 || Find<CheckBox>("Planner を使用").IsChecked != true)
+            throw new InvalidOperationException($"Cancelled draft leaked: selected={worker.SelectedIndex}, " +
+                $"model={RoleSummary.Editor?.Worker?.Id}, planner={RoleSummary.Editor?.UsePlanner}.");
+        Find<CheckBox>("Critic を使用").IsChecked = false;
+        var mode = Descendants(InlineRoles).OfType<CheckBox>().Single(c => c.Content as string == "役割別モデルを使用");
+        mode.IsChecked = false;
+        var single = Find<ComboBox>("有効なすべてのAIのモデル");
+        if (!single.IsEnabled || single.Visibility != Visibility.Visible || worker.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Could not switch to a single model.");
+        single.SelectedIndex = 1;
+        Invoke(Find<Button>("このチャットの次回のAIを保存"));
+        while (RoleSummary.IsEditing || !RoleSummary.Heading.Contains("個別設定")) await NextFrame();
+        if (!RoleSummaryText.Text.Contains("省略　Critic") || !RoleSummaryText.Text.Contains(".gguf") ||
+            ViewModel.Prompt != "編集中の依頼") throw new InvalidOperationException("Unexpected summary or lost prompt.");
+        await Open();
+        mode = Descendants(InlineRoles).OfType<CheckBox>().Single(c => c.Content as string == "役割別モデルを使用");
+        mode.IsChecked = true;
+        Find<ComboBox>("Worker のモデル").SelectedIndex = 1;
+        Invoke(Find<Button>("このチャットの次回のAIを保存"));
+        while (RoleSummary.IsEditing || !RoleSummary.Heading.Contains("役割別モデル")) await NextFrame();
+        if (!RoleSummaryText.Text.Contains("Worker　xxx")) throw new InvalidOperationException("Worker change missing.");
+        Console.WriteLine("PASS - inline chat edits, cancel, single and role saves, draft and keyboard");
+    }
+
+    internal async Task CheckModelHistoryAsync()
+    {
+        var list = CreateModelHistoryList([
+            new("run_completed", DateTimeOffset.Now, "completed", true,
+                [new("planner", "plan.gguf", null, null), new("judge", "judge.gguf", null, null)]),
+            new("run_legacy", DateTimeOffset.Now, "failed", false, [])
+        ]);
+        var dialog = new ContentDialog { XamlRoot = Workspace.XamlRoot, Title = "モデル履歴", Content = list, CloseButtonText = "閉じる" };
+        var shown = dialog.ShowAsync();
+        try
+        {
+            while (list.ActualWidth == 0 || list.ContainerFromIndex(0) == null) await NextFrame();
+            await NextFrame();
+            var text = string.Join(" ", Descendants(list).OfType<TextBlock>().Select(t => t.Text));
+            foreach (var part in new[] { "完了", "Planner（計画） · plan.gguf", "Verifier（検証） · モデル不使用",
+                         "Judge（最終判定） · judge.gguf", "使用モデルの記録なし" })
+                if (!text.Contains(part)) throw new InvalidOperationException($"Missing history text: {part}");
+        }
+        finally { dialog.Hide(); }
+        await shown;
+        Console.WriteLine("PASS - model history dialog");
+    }
+
     internal async Task CheckTitlesAsync()
     {
         while (FolderTree.RootNodes.Count == 0) await NextFrame();

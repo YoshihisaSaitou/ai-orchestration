@@ -1,0 +1,143 @@
+work_item_id: ao-single-model-028
+summary: "役割別モデルを使用がオフのとき、有効なすべてのモデル利用役で使う1モデルをGUIで指定する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-025]
+human_decision: "Use one selected model for all enabled roles when per-role models are off."
+acceptance_criteria: [AC-ONE-1 GUI modes and retention, AC-ONE-2 effective assignments and isolation, AC-ONE-3 compatibility validation and conflicts]
+test_ids: [T-ONE-UI, T-ONE-RUN, T-ONE-API, T-ONE-REGRESSION, T-ONE-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "Single model selection in shared and chat settings and effective Run assignment."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: [Old Hosts lack single-model capability, Model files may disappear, Default retains launch policy]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-028, status: complete, description: Implement single selection}]
+  review: [{id: REV-028, status: complete, description: Review mode and assignment isolation}]
+  test: [{id: TEST-028, status: complete, description: Run regression and GUI checks}]
+  human_verification: [{id: HUMAN-028, status: pending, description: Verify settings on target}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs
+    - .agents/work-items/ao-single-model-028/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/SingleModel/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/SingleModel/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/SingleModel/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Single028Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Single028Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+    - node --disable-warning=ExperimentalWarning -e with node:sqlite in-memory acquisition predicate, compare expected lease eligibility across enabled, singleModel, worker, usePlanner, supports_models and supports_selection values.
+  test_results:
+    - "Pass locked restore, solution and native builds, zero warnings and errors. Diff check clean. All 96 SQL lease eligibility combinations passed."
+    - "T-ONE-UI pass isolated native WinUI switch, single and individual selections, shared and chat preview, keyboard, save and reopen. 10 Desktop cases passed."
+    - "T-ONE-RUN and T-ONE-API scoped integration 65 passed including real local GGUF generation from the leased ID, all agents, skipped agents, default fallback, invalid ID, file loss, conflicts, restart and immutable Run."
+    - "28adb73 plus dirty worktree. SHA256 4D053607880015B9 prefix over concatenated hashes of changed docs and sources in changed_files order excluding state.yaml. T-ONE-HUMAN pending."
+  transition_matrix_refs:
+    - "Off enables a single picker independent of retained role-specific selections. Switch back restores draft. Inherited chat shows read-only common values. Cancel and reload discard draft."
+    - "Host validates active and changed IDs. Optimistic versioned save in existing transaction, conflicts and invalid choices leave settings intact. Missing inactive unchanged IDs retained."
+    - "Run snapshots effective chat or shared version atomically. Expand single ID to enabled roles only at lease mapping. Unsupported workers excluded. Old JSON defaults unchanged. No new Run states, retries or shared runtime write."
+  known_limitations: [Default preserves launch behavior, Previous ChatRoles build left running, No production data changes]
+
+review_evidence:
+  reviewed_revision: "28adb73 plus scoped SHA256 4D053607880015B9. Separate checklist pass by same assistant, no external reviewer."
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass_to_test
+  checks:
+    - "All seven docs and five profiles accounted for. AC-ONE-1 WinUI mode, preview, capability guard, independent drafts and reload. Global and chat dialogs share the same editor."
+    - "AC-ONE-2 requires snapshot for effective override or skipped roles only. Worker lease maps all four role IDs through effective settings with skipped agents excluded. SQL capability guard covers older and non-switchable workers. Verifier unchanged."
+    - "AC-ONE-3 prior JSON defaults preserved. Active and changed IDs require installed file. Existing Host version and active chat guards, authorization, transaction, cancellation and previous Run links retained. No extra file paths, credentials, runtime permissions or migrations. No open findings."
+
+test_evidence:
+  build_identity: "28adb73 plus scoped 4D053607880015B9. bin/SingleModel Desktop 2818E9AE85A9FF56 Host BA1EC268DC941A69 Worker 6E89BB00799B3EE7 SHA256 prefixes."
+  environment:
+    - "2026-12-13 22:53 JST Codex Windows x64 Debug .NET 10 WinUI temporary databases schema 19. Local llama-server with Qwen 2.5 0.5B and 1.5B Q4_K_M GGUFs."
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/SingleModel/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Single028Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+    - Repeat independent node sqlite 96 combination acquisition check from implementation_evidence
+  results:
+    - "FR-AGT-025 AC-ONE-1 T-ONE-UI pass native WinUI seven dialog cycles with keyboard targets, visibility, saved ID, inherited preview, editing and reactivation. ViewModel tests check draft isolation and missing or legacy capability."
+    - "AC-ONE-2 T-ONE-RUN pass. Shared single assignment frozen through restart, leased ID used for real local GGUF generation, chat override leaves skipped roles unassigned. Existing inactive selection does not block legacy lease. Verification untouched."
+    - "AC-ONE-3 T-ONE-API pass. Unsupported workers, 96 capability cases, invalid ID and missing file, inactive retention, conflict and default handling. No schema change."
+    - "T-ONE-REGRESSION AC-ONE-1/2/3 reviewed hashes and diff checks clean. 350 passed, 0 failed, 3 skipped. Live Hub and CDN tests opt-in disabled, separate managed-runtime auth and CORS test explicitly skipped. Outside this change."
+  exclusions:
+    - "No production data changes, clean install, hardware or quality benchmarks. Physical high contrast, scaling, screen reader and user acceptance remain human checks."
+  mandatory_not_run: [T-ONE-HUMAN pending confirmation on the updated desktop]
+
+human_evidence:
+  release_candidate: "ao-single-model-028 4D053607880015B9"
+  environments: ["2026-12-14 06:08 JST Windows x64. User requested switch from ChatRoles to reviewed SingleModel build for T-ONE-HUMAN."]
+  measurements:
+    - "Verified hashes, no active Runs and DB integrity ok before shutdown. Closed old Desktop and stopped old Worker, dedicated runtime and Host. No migration required."
+    - "Start-Process updated Host and Worker with existing Worker launchSettings and visible Desktop. Only the three updated application processes running, Desktop window responding, Desktop and Worker connected to Host."
+    - "GET live healthy and ready ready. Schema 19 integrity ok, settings version 3 retained. supportsSingleModel true. Runtime loaded gemma-4-E4B_q4_0-it.gguf. No settings edited or chat submitted by agent."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, documentation]
+  unresolved: []
+  first_next_action: "T-ONE-HUMAN compare single and role-specific model choices on the updated Desktop, verify chat overrides and actual model history, then record human decision."
+
+progress_reporting:
+  current: "Updated Desktop, Host and Worker running. Single-model capability and model load verified. Awaiting T-ONE-HUMAN."

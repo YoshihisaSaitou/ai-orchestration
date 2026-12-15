@@ -29,5 +29,6 @@ public sealed record JudgeResultV1(
     [property: JsonRequired, JsonPropertyName("run_id")] string RunId,
     [property: JsonRequired, JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
     JudgeScoresV1? Scores,
-    [property: JsonPropertyName("error_code")] string? ErrorCode);
+    [property: JsonPropertyName("error_code")] string? ErrorCode,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 public sealed record JudgeOutcomeV1(string State);

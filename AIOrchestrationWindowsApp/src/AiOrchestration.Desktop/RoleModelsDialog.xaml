@@ -1,0 +1,128 @@
+<ContentDialog
+    x:Class="AiOrchestration.Desktop.RoleModelsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:AiOrchestration.Presentation"
+    Title="{x:Bind ViewModel.DialogTitle}" PrimaryButtonText="保存" CloseButtonText="キャンセル"
+    IsPrimaryButtonEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
+    PrimaryButtonClick="Save" Loaded="Reload">
+    <ContentDialog.Resources>
+        <DataTemplate x:Key="ModelChoice">
+            <StackPanel MaxWidth="420">
+                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Label}"/>
+                <TextBlock Text="{Binding Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </DataTemplate>
+    </ContentDialog.Resources>
+    <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="12" Padding="0,0,8,6">
+            <StackPanel Spacing="4" Visibility="{x:Bind ViewModel.IsChat}">
+                <TextBlock Text="{x:Bind ViewModel.ChatTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                           ToolTipService.ToolTip="{x:Bind ViewModel.ChatTitle}"/>
+                <CheckBox Content="共通設定を使う" IsChecked="{x:Bind ViewModel.UseGlobal, Mode=TwoWay}"
+                          IsEnabled="{x:Bind ViewModel.CanChangeScope, Mode=OneWay}"/>
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="役割別モデルを使用" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <ToggleSwitch Grid.Column="1" AutomationProperties.Name="役割別モデルを使用"
+                                  OnContent="オン" OffContent="オフ"
+                                  IsEnabled="{x:Bind ViewModel.CanToggle, Mode=OneWay}"
+                                  IsOn="{x:Bind ViewModel.UseRoleModels, Mode=TwoWay}"/>
+                </Grid>
+                <TextBlock Text="{x:Bind ViewModel.UsageHint, Mode=OneWay}" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+            <ComboBox Header="使用するモデル" AutomationProperties.Name="有効なすべてのAIで使用するモデル"
+                      Visibility="{x:Bind ViewModel.ShowSingleModel, Mode=OneWay}"
+                      IsEnabled="{x:Bind ViewModel.CanSelectSingle, Mode=OneWay}"
+                      ItemsSource="{x:Bind ViewModel.Choices, Mode=OneWay}" HorizontalAlignment="Stretch"
+                      SelectedItem="{x:Bind ViewModel.SingleModel, Mode=TwoWay}" ItemTemplate="{StaticResource ModelChoice}"/>
+            <TextBlock Text="{x:Bind ViewModel.AgentHint, Mode=OneWay}" TextWrapping="Wrap"/>
+            <StackPanel Spacing="8">
+                <StackPanel Spacing="3">
+                    <CheckBox Content="計画　Planner を使用"
+                              IsEnabled="{x:Bind ViewModel.CanChooseAgents, Mode=OneWay}"
+                              IsChecked="{x:Bind ViewModel.UsePlanner, Mode=TwoWay}"/>
+                    <ComboBox Visibility="{x:Bind ViewModel.UseRoleModels, Mode=OneWay}"
+                              IsEnabled="{x:Bind ViewModel.CanSelectPlanner, Mode=OneWay}" AutomationProperties.Name="計画 Plannerのモデル"
+                              ItemsSource="{x:Bind ViewModel.PlannerChoices, Mode=OneWay}" HorizontalAlignment="Stretch"
+                              SelectedItem="{x:Bind ViewModel.Planner, Mode=TwoWay}" ItemTemplate="{StaticResource ModelChoice}"/>
+                </StackPanel>
+                <StackPanel Spacing="3">
+                    <TextBlock Text="回答生成　Worker（必須）" Visibility="{x:Bind ViewModel.ShowSingleModel, Mode=OneWay}"/>
+                    <ComboBox Visibility="{x:Bind ViewModel.UseRoleModels, Mode=OneWay}"
+                              IsEnabled="{x:Bind ViewModel.CanSelect, Mode=OneWay}" Header="回答生成　Worker（必須）" AutomationProperties.Name="回答生成 Workerのモデル"
+                              ItemsSource="{x:Bind ViewModel.WorkerChoices, Mode=OneWay}" HorizontalAlignment="Stretch"
+                              SelectedItem="{x:Bind ViewModel.Worker, Mode=TwoWay}" ItemTemplate="{StaticResource ModelChoice}"/>
+                </StackPanel>
+                <StackPanel Spacing="3">
+                    <CheckBox Content="批評　Critic を使用"
+                              IsEnabled="{x:Bind ViewModel.CanChooseAgents, Mode=OneWay}"
+                              IsChecked="{x:Bind ViewModel.UseCritic, Mode=TwoWay}"/>
+                    <ComboBox Visibility="{x:Bind ViewModel.UseRoleModels, Mode=OneWay}"
+                              IsEnabled="{x:Bind ViewModel.CanSelectCritic, Mode=OneWay}" AutomationProperties.Name="批評 Criticのモデル"
+                              ItemsSource="{x:Bind ViewModel.CriticChoices, Mode=OneWay}" HorizontalAlignment="Stretch"
+                              SelectedItem="{x:Bind ViewModel.Critic, Mode=TwoWay}" ItemTemplate="{StaticResource ModelChoice}"/>
+                </StackPanel>
+                <StackPanel Spacing="3">
+                    <CheckBox Content="最終判定　Judge を使用"
+                              IsEnabled="{x:Bind ViewModel.CanChooseAgents, Mode=OneWay}"
+                              IsChecked="{x:Bind ViewModel.UseJudge, Mode=TwoWay}"/>
+                    <ComboBox Visibility="{x:Bind ViewModel.UseRoleModels, Mode=OneWay}"
+                              IsEnabled="{x:Bind ViewModel.CanSelectJudge, Mode=OneWay}" AutomationProperties.Name="最終判定 Judgeのモデル"
+                              ItemsSource="{x:Bind ViewModel.JudgeChoices, Mode=OneWay}" HorizontalAlignment="Stretch"
+                              SelectedItem="{x:Bind ViewModel.Judge, Mode=TwoWay}" ItemTemplate="{StaticResource ModelChoice}"/>
+                </StackPanel>
+                <TextBlock Text="検証　Verifier（必須）はモデルを使いません。"
+                           Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap"/>
+            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="自作エージェント" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" Content="＋ 追加" Click="{x:Bind ViewModel.AddAgent}"
+                        IsEnabled="{x:Bind ViewModel.CanAddAgent, Mode=OneWay}" AutomationProperties.Name="自作エージェントを追加"/>
+            </Grid>
+            <TextBlock Text="最大4件。チェックした担当が順番に助言し、Workerが回答します。指示に秘密情報を含めないでください。"
+                       TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            <ItemsControl ItemsSource="{x:Bind ViewModel.Agents, Mode=OneWay}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:UserAgentViewModel">
+                        <Border Padding="10" Margin="0,0,0,8" CornerRadius="6" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <CheckBox Content="この担当を使う" IsChecked="{x:Bind Enabled, Mode=TwoWay}"
+                                              IsEnabled="{x:Bind CanEdit, Mode=OneWay}"/>
+                                    <Button Grid.Column="1" Content="削除" Style="{ThemeResource SubtleButtonStyle}"
+                                            Click="{x:Bind Remove}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}"/>
+                                </Grid>
+                                <TextBox Header="名前" PlaceholderText="例　校正担当" MaxLength="32"
+                                         IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
+                                         Text="{x:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <TextBox Header="担当への指示" PlaceholderText="例　曖昧な表現を見つけ、言い換えを提案してください。"
+                                         MaxLength="1000" MinHeight="88" MaxHeight="160" AcceptsReturn="True" TextWrapping="Wrap"
+                                         IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
+                                         Text="{x:Bind Instructions, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <ComboBox HorizontalAlignment="Stretch" AutomationProperties.Name="{x:Bind ModelLabel, Mode=OneWay}"
+                                          ItemsSource="{x:Bind Choices}" SelectedItem="{x:Bind Model, Mode=TwoWay}"
+                                          Visibility="{x:Bind ShowModel, Mode=OneWay}" IsEnabled="{x:Bind CanSelect, Mode=OneWay}"
+                                          ItemTemplate="{StaticResource ModelChoice}"/>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{x:Bind ViewModel.AgentMessage, Mode=OneWay}" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <Button Visibility="{x:Bind ViewModel.UseRoleModels, Mode=OneWay}" Content="モデルを既定に戻す" HorizontalAlignment="Stretch" Click="Reset"
+                        IsEnabled="{x:Bind ViewModel.CanSelect, Mode=OneWay}"/>
+                <Button Grid.Column="1" Content="再読み込み" HorizontalAlignment="Stretch" Click="Reload"
+                        IsEnabled="{x:Bind ViewModel.CanReload, Mode=OneWay}"/>
+            </Grid>
+            <ProgressBar IsIndeterminate="{x:Bind ViewModel.Busy, Mode=OneWay}" Height="2"/>
+            <TextBlock Text="{x:Bind ViewModel.Message, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

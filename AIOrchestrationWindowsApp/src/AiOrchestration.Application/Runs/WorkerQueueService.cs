@@ -28,6 +28,9 @@ public sealed class WorkerQueueService(
         var lease = await repository.TryAcquireRunWorkAsync(
             request.WorkerId,
             workTypes,
+            request.SupportsRoleModels,
+            request.SupportsAgentSelection,
+            request.SupportsUserAgents,
             now,
             now.AddSeconds(request.LeaseDurationSeconds),
             cancellationToken);
@@ -174,7 +177,15 @@ public sealed class WorkerQueueService(
         lease.MaxAttempts,
         lease.LeaseExpiresAt,
         FormatState(lease.RunState),
-        lease.RunVersion);
+        lease.RunVersion,
+        ExecutionModels(lease));
+
+    private static Contracts.Models.RoleModelsV1? ExecutionModels(RunWorkLease lease)
+    {
+        if (lease.RoleModelsJson == null) return null;
+        var models = JsonSerializer.Deserialize<Contracts.Models.RoleModelsV1>(lease.RoleModelsJson)!.ForExecution();
+        return lease.WorkType == "run.execute.v1" ? models : models with { UserAgents = null };
+    }
 
     private static RunSnapshotResponseV1 Map(RunExecution run) => new(
         run.Id,

@@ -1,0 +1,152 @@
+work_item_id: ao-role-model-ui-022
+summary: "GUIで生成役割ごとに使用モデルを選択・設定する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/local-model-runtime.md, .agents/profiles/agent-orchestration.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/database-design.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-019, FR-AGT-018]
+acceptance_criteria: [AC-GUI-1, AC-GUI-2, AC-GUI-3, AC-GUI-4]
+test_ids: [T-GUI-1, T-GUI-2, T-GUI-3, T-GUI-4]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/database-design.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+  reason: "Desktop role choices require API, schema, snapshot, worker and operations changes."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: ["Requires updated Host and Worker. Model availability can change between save and execution."]
+decisions: ["App defaults for all chats. Explicit installed IDs override configured roles at generation. No activation, automatic ranking or project overrides."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-022, status: complete, description: "Implement settings, snapshot, Worker selection and WinUI"}]
+  review: [{id: REV-022, status: complete, description: "Review snapshots, validation, restoration and UI lifecycle"}]
+  test: [{id: TEST-022, status: complete, description: "Run solution, migration and native model tests"}]
+  human_verification: [{id: HUM-022, status: pending, description: "Verify visual and keyboard behavior, latency and quality"}]
+
+findings: []
+defects:
+  - "TESTFIX-1 resolved. Schema 1 simulation attempted ALTER after dropping app_runs. Removed redundant test step and added schema 15 upgrade test."
+  - "TESTFIX-2 resolved. WinUI fixture opened dialog before XamlRoot attached. Waited for root Loaded and verified native save/reopen."
+  - "TESTFIX-3 resolved. A native rerun measured before the popup was ready. Test waits for Loaded, Opened and Rendering without changing assertions. Five consecutive passes after repair. No production code changed in Test."
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - .agents/work-items/ao-role-model-ui-022/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/WorkerQueueService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.ModelCatalog.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Orchestration/RunModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ConversationEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/016_role_models.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ModelSearchViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.targets
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - docs/api-and-external-integration-specification.md
+    - docs/basic-design.md
+    - docs/database-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/requirements-specification.md
+  commands:
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false'
+    - 'dotnet test AIOrchestrationWindowsApp.slnx --no-build --no-restore -m:1 -p:Platform=x64 --filter "FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~WorkerModelAssignmentTests"'
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/RoleModelsNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets" -v:q'
+    - '& ./src/AiOrchestration.Desktop/bin/RoleModelsNative/AiOrchestration.Desktop.exe | Out-Host'
+    - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
+  test_results: ["Locked restore, solution build and isolated UI build passed, 0 warnings/errors. Focused 20 passed. Native WinUI fixture passed four selectors, tab targets, save and reopen. Diff check passed."]
+  transition_matrix_refs: ["FR-AGT-019, schema 016. Host serializes versioned saves and Run inserts. Acquisition stays in existing lease transaction. Assigned ID resolves outside transaction. Default reselects base configuration."]
+  known_limitations: ["No project overrides, automatic selection, role activation or arbitrary file paths. Native UI verification uses fixture data."]
+
+review_evidence:
+  reviewed_revision: "28adb73 + 021 + 022, changed source and docs SHA256 prefix 26E3965CBBAE434D, Debug Worker B290C153B9296140"
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass_to_test
+  checks:
+    - "Separate review pass by the implementation agent. AC-GUI-1/2 checked typed client boundary, installed models only, missing selections, cancellation and If-Match conflict paths. No lock changes."
+    - "AC-GUI-3 checked single-writer transaction ordering, FK, default NULL, incompatible worker exclusion, lease reacquisition and four role mappings."
+    - "AC-GUI-4 checked 74-character alias fits contract, digest and memory checks before generation, process cleanup, no fallback and shared selection restoration. Earlier startup configuration remains usable."
+
+test_evidence:
+  build_identity: "28adb73 + 021 + 022, changed source and docs SHA256 prefix 26E3965CBBAE434D, Debug Worker B290C153B9296140. Test-only WinUI readiness changes bring combined source and docs prefix to C51721C7C5A8379E."
+  environment:
+    - "2026-12-13 15:28 JST, Codex, Windows x64 build 26300, .NET SDK 10.0.400, Windows App SDK 2.4.0, SDK BuildTools 10.0.28000.2526, Microsoft.Data.Sqlite 10.0.11, temporary schema 16 DBs"
+    - "Loopback native llama.cpp b10715 CPU x64, Qwen2.5 0.5B and 1.5B instruct Q4_K_M. AO_TEST_STATUS_SERVER, AO_TEST_STATUS_GGUF and AO_TEST_SWITCH_GGUF set to local files as in 021. Context 256/512, 2 threads, single session."
+  commands:
+    - 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64'
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests --no-build --no-restore -c Debug -m:1'
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/RoleModelsNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets" -v:q'
+    - '& ./src/AiOrchestration.Desktop/bin/RoleModelsNative/AiOrchestration.Desktop.exe | Out-Host'
+  results:
+    - "Pass 320, fail 0, skipped 3. Application 19, CLI 12, contract 1, desktop 75, domain 25, integration 187, security 1."
+    - "T-GUI-1/2 Pass. RoleModelsViewModelTests, installed-only choices, missing models, conflict, disposal, reset and save. Native WinUI verified tab targets, activation, Save and reopen."
+    - "T-GUI-3 Pass. Saved snapshots, Host restart, invalid path and auxiliary rejection, conflict and legacy worker exclusion, upgrades from 1/13/14/15 and fresh SQLite."
+    - "T-GUI-4 Pass. InstalledModelSwitchTests using real GGUFs, saved GUI setting via typed API, native generation and reuse, no substitution for unavailable ID, default restoration."
+  exclusions:
+    - "Not Run optional Hub metadata and CDN transfer tests, explicit opt-in supervisor CORS test. No changes to these integrations."
+    - "Separate UI, lease and runtime tests, no end-to-end real chat quality or performance measurement. No packaging or deployment. Human review of high contrast, scaling and keyboard flow pending."
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "28adb73 + 021 + 022, C51721C7C5A8379E"
+  environments: ["2026-12-13 Windows x64 Debug Desktop, bundled Host and Worker launched in the current user environment for HUM-022. Previous Desktop left open."]
+  measurements: ["Verified SQLite Online Backup integrity before schema 14 to 16 upgrade. Host ready, integrity ok. Updated Desktop and Worker connections established. Role settings read succeeded, 3 selectable models, gemma-4-E4B_q4_0-it.gguf loaded. No chat submitted or assignment changed. Human checks pending."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: *docs
+  unresolved: []
+  first_next_action: "Check the role dialog with keyboard, high contrast and 200 percent scaling. Confirm model choices, quality and switching latency in a new chat and record a human decision."
+
+progress_reporting:
+  current: "TEST-022 passed. Awaiting human verification and final approval."

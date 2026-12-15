@@ -1,4 +1,5 @@
 using AiOrchestration.Client;
+using AiOrchestration.Contracts.Models;
 using AiOrchestration.Application.Runs;
 using AiOrchestration.Contracts.Runs;
 
@@ -40,10 +41,14 @@ public sealed class OrchestrationWorker(
                     options.EndpointFilePath,
                     stoppingToken);
                 if (switchable != null) await switchable.ProcessSelectionAsync(client, stoppingToken);
+                var workTypes = GetRequestedWorkTypes();
                 var request = new WorkerLeaseRequestV1(
                     _workerId,
                     options.LeaseDurationSeconds,
-                    GetRequestedWorkTypes());
+                    workTypes,
+                    SupportsRoleModels: switchable != null || workTypes is ["run.verify.v1"],
+                    SupportsAgentSelection: true,
+                    SupportsUserAgents: options.Generation?.Enabled == true);
                 var acquired = await client.AcquireWorkerWorkAsync(request, stoppingToken);
                 if (acquired.Value.WorkItem is null)
                 {
@@ -56,9 +61,14 @@ public sealed class OrchestrationWorker(
                 {
                     var context = await client.ReadJudgeContextAsync(workItem.WorkItemId,
                         new(_workerId, workItem.RunId, workItem.RunVersion), stoppingToken);
+                    var judge = Assigned(workItem.RoleModels?.Judge) is { } model
+                        ? new JudgeExecutor(model, model.ModelId) : judgeExecutor;
                     var result = await RunWithLeaseRenewalAsync(client, workItem.WorkItemId, request,
-                        ct => judgeExecutor.ExecuteAsync(_workerId, workItem, context.Value, ct), stoppingToken);
-                    await client.CommitJudgeAsync(workItem.WorkItemId, result, stoppingToken);
+                        ct => judge.ExecuteAsync(_workerId, workItem, context.Value, ct), stoppingToken);
+                    await client.CommitJudgeAsync(workItem.WorkItemId, result with
+                    {
+                        GenerationModel = switchable?.GenerationFor(workItem.RunId, "judge")
+                    }, stoppingToken);
                     continue;
                 }
                 if (string.Equals(workItem.WorkType, "run.verify.v1", StringComparison.Ordinal))
@@ -137,7 +147,7 @@ public sealed class OrchestrationWorker(
                 if (string.Equals(currentState, "planning", StringComparison.Ordinal))
                 {
                     var planningWork = workItem with { RunState = currentState, RunVersion = currentVersion };
-                    if (options.Planner?.Enabled == true)
+                    if (planningWork.RoleModels?.UsePlanner == false || options.Planner?.Enabled == true)
                     {
                         await ExecutePlanningAsync(client, planningWork, request, stoppingToken);
                         continue;
@@ -166,6 +176,22 @@ public sealed class OrchestrationWorker(
             }
         }
     }
+
+    private SwitchableRuntime.InstalledRuntime? Assigned(string? id) =>
+        id is null or RoleModelsV1.Default ? null :
+        new(switchable ?? throw new InvalidOperationException("Installed models require a managed runtime."), id);
+
+    private PlannerGenerationExecutor PlannerFor(WorkerWorkItemV1 work) =>
+        Assigned(work.RoleModels?.Planner) is { } model
+            ? new(model, options.Planner! with { ModelId = model.ModelId }) : plannerExecutor;
+
+    private TaskGenerationExecutor GeneratorFor(string? id) =>
+        Assigned(id) is { } model
+            ? new(model, options.Generation! with { ModelId = model.ModelId }) : generationExecutor;
+
+    private CriticGenerationExecutor CriticFor(WorkerWorkItemV1 work) =>
+        Assigned(work.RoleModels?.Critic) is { } model
+            ? new(model, options.Critic! with { ModelId = model.ModelId }) : criticExecutor;
 
     private IReadOnlyList<string>? GetRequestedWorkTypes()
     {
@@ -235,7 +261,7 @@ public sealed class OrchestrationWorker(
             client,
             workItem.WorkItemId,
             leaseRequest,
-            cancellationToken => criticExecutor.ExecuteAsync(
+            cancellationToken => CriticFor(workItem).ExecuteAsync(
                 _workerId,
                 workItem.WorkItemId,
                 context.Value,
@@ -251,7 +277,8 @@ public sealed class OrchestrationWorker(
                     workItem.RunId,
                     workItem.RunVersion,
                     "critic-generation-result-v1",
-                    generated.ErrorCode!),
+                    generated.ErrorCode!,
+                    switchable?.GenerationFor(workItem.RunId, "critic")),
                 stoppingToken);
             logger.LogWarning(
                 "Critic generation ended with {ErrorCode} for Run {RunId}; protected context and output remain excluded from logs.",
@@ -262,7 +289,7 @@ public sealed class OrchestrationWorker(
 
         var committed = await client.CommitWorkerCriticResultAsync(
             workItem.WorkItemId,
-            generated.Result!,
+            generated.Result! with { GenerationModel = switchable?.GenerationFor(workItem.RunId, "critic") },
             stoppingToken);
         logger.LogInformation(
             "Critic durably committed {Decision} and advanced Run {RunId} to {RunState} with prompt template {PromptTemplateVersion}.",
@@ -278,20 +305,28 @@ public sealed class OrchestrationWorker(
         WorkerLeaseRequestV1 leaseRequest,
         CancellationToken stoppingToken)
     {
-        var context = await client.GetWorkerPlannerContextAsync(
-            workItem.WorkItemId,
-            new WorkerPlannerContextRequestV1(
-                _workerId,
-                workItem.RunId,
-                workItem.RunVersion,
-                "planner-context-v1"),
-            stoppingToken);
-        var generated = await GeneratePlanWithLeaseAsync(
-            client,
-            workItem,
-            leaseRequest,
-            context.Value,
-            stoppingToken);
+        PlannerGenerationResult generated;
+        if (workItem.RoleModels?.UsePlanner == false)
+        {
+            generated = new(PlanCommitService.DirectPlan(_workerId, workItem.RunId, workItem.RunVersion), null);
+        }
+        else
+        {
+            var context = await client.GetWorkerPlannerContextAsync(
+                workItem.WorkItemId,
+                new WorkerPlannerContextRequestV1(
+                    _workerId,
+                    workItem.RunId,
+                    workItem.RunVersion,
+                    "planner-context-v1"),
+                stoppingToken);
+            generated = await GeneratePlanWithLeaseAsync(
+                client,
+                workItem,
+                leaseRequest,
+                context.Value,
+                stoppingToken);
+        }
         if (!generated.Succeeded)
         {
             var failed = await client.CommitWorkerPlanFailureAsync(
@@ -301,7 +336,8 @@ public sealed class OrchestrationWorker(
                     workItem.RunId,
                     workItem.RunVersion,
                     "planner-generation-result-v1",
-                    generated.ErrorCode!),
+                    generated.ErrorCode!,
+                    switchable?.GenerationFor(workItem.RunId, "planner")),
                 stoppingToken);
             logger.LogWarning(
                 "Planner generation ended with {ErrorCode} for Run {RunId}; protected request and output content remain excluded from logs.",
@@ -315,10 +351,10 @@ public sealed class OrchestrationWorker(
             generated.Plan!,
             stoppingToken);
         logger.LogInformation(
-            "Planner durably committed {TaskCount} Tasks for Run {RunId} with prompt template {PromptTemplateVersion}.",
+            "Committed {TaskCount} Tasks for Run {RunId} with plan source {PlanSource}.",
             committed.Value.Tasks.Count,
             workItem.RunId,
-            PlannerGenerationExecutor.PromptTemplateVersion);
+            workItem.RoleModels?.UsePlanner == false ? "direct" : PlannerGenerationExecutor.PromptTemplateVersion);
         var executingWork = workItem with
         {
             RunState = committed.Value.RunState,
@@ -342,7 +378,7 @@ public sealed class OrchestrationWorker(
             client,
             workItem.WorkItemId,
             leaseRequest,
-            cancellationToken => plannerExecutor.ExecuteAsync(
+            cancellationToken => PlannerFor(workItem).ExecuteAsync(
                 _workerId,
                 context,
                 DateTimeOffset.UtcNow,
@@ -385,6 +421,8 @@ public sealed class OrchestrationWorker(
                 leaseRequest,
                 attempt,
                 stoppingToken);
+            if (completion.Outcome == "failed")
+                completion = completion with { GenerationModel = switchable?.GenerationFor(workItem.RunId, completion.FailedRole) };
             var committed = await client.CompleteWorkerTaskAsync(
                 workItem.WorkItemId,
                 attempt.AttemptId,
@@ -407,13 +445,15 @@ public sealed class OrchestrationWorker(
             client,
             workItem.WorkItemId,
             leaseRequest,
-            cancellationToken => generationExecutor.ExecuteAsync(
+            cancellationToken => GeneratorFor(workItem.RoleModels?.Worker).ExecuteAsync(
                 _workerId,
                 workItem.RunId,
                 workItem.RunVersion,
                 attempt,
                 DateTimeOffset.UtcNow,
-                cancellationToken),
+                cancellationToken,
+                workItem.RoleModels?.UserAgents,
+                GeneratorFor),
             stoppingToken);
 
     private async Task<T> RunWithLeaseRenewalAsync<T>(
@@ -431,6 +471,11 @@ public sealed class OrchestrationWorker(
             operationCancellation.Token);
         try
         {
+            switchable?.ResetGeneration();
+            // The worker executes one leased operation at a time, including any repair calls.
+            if (switchable != null)
+                switchable.ReportUsageAsync = (activity, model, token) =>
+                    RecordUsageAsync(client, workItemId, new(_workerId, activity.RunId, activity.Role, model), token);
             var operationTask = operation(operationCancellation.Token);
             var completed = await Task.WhenAny(operationTask, renewalTask);
             if (completed == renewalTask)
@@ -452,6 +497,7 @@ public sealed class OrchestrationWorker(
         }
         finally
         {
+            if (switchable != null) switchable.ReportUsageAsync = null;
             operationCancellation.Cancel();
             try
             {
@@ -459,6 +505,27 @@ public sealed class OrchestrationWorker(
             }
             catch (OperationCanceledException) when (operationCancellation.IsCancellationRequested)
             {
+            }
+        }
+    }
+
+    private async Task RecordUsageAsync(LocalApiClient client, string workItemId, ModelUsageReportV1 report,
+        CancellationToken token)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                await client.RecordModelUsageAsync(workItemId, report, deadline.Token);
+                return;
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                if (attempt == 0 && ex is HttpRequestException or OperationCanceledException or IOException) continue;
+                logger.LogWarning("Model history unavailable for {Role} ({Type}).", report.Role, ex.GetType().Name);
+                return;
             }
         }
     }

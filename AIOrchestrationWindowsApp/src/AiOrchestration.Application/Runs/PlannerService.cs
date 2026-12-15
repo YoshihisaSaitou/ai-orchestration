@@ -53,6 +53,7 @@ public sealed class PlannerService(
             throw new ArgumentException("result_schema_version must be planner-generation-result-v1.", nameof(request));
         }
 
+        request.GenerationModel?.Validate();
         if (!CompletionReasons.TryGetValue(request.ErrorCode, out var completionReason))
         {
             throw new ArgumentException("error_code is not an allowed Planner failure code.", nameof(request));
@@ -74,6 +75,7 @@ public sealed class PlannerService(
             run_id = snapshot.Run.Id,
             state = "failed",
             error_code = request.ErrorCode,
+            generation_model = request.GenerationModel,
             occurred_at = now,
         }, JsonOptions);
         var runEvent = new RunEventRecord(

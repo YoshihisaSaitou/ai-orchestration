@@ -11,6 +11,9 @@ public sealed class ModelSearchViewModelTests
         [new("q4", "Q4", [], 4, 8, "fits", true)]);
     private sealed class Client : IModelSearchClient
     {
+        public Task<RunModelHistoryV1[]> ReadModelHistoryAsync(string chatId, CancellationToken token) => throw new NotSupportedException();
+        public Task<RoleModelSettingsV1> ReadRoleModelsAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<RoleModelSettingsV1> SaveRoleModelsAsync(long version, RoleModelsV1 models, CancellationToken token) => throw new NotSupportedException();
         public InstalledModelV1[] Files { get; init; } = [];
         public string? Loaded { get; private set; }
         public Task<InstalledModelV1[]> InstalledAsync(CancellationToken token) => Task.FromResult(Files);

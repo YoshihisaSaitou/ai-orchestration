@@ -51,7 +51,7 @@ public sealed class PlannerRuntimeIntegrationTests
             work.RunId,
             decision.Value.RunVersion,
             "planner-generation-result-v1",
-            "PLANNER_INVALID_OUTPUT");
+            "PLANNER_INVALID_OUTPUT", new("planning.gguf"));
         var failed = await client.CommitWorkerPlanFailureAsync(work.WorkItemId, request);
         var replay = await client.CommitWorkerPlanFailureAsync(
             work.WorkItemId,
@@ -62,6 +62,7 @@ public sealed class PlannerRuntimeIntegrationTests
         var snapshot = await client.GetRunAsync(accepted.RunId);
         Assert.Equal("failed", snapshot.Value.State);
         Assert.Equal("planner_invalid_output", snapshot.Value.CompletionReason);
+        Assert.Equal(new RunFailureV1("planner", "PLANNER_INVALID_OUTPUT", ModelName: "planning.gguf"), snapshot.Value.Failure);
 
         await using var connection = new SqliteConnection(files.ConnectionString);
         await connection.OpenAsync();

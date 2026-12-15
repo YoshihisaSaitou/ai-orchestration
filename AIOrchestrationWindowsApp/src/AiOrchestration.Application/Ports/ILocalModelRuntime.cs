@@ -39,6 +39,12 @@ public sealed record LocalModelGenerationRequest(
     string? JsonSchema,
     DateTimeOffset Deadline)
 {
+    // Local status correlation only. Never included in model input.
+    public string? RunId { get; init; }
+    public string? AgentId { get; init; }
+    public string? AgentName { get; init; }
+    // Set only on the final free-text request after successful consultations.
+    public bool HasAgentAdvice { get; init; }
     public RoleOutputFormat? OutputFormat { get; init; }
 }
 

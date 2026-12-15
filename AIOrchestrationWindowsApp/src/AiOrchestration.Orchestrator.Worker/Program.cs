@@ -29,7 +29,6 @@ var verifierOptions = new VerifierExecutionOptions(
     ReadBool(configuration, "OrchestrationWorker:Verifier:Enabled", false));
 var judgeEnabled = ReadBool(configuration, "OrchestrationWorker:Judge:Enabled", false);
 var judgeModel = configuration["OrchestrationWorker:Judge:ModelId"]?.Trim();
-if (judgeEnabled && string.IsNullOrWhiteSpace(judgeModel)) throw new InvalidOperationException("Judge model is required.");
 var runtimeEnabled = judgeEnabled || generationEnabled || plannerEnabled || criticEnabled;
 
 SwitchableRuntime? runtimeSession = null;
@@ -51,23 +50,11 @@ if (runtimeEnabled)
             criticOptions.ValidateEnabled();
         }
 
-        var enabledModelIds = new[]
-            {
-                generationEnabled ? generationOptions.ModelId : null,
-                plannerEnabled ? plannerOptions.ModelId : null,
-                criticEnabled ? criticOptions.ModelId : null,
-                judgeEnabled ? judgeModel : null,
-            }
-            .Where(value => value is not null)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (enabledModelIds.Length != 1)
-        {
-            throw new InvalidOperationException("All enabled generation roles in one Worker process must use the same explicit Runtime model identifier.");
-        }
-
-        var modelId = enabledModelIds[0]
-            ?? throw new InvalidOperationException("The Worker Runtime model identifier is missing.");
+        var models = WorkerModelAssignments.Resolve(configuration,
+            ("Planner", plannerEnabled, plannerOptions.ModelId),
+            ("Generation", generationEnabled, generationOptions.ModelId),
+            ("Critic", criticEnabled, criticOptions.ModelId),
+            ("Judge", judgeEnabled, judgeModel));
         var credentialDirectory = configuration["OrchestrationWorker:Runtime:CredentialDirectoryPath"];
         if (string.IsNullOrWhiteSpace(credentialDirectory))
         {
@@ -82,8 +69,8 @@ if (runtimeEnabled)
         runtimeSession = new SwitchableRuntime(
             new LlamaCppRuntimeLaunchOptions(
                 configuration["OrchestrationWorker:Runtime:ExecutablePath"] ?? string.Empty,
-                configuration["OrchestrationWorker:Runtime:ModelPath"] ?? string.Empty,
-                modelId,
+                models.InitialPath,
+                models.InitialId,
                 credentialDirectory,
                 ReadInt(configuration, "OrchestrationWorker:Runtime:Port", 18080),
                 ReadInt(configuration, "OrchestrationWorker:Runtime:ContextSize", 2048),
@@ -92,7 +79,8 @@ if (runtimeEnabled)
                 1,
                 TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:ShutdownGraceSeconds", 2))),
             new InstalledModelLibrary(InstalledModelLibrary.DefaultRoot),
-            TimeSpan.FromSeconds(startupSeconds));
+            TimeSpan.FromSeconds(startupSeconds),
+            models);
         await runtimeSession.StartAsync(CancellationToken.None);
         builder.Services.AddSingleton(runtimeSession);
         runtime = runtimeSession;

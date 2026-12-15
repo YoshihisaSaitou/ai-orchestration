@@ -55,6 +55,7 @@ public sealed class CriticReviewService(
         WorkerCriticResultRequestV1 request,
         CancellationToken cancellationToken)
     {
+        request.GenerationModel?.Validate();
         var findings = ValidateAndCanonicalize(workItemId, request);
         var snapshot = await repository.GetCriticReviewSnapshotAsync(workItemId, request.RunId, cancellationToken)
             ?? throw new CriticReviewConflictException("CRITIC_CONTEXT_CONFLICT", "The Critic review context is unavailable.");
@@ -161,6 +162,7 @@ public sealed class CriticReviewService(
                 run_id = snapshot.Run.Id,
                 state = "failed",
                 error_code = snapshot.Run.CompletionReason?.ToUpperInvariant(),
+                generation_model = request.GenerationModel,
                 occurred_at = now,
             }, JsonOptions)
             : JsonSerializer.Serialize(new
@@ -227,6 +229,7 @@ public sealed class CriticReviewService(
         {
             throw new ArgumentException("result_schema_version must be critic-generation-result-v1.", nameof(request));
         }
+        request.GenerationModel?.Validate();
         if (!GenerationFailureReasons.TryGetValue(request.ErrorCode, out var completionReason))
         {
             throw new ArgumentException("error_code is not an allowed Critic generation failure code.", nameof(request));
@@ -250,6 +253,7 @@ public sealed class CriticReviewService(
             run_id = snapshot.Run.Id,
             state = "failed",
             error_code = request.ErrorCode,
+            generation_model = request.GenerationModel,
             occurred_at = now,
         }, JsonOptions);
         var runEvent = new RunEventRecord(

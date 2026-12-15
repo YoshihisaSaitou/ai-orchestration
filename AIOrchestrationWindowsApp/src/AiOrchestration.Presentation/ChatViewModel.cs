@@ -196,10 +196,13 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             if (SetProperty(ref _chatId, value))
             {
+                OnPropertyChanged(nameof(HasChat));
                 RefreshCommands();
             }
         }
     }
+
+    public bool HasChat => ChatId.Length > 0;
 
     public long ChatVersion
     {
@@ -322,8 +325,22 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
     public string RunId
     {
         get => _runId;
-        private set => SetProperty(ref _runId, value);
+        private set
+        {
+            if (SetProperty(ref _runId, value)) RunFailure = string.Empty;
+        }
     }
+
+    private string _runFailure = string.Empty;
+    public string RunFailure
+    {
+        get => _runFailure;
+        private set
+        {
+            if (SetProperty(ref _runFailure, value)) OnPropertyChanged(nameof(HasRunFailure));
+        }
+    }
+    public bool HasRunFailure => RunFailure.Length > 0;
 
     public string RunState
     {
@@ -332,6 +349,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             if (SetProperty(ref _runState, value))
             {
+                if (value != "failed") RunFailure = string.Empty;
                 RunStateLabel = MapStateLabel(value);
                 OnPropertyChanged(nameof(IsRunActive));
                 RefreshCommands();
@@ -1127,6 +1145,9 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
                                 SelectedMessage = null;
                                 ApplyConversationMessages(chat);
                             }
+                            if (next.RunId == RunId && next.State == "failed" && RunState == "failed"
+                                && (next.Failure != null || !HasRunFailure))
+                                RunFailure = RunFailureText.Format(next.Failure);
                             if (next.RunId is not null && next.State is not null && !IsTerminal(next.State))
                             {
                                 runId = next.RunId;
@@ -1223,6 +1244,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         RunId = run.RunId ?? string.Empty;
         RunState = run.State ?? string.Empty;
+        if (RunState == "failed") RunFailure = RunFailureText.Format(run.Failure);
         if (run.RunId is null)
         {
             RunStateLabel = "未実行";
@@ -1287,12 +1309,13 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private void ApplyRunSnapshot(RunSnapshotResponseV1 snapshot)
     {
-        if (_needsRunLookup && !IsTerminal(snapshot.State))
+        if (snapshot.RunId != RunId || (_needsRunLookup && !IsTerminal(snapshot.State)))
         {
             return;
         }
         _needsRunLookup = IsTerminal(snapshot.State);
         RunState = snapshot.State;
+        if (RunState == "failed") RunFailure = RunFailureText.Format(snapshot.Failure);
         StatusMessage = IsTerminal(snapshot.State)
             ? $"Runは{MapStateLabel(snapshot.State)}です。"
             : $"Runの状態: {MapStateLabel(snapshot.State)}";
@@ -1310,7 +1333,14 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             runEvent.Sequence,
             runEvent.EventType,
             DescribeEvent(runEvent)));
-        var phase = TryReadPhase(runEvent.Data);
+        var phase = runEvent.EventType switch
+        {
+            "run.route.selected.v1" => TryReadPhase(runEvent.Data, "run_state"),
+            "run.failed.v1" => "failed",
+            "run.completed.v1" => "completed",
+            "run.cancelled.v1" => "cancelled",
+            _ => TryReadPhase(runEvent.Data)
+        };
         if (phase is not null && (!_needsRunLookup || IsTerminal(phase)))
         {
             _needsRunLookup = IsTerminal(phase);
@@ -1456,12 +1486,13 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         _ => runEvent.EventType,
     };
 
-    private static string? TryReadPhase(string json)
+    private static string? TryReadPhase(string json, string field = "phase")
     {
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("phase", out var phase)
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty(field, out var phase) && phase.ValueKind == JsonValueKind.String
                 ? phase.GetString()
                 : null;
         }

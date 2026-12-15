@@ -18,12 +18,23 @@ public sealed class PlanCommitService(
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    public static WorkerPlanCommitRequestV1 DirectPlan(string workerId, string runId, long version) =>
+        new(workerId, runId, version, "task-plan-v1",
+            [new("direct", "general", "Direct answer", "Answer the original user request.",
+                [], [], ["Address the full request."], "low", 1)]);
+
     public async Task<WorkerPlanCommitResponseV1> CommitAsync(
         string workItemId,
         WorkerPlanCommitRequestV1 request,
         CancellationToken cancellationToken)
     {
         Validate(workItemId, request);
+        var run = await runRepository.GetRunAsync(request.RunId, cancellationToken)
+            ?? throw new ResourceNotFoundException("RUN_NOT_FOUND", "The Run was not found.");
+        if (!run.UsePlanner)
+        {
+            request = DirectPlan(request.WorkerId, request.RunId, request.ExpectedRunVersion);
+        }
         var canonical = CanonicalTaskPlan.Create(
             request.PlanSchemaVersion,
             request.Tasks.Select(Map));
@@ -42,8 +53,6 @@ public sealed class PlanCommitService(
                     task.MaxAttempts)).ToArray()),
             JsonOptions);
         var contentHash = $"sha256:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson))).ToLowerInvariant()}";
-        var run = await runRepository.GetRunAsync(request.RunId, cancellationToken)
-            ?? throw new ResourceNotFoundException("RUN_NOT_FOUND", "The Run was not found.");
         var now = clock.UtcNow;
         if (run.State == RunState.Executing)
         {

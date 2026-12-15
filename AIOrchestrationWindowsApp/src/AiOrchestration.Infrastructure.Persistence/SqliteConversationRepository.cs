@@ -128,8 +128,9 @@ public sealed partial class SqliteConversationRepository(string connectionString
     public async Task<ChatRunContextV1?> ReadChatRunContextAsync(string chatId, CancellationToken cancellationToken)
     {
         // Read the phase and its event cursor in the same SQLite snapshot.
-        const string sql = """
-            select r.id, r.state, coalesce((select max(e.sequence) from app_run_events e where e.run_id = r.id), 0)
+        const string sql = $"""
+            select r.id, r.state, coalesce((select max(e.sequence) from app_run_events e where e.run_id = r.id), 0),
+                   {FailureColumns}, case when f.id is not null then m.models_json end, {FailureModelColumns}
             from app_chats c
             left join app_runs r on r.id = (
                 select candidate.id from app_runs candidate
@@ -138,6 +139,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                          candidate.created_at desc, candidate.id desc
                 limit 1
             )
+            left join app_role_model_settings m on m.version = r.role_model_version
+            {FailureJoin}
             where c.id = @chat_id and c.status = 'active'
             """;
         try
@@ -151,7 +154,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 return null;
             }
             return reader.IsDBNull(0) ? ChatRunContextV1.Empty
-                : new ChatRunContextV1(reader.GetString(0), reader.GetString(1), reader.GetInt64(2));
+                : new ChatRunContextV1(reader.GetString(0), reader.GetString(1), reader.GetInt64(2),
+                    ReadFailure(reader, 3, reader.GetString(1)));
         }
         catch (SqliteException exception)
         {
@@ -517,8 +521,12 @@ public sealed partial class SqliteConversationRepository(string connectionString
                        r.route, r.routing_decision_id,
                        r.completion_reason, r.revision_count, r.max_revisions,
                        r.deadline_at, r.started_at, r.completed_at,
-                       r.created_at, r.updated_at, r.version
+                       r.created_at, r.updated_at, r.version,
+                       coalesce(json_extract(m.models_json, '$.usePlanner'), 1),
+                       coalesce(json_extract(m.models_json, '$.useCritic'), 1),
+                       coalesce(json_extract(m.models_json, '$.useJudge'), 1)
                 from app_runs r
+                left join app_role_model_settings m on m.version = r.role_model_version
                 join app_config_snapshots s on s.id = r.config_snapshot_id
                 where r.id = @run_id
                 """;
@@ -551,7 +559,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 reader.IsDBNull(17) ? null : ParseDate(reader.GetString(17)),
                 ParseDate(reader.GetString(18)),
                 ParseDate(reader.GetString(19)),
-                reader.GetInt64(20));
+                reader.GetInt64(20), reader.GetBoolean(21), reader.GetBoolean(22), reader.GetBoolean(23));
         }
         catch (SqliteException exception)
         {
@@ -707,6 +715,9 @@ public sealed partial class SqliteConversationRepository(string connectionString
     public async Task<RunWorkLease?> TryAcquireRunWorkAsync(
         string workerId,
         IReadOnlyList<string> workTypes,
+        bool supportsRoleModels,
+        bool supportsAgentSelection,
+        bool supportsUserAgents,
         DateTimeOffset acquiredAt,
         DateTimeOffset leaseExpiresAt,
         CancellationToken cancellationToken)
@@ -716,10 +727,31 @@ public sealed partial class SqliteConversationRepository(string connectionString
         {
             const string selectSql = """
                 select w.id, w.work_type, w.run_id, w.payload, w.attempt_count, w.max_attempts,
-                       r.state, r.version
+                       r.state, r.version, m.models_json
                 from ops_work_items w
                 join app_runs r on r.id = w.run_id
+                left join app_role_model_settings m on m.version = r.role_model_version
                 where w.available_at <= @now
+                  and (r.role_model_version is null or (m.version is not null and (
+                      @supports_models = 1 or (@supports_selection = 1 and (
+                          case when json_extract(m.models_json, '$.enabled') = 0
+                          then coalesce(json_extract(m.models_json, '$.singleModel'), 'default') = 'default'
+                          else json_extract(m.models_json, '$.worker') = 'default'
+                              and (json_extract(m.models_json, '$.planner') = 'default' or json_extract(m.models_json, '$.usePlanner') = 0)
+                              and (json_extract(m.models_json, '$.critic') = 'default' or json_extract(m.models_json, '$.useCritic') = 0)
+                              and (json_extract(m.models_json, '$.judge') = 'default' or json_extract(m.models_json, '$.useJudge') = 0)
+                          end
+                      ))
+                  )))
+                  and (w.work_type <> 'run.execute.v1' or not exists (
+                      select 1 from json_each(m.models_json, '$.userAgents') a
+                      where json_extract(a.value, '$.enabled') = 1 and (
+                          @supports_agents = 0 or (@supports_models = 0 and json_extract(m.models_json, '$.enabled') = 1
+                              and json_extract(a.value, '$.model') <> 'default'))))
+                  and (@supports_selection = 1 or (
+                      coalesce(json_extract(m.models_json, '$.usePlanner'), 1) = 1
+                      and coalesce(json_extract(m.models_json, '$.useCritic'), 1) = 1
+                      and coalesce(json_extract(m.models_json, '$.useJudge'), 1) = 1))
                   and w.attempt_count < w.max_attempts
                   and (
                     (@include_execute = 1 and w.work_type = 'run.execute.v1'
@@ -745,8 +777,12 @@ public sealed partial class SqliteConversationRepository(string connectionString
             var maxAttempts = 0;
             var runState = RunState.Accepted;
             long runVersion = 0;
+            string? roleModelsJson;
             await using (var select = CreateCommand(connection, transaction, selectSql))
             {
+                Add(select, "@supports_agents", supportsUserAgents ? 1 : 0);
+                Add(select, "@supports_selection", supportsAgentSelection ? 1 : 0);
+                Add(select, "@supports_models", supportsRoleModels ? 1 : 0);
                 Add(select, "@now", FormatDate(acquiredAt));
                 Add(select, "@include_execute", workTypes.Contains("run.execute.v1", StringComparer.Ordinal) ? 1 : 0);
                 Add(select, "@include_review", workTypes.Contains("run.review.v1", StringComparer.Ordinal) ? 1 : 0);
@@ -766,6 +802,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 maxAttempts = reader.GetInt32(5);
                 runState = ParseRunState(reader.GetString(6));
                 runVersion = reader.GetInt64(7);
+                roleModelsJson = reader.IsDBNull(8) ? null : reader.GetString(8);
             }
 
             const string updateSql = """
@@ -800,7 +837,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 workerId,
                 leaseExpiresAt,
                 runState,
-                runVersion);
+                runVersion,
+                roleModelsJson);
         }, cancellationToken);
         return lease;
     }
@@ -1803,6 +1841,16 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 }
             }
 
+            if (!run.UsePlanner && (readyTask is not null || runningTask is not null))
+            {
+                // Direct tasks use the original request without the plan objective length limit.
+                await using var request = CreateCommand(connection, null, "select public_content from app_messages where id = @id");
+                Add(request, "@id", run.RequestMessageId);
+                var text = (string?)await request.ExecuteScalarAsync(cancellationToken) ?? throw new InvalidDataException();
+                if (readyTask is not null) readyTask = readyTask with { Objective = text };
+                if (runningTask is not null) runningTask = runningTask with { Objective = text };
+            }
+
             return new TaskAttemptAcquisitionSnapshot(run, leaseExpiresAt, runningAttempt, runningTask, readyTask);
         }
         catch (SqliteException exception)
@@ -2003,6 +2051,20 @@ public sealed partial class SqliteConversationRepository(string connectionString
         {
             await EnsureRunWorkLeaseAsync(connection, transaction, workItemId, workerId, commit.Task.RunId, now, cancellationToken);
             await EnsureExecutingRunVersionAsync(connection, transaction, commit.Task.RunId, commit.ExpectedRunVersion, cancellationToken);
+            if (commit.FailedRole is { } role && role != "worker")
+            {
+                await using var check = CreateCommand(connection, transaction, """
+                    select 1 from app_runs r
+                    join app_role_model_settings m on m.version = r.role_model_version
+                    join json_each(m.models_json, '$.userAgents') a
+                    where r.id = @run and json_extract(a.value, '$.enabled') = 1
+                      and json_extract(a.value, '$.id') = @role
+                    """);
+                Add(check, "@run", commit.Task.RunId);
+                Add(check, "@role", role);
+                if (await check.ExecuteScalarAsync(cancellationToken) == null)
+                    throw new AiOrchestration.Application.Runs.TaskResultSchemaException("Role not enabled for this Run.");
+            }
             const string attemptSql = """
                 update app_task_attempts
                 set state = @state, lease_owner = null, lease_expires_at = null,
@@ -2643,7 +2705,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 join app_runs r on r.id = w.run_id
                 join app_answer_candidates c on c.run_id = r.id
                 join app_task_attempts a on a.id = c.source_attempt_id
-                join app_critic_reviews cr on cr.run_id = r.id and cr.answer_candidate_id = c.id
+                left join app_critic_reviews cr on cr.run_id = r.id and cr.answer_candidate_id = c.id
                 where w.id = @work_item_id and w.run_id = @run_id
                 """;
             string? workType = null;
@@ -2669,8 +2731,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 candidate = new VerificationCandidateData(
                     reader.GetString(4), reader.GetString(5), reader.GetString(6),
                     reader.GetString(7), reader.GetString(8), reader.GetString(9));
-                sourceReviewId = reader.GetString(10);
-                sourceReviewDecision = reader.GetString(11);
+                sourceReviewId = reader.IsDBNull(10) ? null : reader.GetString(10);
+                sourceReviewDecision = reader.IsDBNull(11) ? null : reader.GetString(11);
             }
 
             const string batchSql = """
@@ -2701,8 +2763,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 leaseOwner,
                 leaseExpiresAt,
                 candidate!,
-                sourceReviewId!,
-                sourceReviewDecision!,
+                sourceReviewId,
+                sourceReviewDecision,
                 persisted);
         }
         catch (SqliteException exception)
@@ -2725,7 +2787,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 from ops_work_items w
                 join app_runs r on r.id = w.run_id
                 join app_answer_candidates c on c.run_id = r.id
-                join app_critic_reviews cr on cr.run_id = r.id and cr.answer_candidate_id = c.id
+                left join app_critic_reviews cr on cr.run_id = r.id and cr.answer_candidate_id = c.id
                 where w.id = @work_item_id
                   and w.work_type = 'run.verify.v1'
                   and w.run_id = @run_id
@@ -2733,8 +2795,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                   and r.version = @expected_version
                   and c.id = @candidate_id
                   and c.public_output_hash = @candidate_hash
-                  and cr.id = @review_id
-                  and cr.decision = 'accepted'
+                  and ((cr.id = @review_id and cr.decision = 'accepted' and @skip_review = 0)
+                    or (@skip_review = 1 and @review_id is null and cr.id is null))
                 """;
             await using (var context = CreateCommand(connection, transaction, contextSql))
             {
@@ -2743,6 +2805,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 Add(context, "@expected_version", commit.ExpectedRunVersion);
                 Add(context, "@candidate_id", commit.ExpectedCandidateId);
                 Add(context, "@candidate_hash", commit.ExpectedCandidateOutputHash);
+                Add(context, "@skip_review", commit.Run.UseCritic ? 0 : 1);
                 Add(context, "@review_id", commit.ExpectedSourceReviewId);
                 if (Convert.ToInt64(await context.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) != 1)
                 {
@@ -2758,15 +2821,21 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 throw new ArgumentException("The verification commit must contain one matching Claim and result.", nameof(commit));
             }
 
-            await InsertWorkItemAsync(connection, transaction, commit.NextWorkItem, cancellationToken);
+            if (commit.NextWorkItem is not null)
+            {
+                await InsertWorkItemAsync(connection, transaction, commit.NextWorkItem, cancellationToken);
+            }
 
             const string runSql = """
                 update app_runs
-                set state = 'judging', updated_at = @updated_at, version = @new_version
+                set state = @state, completion_reason = @reason, completed_at = @completed_at, updated_at = @updated_at, version = @new_version
                 where id = @run_id and state = 'verifying' and version = @expected_version
                 """;
             await using (var runCommand = CreateCommand(connection, transaction, runSql))
             {
+                Add(runCommand, "@state", FormatRunState(commit.Run.State));
+                Add(runCommand, "@reason", commit.Run.CompletionReason);
+                Add(runCommand, "@completed_at", commit.Run.CompletedAt is { } at ? FormatDate(at) : null);
                 Add(runCommand, "@updated_at", FormatDate(commit.Run.UpdatedAt));
                 Add(runCommand, "@new_version", commit.Run.Version);
                 Add(runCommand, "@run_id", commit.Run.Id);
@@ -2867,6 +2936,16 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 Add(verification, "@verified_at", FormatDate(item.VerifiedAt));
                 Add(verification, "@verifier_version", item.VerifierVersion);
                 await verification.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            if (!commit.Run.UseJudge && commit.Run.State == RunState.Completed)
+            {
+                await using var publish = CreateCommand(connection, transaction, PublishAnswerSql);
+                Add(publish, "@run", commit.Run.Id);
+                Add(publish, "@message", $"msg_{Guid.CreateVersion7():N}");
+                Add(publish, "@body", commit.Claims.Single().Text);
+                Add(publish, "@now", FormatDate(commit.Run.UpdatedAt));
+                await publish.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await InsertMatchingEventsAsync(
@@ -3111,17 +3190,18 @@ public sealed partial class SqliteConversationRepository(string connectionString
         RunExecution run,
         CancellationToken cancellationToken)
     {
-        const string sql = """
+        const string sql = $"""
             insert into app_runs(
                 id, project_id, chat_id, chat_branch_id, request_message_id,
                 system_prompt_version_id, reasoning_mode, state, route, completion_reason,
                 config_snapshot_id, routing_decision_id, revision_count, max_revisions,
-                deadline_at, started_at, completed_at, created_at, updated_at, version)
+                deadline_at, started_at, completed_at, created_at, updated_at, version, role_model_version)
             values (
                 @id, @project_id, @chat_id, @branch_id, @message_id,
                 @prompt_id, @reasoning_mode, @state, null, @completion_reason,
                 @config_id, null, @revision_count, @max_revisions,
-                @deadline_at, @started_at, @completed_at, @created_at, @updated_at, @version)
+                @deadline_at, @started_at, @completed_at, @created_at, @updated_at, @version,
+                (select run_version from ({EffectiveRolesSql})))
             """;
         await using var command = CreateCommand(connection, transaction, sql);
         Add(command, "@id", run.Id);

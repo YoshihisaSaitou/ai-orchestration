@@ -10,6 +10,23 @@ public sealed record RunAcceptedResponseV1(
     [property: JsonPropertyName("branch_id")] string BranchId,
     [property: JsonPropertyName("chat_version")] long ChatVersion);
 
+public sealed record RunFailureV1(string Role, string Code, string? AgentName = null, int? AttemptNumber = null,
+    [property: JsonPropertyName("modelName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ModelName = null);
+
+// Absent means legacy. An explicit null filename means no session was identified.
+public sealed record GenerationModelV1([property: JsonPropertyName("fileName")] string? FileName)
+{
+    public static bool ValidFileName(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 255
+        && name is not ("." or "..") && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && !name.Any(c => char.IsControl(c) || c is '/' or '\\' or ':' or '\u2028' or '\u2029');
+
+    public void Validate()
+    {
+        if (FileName != null && !ValidFileName(FileName))
+            throw new ArgumentException("Invalid generation model filename.");
+    }
+}
+
 public sealed record RunSnapshotResponseV1(
     [property: JsonPropertyName("run_id")] string RunId,
     [property: JsonPropertyName("project_id")] string ProjectId,
@@ -23,7 +40,8 @@ public sealed record RunSnapshotResponseV1(
     [property: JsonPropertyName("completion_reason")] string? CompletionReason,
     [property: JsonPropertyName("created_at")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("updated_at")] DateTimeOffset UpdatedAt,
-    [property: JsonPropertyName("version")] long Version);
+    [property: JsonPropertyName("version")] long Version,
+    [property: JsonPropertyName("failure"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunFailureV1? Failure = null);
 
 public sealed record RunEventV1(
     long Sequence,
@@ -33,7 +51,10 @@ public sealed record RunEventV1(
 public sealed record WorkerLeaseRequestV1(
     [property: JsonPropertyName("worker_id")] string WorkerId,
     [property: JsonPropertyName("lease_duration_seconds")] int LeaseDurationSeconds,
-    [property: JsonPropertyName("work_types")] IReadOnlyList<string>? WorkTypes = null);
+    [property: JsonPropertyName("work_types")] IReadOnlyList<string>? WorkTypes = null,
+    [property: JsonPropertyName("supports_role_models")] bool SupportsRoleModels = false,
+    [property: JsonPropertyName("supports_agent_selection")] bool SupportsAgentSelection = false,
+    [property: JsonPropertyName("supports_user_agents")] bool SupportsUserAgents = false);
 
 public sealed record WorkerAcquireResponseV1(
     [property: JsonPropertyName("work_item")] WorkerWorkItemV1? WorkItem);
@@ -47,7 +68,9 @@ public sealed record WorkerWorkItemV1(
     [property: JsonPropertyName("max_attempts")] int MaxAttempts,
     [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt,
     [property: JsonPropertyName("run_state")] string RunState,
-    [property: JsonPropertyName("run_version")] long RunVersion);
+    [property: JsonPropertyName("run_version")] long RunVersion,
+    [property: JsonPropertyName("role_models"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    Models.RoleModelsV1? RoleModels = null);
 
 public sealed record WorkerRoutingRequestV1(
     [property: JsonPropertyName("worker_id")] string WorkerId,
@@ -119,7 +142,8 @@ public sealed record WorkerPlanFailureRequestV1(
     [property: JsonPropertyName("run_id")] string RunId,
     [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
     [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
-    [property: JsonPropertyName("error_code")] string ErrorCode);
+    [property: JsonPropertyName("error_code")] string ErrorCode,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 
 public sealed record WorkerPlanFailureResponseV1(
     [property: JsonPropertyName("run_state")] string RunState,
@@ -164,7 +188,9 @@ public sealed record WorkerTaskCompleteRequestV1(
     [property: JsonPropertyName("prompt_template_version")] string? PromptTemplateVersion = null,
     [property: JsonPropertyName("public_output")] string? PublicOutput = null,
     [property: JsonPropertyName("finish_reason")] string? FinishReason = null,
-    [property: JsonPropertyName("usage")] WorkerTaskUsageV1? Usage = null);
+    [property: JsonPropertyName("usage")] WorkerTaskUsageV1? Usage = null,
+    [property: JsonPropertyName("failed_role"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FailedRole = null,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 
 public sealed record WorkerTaskUsageV1(
     [property: JsonPropertyName("input_tokens")] int InputTokens,
@@ -180,7 +206,9 @@ public sealed record WorkerTaskCompleteResponseV1(
     [property: JsonPropertyName("task_version")] long TaskVersion,
     [property: JsonPropertyName("completion_hash")] string CompletionHash,
     [property: JsonPropertyName("newly_ready_task_ids")] IReadOnlyList<string> NewlyReadyTaskIds,
-    [property: JsonPropertyName("public_output_hash")] string? PublicOutputHash = null);
+    [property: JsonPropertyName("public_output_hash")] string? PublicOutputHash = null,
+    [property: JsonPropertyName("failed_role"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FailedRole = null,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 
 public sealed record WorkerRunOutcomeRequestV1(
     [property: JsonPropertyName("worker_id")] string WorkerId,
@@ -235,7 +263,8 @@ public sealed record WorkerCriticResultRequestV1(
     [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
     [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
     [property: JsonPropertyName("decision")] string Decision,
-    [property: JsonPropertyName("findings")] IReadOnlyList<WorkerCriticFindingV1> Findings);
+    [property: JsonPropertyName("findings")] IReadOnlyList<WorkerCriticFindingV1> Findings,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 
 public sealed record WorkerCriticResultResponseV1(
     [property: JsonPropertyName("review_id")] string ReviewId,
@@ -254,7 +283,8 @@ public sealed record WorkerCriticFailureRequestV1(
     [property: JsonPropertyName("run_id")] string RunId,
     [property: JsonPropertyName("expected_run_version")] long ExpectedRunVersion,
     [property: JsonPropertyName("result_schema_version")] string ResultSchemaVersion,
-    [property: JsonPropertyName("error_code")] string ErrorCode);
+    [property: JsonPropertyName("error_code")] string ErrorCode,
+    [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel = null);
 
 public sealed record WorkerCriticFailureResponseV1(
     [property: JsonPropertyName("run_state")] string RunState,
@@ -275,7 +305,7 @@ public sealed record WorkerVerifierContextResponseV1(
     [property: JsonPropertyName("answer_candidate_id")] string AnswerCandidateId,
     [property: JsonPropertyName("answer_candidate_output_hash")] string AnswerCandidateOutputHash,
     [property: JsonPropertyName("candidate_text")] string CandidateText,
-    [property: JsonPropertyName("source_review_id")] string SourceReviewId);
+    [property: JsonPropertyName("source_review_id")] string? SourceReviewId);
 
 public sealed record WorkerVerificationClaimV1(
     [property: JsonPropertyName("claim_key")] string ClaimKey,
@@ -301,6 +331,6 @@ public sealed record WorkerVerifierResultResponseV1(
     [property: JsonPropertyName("run_state")] string RunState,
     [property: JsonPropertyName("run_version")] long RunVersion,
     [property: JsonPropertyName("work_item_state")] string WorkItemState,
-    [property: JsonPropertyName("next_work_item_id")] string NextWorkItemId,
-    [property: JsonPropertyName("next_work_type")] string NextWorkType,
+    [property: JsonPropertyName("next_work_item_id")] string? NextWorkItemId,
+    [property: JsonPropertyName("next_work_type")] string? NextWorkType,
     [property: JsonPropertyName("status_counts")] IReadOnlyDictionary<string, int> StatusCounts);

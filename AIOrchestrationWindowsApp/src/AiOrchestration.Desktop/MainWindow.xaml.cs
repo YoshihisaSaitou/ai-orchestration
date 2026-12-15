@@ -26,17 +26,63 @@ public sealed partial class MainWindow : Window
     {
         _catalogConnection = catalogConnection;
         CurrentModel = new(readStatus);
+        RoleSummary = new(async token => await _catalogConnection(token), CurrentModel);
         ViewModel = new ChatViewModel(connectionFactory, new DispatcherQueueUiDispatcher(DispatcherQueue));
         InitializeComponent();
         WindowIcon.Apply(AppWindow);
         ConfigureFolderTree();
         Workspace.Loaded += StartStatusMonitor;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        RoleSummary.PropertyChanged += OnInlineEditorChanged;
         Closed += OnClosed;
     }
 
     public ChatViewModel ViewModel { get; }
     public CurrentModelViewModel CurrentModel { get; }
+    public ChatRoleSummaryViewModel RoleSummary { get; }
+
+    private void OnInlineEditorChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(ChatRoleSummaryViewModel.Editor)) return;
+        // A recycled ComboBox can push its old selection into the next two-way binding.
+        InlineRoles.Child = RoleSummary.Editor is { } editor ? new ContentPresenter
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            ContentTemplate = (DataTemplate)Workspace.Resources["InlineRoleEditor"],
+            Content = editor
+        } : null;
+    }
+
+    private async void EditInlineRoles(object sender, RoutedEventArgs args) =>
+        await RoleSummary.BeginEditAsync();
+
+    private async void SaveInlineRoles(object sender, RoutedEventArgs args)
+    {
+        var chatId = ViewModel.ChatId;
+        if (await RoleSummary.SaveEditAsync() && ViewModel.ChatId == chatId && !RoleSummary.IsEditing)
+            EditRolesButton.Focus(FocusState.Programmatic);
+    }
+
+    private void CancelInlineRoles(object sender, RoutedEventArgs args)
+    {
+        RoleSummary.CancelEdit();
+        EditRolesButton.Focus(FocusState.Programmatic);
+    }
+
+    private async void ReloadInlineRoles(object sender, RoutedEventArgs args)
+    {
+        if (RoleSummary.Editor is { } editor) await editor.ReloadAsync();
+    }
+
+    private async void RefreshRoleSummary(object sender, RoutedEventArgs args)
+    {
+        var token = _statusLifetime.Token;
+        try
+        {
+            await Task.WhenAll(RoleSummary.RefreshAsync(ViewModel.ChatId), CurrentModel.RefreshAsync(token));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
 
     private async void StartStatusMonitor(object sender, RoutedEventArgs args)
     {
@@ -47,12 +93,77 @@ public sealed partial class MainWindow : Window
             await CurrentModel.MonitorAsync(lifetime);
     }
 
+    private async void OpenModelHistory(object sender, RoutedEventArgs args)
+    {
+        var chatId = ViewModel.ChatId;
+        if (chatId.Length == 0) return;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_statusLifetime.Token);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Workspace.XamlRoot,
+            Title = "モデル履歴",
+            CloseButtonText = "閉じる",
+            Content = "履歴を読み込んでいます…"
+        };
+        dialog.Closed += (_, _) => lifetime.Cancel();
+        var shown = dialog.ShowAsync();
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(8));
+            var api = await _catalogConnection(deadline.Token);
+            var runs = await api.ReadModelHistoryAsync(chatId, deadline.Token);
+            if (lifetime.IsCancellationRequested) return;
+            if (ViewModel.ChatId != chatId) dialog.Hide();
+            else dialog.Content = runs.Length == 0 ? "このチャットにはまだ実行履歴がありません。" : CreateModelHistoryList(runs);
+        }
+        catch (Exception)
+        {
+            if (!lifetime.IsCancellationRequested)
+                dialog.Content = "モデル履歴を取得できません。Hostとの接続を確認して、もう一度開いてください。";
+        }
+        await shown;
+    }
+
+    private ListView CreateModelHistoryList(IReadOnlyList<AiOrchestration.Contracts.Models.RunModelHistoryV1> runs)
+    {
+        var list = new ListView
+        {
+            ItemsSource = runs.Select(ModelHistoryItem.FromRun).ToArray(),
+            SelectionMode = ListViewSelectionMode.None,
+            ItemTemplate = (DataTemplate)Workspace.Resources["ModelHistoryEntry"],
+            MaxHeight = Math.Clamp(Workspace.ActualHeight - 210, 120, 520),
+            MaxWidth = 460
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, "実行ごとの使用モデル");
+        return list;
+    }
+
+    private async void OpenRoleModels(object sender, RoutedEventArgs args) => await ShowRoleModelsAsync();
+
+    private async void OpenChatRoles(object sender, RoutedEventArgs args)
+    {
+        if (ViewModel.HasChat) await ShowRoleModelsAsync(ViewModel.ChatId, ViewModel.ActiveChatTitle);
+    }
+
+    private async Task ShowRoleModelsAsync(string? chatId = null, string? chatTitle = null)
+    {
+        using var editor = new RoleModelsViewModel(async token => await _catalogConnection(token), chatId, chatTitle, CurrentModel);
+        var dialog = new RoleModelsDialog(editor) { XamlRoot = Workspace.XamlRoot };
+        await dialog.ShowAsync();
+        await RoleSummary.RefreshAsync(ViewModel.ChatId);
+    }
+
     private void OpenModelSearch(object sender, RoutedEventArgs args)
     {
         if (_modelSearch == null)
         {
             _modelSearch = new ModelSearchWindow(_catalogConnection, CurrentModel);
-            _modelSearch.Closed += (_, _) => _modelSearch = null;
+            _modelSearch.Closed += async (_, _) =>
+            {
+                _modelSearch = null;
+                await RoleSummary.RefreshAsync(ViewModel.ChatId);
+            };
         }
         _modelSearch.Activate();
     }
@@ -237,9 +348,12 @@ public sealed partial class MainWindow : Window
                 SelectActiveHistoryItem();
                 break;
             case nameof(ChatViewModel.RunId):
+            case nameof(ChatViewModel.RunState):
+                CurrentModel.TrackRun(ViewModel.IsRunActive ? ViewModel.RunId : "", ViewModel.RunState);
                 RunMetadata.Visibility = string.IsNullOrEmpty(ViewModel.RunId) ? Visibility.Collapsed : Visibility.Visible;
                 break;
             case nameof(ChatViewModel.ChatId):
+                _ = RoleSummary.RefreshAsync(ViewModel.ChatId);
                 SelectActiveHistoryItem();
                 CreateFlyout.Hide();
                 IdFlyout.Hide();
@@ -280,6 +394,8 @@ public sealed partial class MainWindow : Window
         EndFolderDrag();
         _statusLifetime.Cancel();
         _statusLifetime.Dispose();
+        RoleSummary.PropertyChanged -= OnInlineEditorChanged;
+        RoleSummary.Dispose();
         _modelSearch?.Close();
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _ = ViewModel.DisposeAsync().AsTask();

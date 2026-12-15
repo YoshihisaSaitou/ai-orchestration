@@ -124,7 +124,7 @@ public sealed class PlannerGenerationExecutor(
             LocalModelReasoningMode.ModelDefault,
             options.MaxOutputTokens,
             null,
-            deadline) { OutputFormat = RoleOutputFormat.Planner };
+            deadline) { RunId = context.RunId, OutputFormat = RoleOutputFormat.Planner };
         await foreach (var item in runtime.GenerateAsync(request, cancellationToken))
         {
             switch (item.Type)

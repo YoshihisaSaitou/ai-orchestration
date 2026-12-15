@@ -22,6 +22,8 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
     private const int MaximumFrameBytes = 1024 * 1024;
     private const int MaximumProbeBytes = 1024 * 1024;
     private const int MaximumPublicOutputCharacters = 1000000;
+    private const int MaximumAdviserReasoningTokens = 32;
+    private const int MaximumAdvisedWorkerReasoningTokens = 64;
     private const int MaximumPlannerReasoningTokens = 32;
     private const int MaximumCriticReasoningTokens = 64;
     private static readonly TimeSpan MaximumGenerationDuration = TimeSpan.FromMinutes(30);
@@ -328,6 +330,12 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
                 RoleOutputFormat.Judge => halfBudget,
                 _ => throw new ArgumentOutOfRangeException(nameof(request)),
             };
+        }
+        else if (_options.UseManagedRoleFormats && (request.AgentId != null || request.HasAgentAdvice))
+        {
+            // The advisers and the answer writer share a deadline. Reserve time for usable text.
+            int limit = request.AgentId != null ? MaximumAdviserReasoningTokens : MaximumAdvisedWorkerReasoningTokens;
+            body["reasoning_budget_tokens"] = Math.Min(limit, request.MaxOutputTokens / 2);
         }
 
         return JsonSerializer.Serialize(body, JsonOptions);

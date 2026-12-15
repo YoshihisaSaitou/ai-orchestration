@@ -1,7 +1,7 @@
 work_item_id: ao-app-icon-020
 summary: "Create an app icon for AI Orchestration on Windows"
-status: awaiting_human
-current_phase: human_verification
+status: done
+current_phase: done
 current_role: human
 
 bootstrap:
@@ -40,7 +40,7 @@ phase_tasks:
   implementation: [{id: IMP-002, status: complete, description: 'Replace ribbon with the user-supplied JPEG icon across all sizes'}]
   review: [{id: REV-002, status: complete, description: 'Check references, fallback, scope and accessibility'}]
   test: [{id: TEST-002, status: complete, description: 'Verify resources and regression suite'}]
-  human_verification: [{id: HUM-001, status: pending, description: 'Judge mark and Windows presentation per T-ICON-03'}]
+  human_verification: [{id: HUM-001, status: complete, description: 'Judge mark and Windows presentation per T-ICON-03'}]
 
 findings: []
 defects: []
@@ -80,7 +80,7 @@ implementation_evidence:
     - 'Debug solution passed with zero warnings. Desktop tests 72 passed. Unsigned Release MSIX passed, symbols warning for mspdbcmf.exe.'
     - 'PowerShell LockBits comparison to original JPEG, all 1484806 opaque master pixels identical. Output and embedded EXE checks passed. No source changes requiring formatting.'
   transition_matrix_refs: []
-  known_limitations: ['No persistent transitions or changes to permissions, input, state, lifecycle or data. Live Windows shell and signed installation not tested.']
+  known_limitations: ['No persistent transitions or changes to permissions, input, state, lifecycle or data. Signed installation not tested. Visual approval scope is recorded below.']
 
 previous_iteration:
   result: 'IMP-001, REV-001, TEST-001 passed for ribbon artwork (310 passed, 5 skipped). Human requested the attached image instead. Prior visual and build evidence does not apply to this revision.'
@@ -94,7 +94,7 @@ review_evidence:
   checks:
     - 'AC-ICON-01: both window constructors refer to the packaged application-relative ICO. Extracted Debug EXE icon shows the new artwork.'
     - 'AC-ICON-02: manifest, Content and decorative Raw sidebar image use Brand resources. Wide logo preserves aspect. No changes to state, dependencies, permissions, focus or error handling.'
-    - 'AC-ICON-03: exact original details preserved in master, fine orbit lines less visible at 16px. Live shell review pending.'
+    - 'AC-ICON-03: exact original details preserved in master, fine orbit lines less visible at 16px. Human review followed the Debug launch (see human_evidence).'
 
 test_evidence:
   build_identity: '1de7c64 + IMP-002. Debug EXE SHA256 FEC662E249B1288A9D5F89EA03662D3059AE3C4E9534053FDB7E083454111BBC. Unsigned MSIX SHA256 400A39EFA191010D8D8865B38DB3B66CF05FD430121CF5021098C092450DDDDC.'
@@ -105,25 +105,29 @@ test_evidence:
     - 'AC-ICON-03 / T-ICON-03 preview pass. AIOrchestrationWindowsApp/artifacts/icon020-check.png on white and dark gray at 16,20,24,32,40,48,64. Fine orbit details less distinct at 16.'
     - 'dotnet test AIOrchestrationWindowsApp.slnx --configuration Debug --no-build --no-restore -m:1 -p:OutputPath=bin/Icon020Debug/'
     - '310 passed, 0 failed, 5 unrelated opt-in runtime and remote model tests skipped. No new state, inputs, permissions, operations or installation behavior.'
-  mandatory_not_run: ['T-ICON-03 live Windows shell and both windows, scaling, restart and high contrast. No signed installation.']
+  mandatory_not_run: []
+  limitations: ['The human reported overall visual acceptance. Individual shell surfaces, scaling, high contrast and restart were not itemized. No signed installation was tested.']
 
 human_evidence:
-  release_candidate: null
-  environments: []
-  measurements: []
-  decision: null
-  approver: null
-  approved_at: null
-  rationale: null
+  release_candidate: 'IMP-002 bin/Icon020Debug/AiOrchestration.Desktop.exe SHA256 FEC662E249B1288A9D5F89EA03662D3059AE3C4E9534053FDB7E083454111BBC'
+  environments: ['Local Windows 11 x64 desktop, unpackaged Debug build']
+  measurements:
+    - 'Start-Process launched the application. AI Orchestration responded and was brought to the foreground.'
+    - 'Get-FileHash confirmed the tested executable hash and all 20 Brand assets matched the launched build at approval (HEAD 28adb73).'
+    - 'AC-ICON-03 / T-ICON-03: human accepted the displayed icon. Specific display modes and individual surfaces were not reported separately.'
+  decision: Approve
+  approver: user
+  approved_at: '2026-12-13'
+  rationale: 'After the app was opened for visual verification, the user confirmed: 人間が問題無いのを確認しました'
   prior_decision: 'Request implementation changes. Use the icon in the supplied JPEG. FR-ICON-001 and the application behavior remain unchanged.'
 
 handoff:
-  from_role: test
-  to_role: human
+  from_role: human
+  to_role: null
   gate_result: pass
-  evidence_refs: *docs
-  unresolved: ['Human owner: visual acceptance of T-ICON-03']
-  first_next_action: "Verify taskbar, Start and both windows at 100% and 200% including high contrast, then judge the supplied design."
+  evidence_refs: [test_evidence, human_evidence]
+  unresolved: []
+  first_next_action: null
 
 progress_reporting:
-  current: "Replacement icon built and tested. Awaiting human visual verification."
+  current: "Done. The user approved the replacement app icon after the Windows launch."

@@ -115,6 +115,10 @@ public sealed class RunExecution
 
     public long Version { get; private set; }
 
+    public bool UsePlanner { get; private init; } = true;
+    public bool UseCritic { get; private init; } = true;
+    public bool UseJudge { get; private init; } = true;
+
     public bool IsTerminal => State is RunState.Completed or RunState.Failed or RunState.Cancelled;
 
     public static RunExecution Create(
@@ -172,7 +176,10 @@ public sealed class RunExecution
         DateTimeOffset? completedAt,
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt,
-        long version) => new(
+        long version,
+        bool usePlanner = true,
+        bool useCritic = true,
+        bool useJudge = true) => new(
             id,
             projectId,
             chatId,
@@ -193,7 +200,7 @@ public sealed class RunExecution
             completedAt,
             createdAt,
             updatedAt,
-            version);
+            version) { UsePlanner = usePlanner, UseCritic = useCritic, UseJudge = useJudge };
 
     public void Cancel(DateTimeOffset cancelledAt)
     {
@@ -268,6 +275,31 @@ public sealed class RunExecution
         CompletionReason = completionReason;
         CompletedAt = timestamp;
         UpdatedAt = timestamp;
+        Version++;
+    }
+
+    public void StartVerificationWithoutCritic(DateTimeOffset now)
+    {
+        if (State != RunState.Executing || UseCritic)
+        {
+            throw new InvalidOperationException("This Run cannot skip Critic.");
+        }
+
+        State = RunState.Verifying;
+        UpdatedAt = now.ToUniversalTime();
+        Version++;
+    }
+
+    public void CompleteWithoutJudge(bool accepted, DateTimeOffset now)
+    {
+        if (State != RunState.Verifying || UseJudge)
+        {
+            throw new InvalidOperationException("This Run cannot skip Judge.");
+        }
+
+        State = accepted ? RunState.Completed : RunState.Failed;
+        CompletionReason = accepted ? "judge_skipped" : "verification_failed";
+        CompletedAt = UpdatedAt = now.ToUniversalTime();
         Version++;
     }
 
@@ -449,7 +481,8 @@ public sealed record RunWorkLease(
     string WorkerId,
     DateTimeOffset LeaseExpiresAt,
     RunState RunState,
-    long RunVersion);
+    long RunVersion,
+    string? RoleModelsJson = null);
 
 public sealed record RunStartTransaction(
     ConfigSnapshot ConfigSnapshot,

@@ -59,9 +59,21 @@ public sealed class VerifierService(
         EnsureActiveContext(snapshot, request.WorkerId, request.ExpectedRunVersion, clock.UtcNow);
         var now = clock.UtcNow;
         var expectedVersion = snapshot.Run.Version;
-        snapshot.Run.CompleteVerification(now);
+        if (snapshot.Run.UseJudge)
+        {
+            snapshot.Run.CompleteVerification(now);
+        }
+        else
+        {
+            if (claims[0] != DeterministicVerifierExecutor.Verify(snapshot.Candidate.PublicOutput))
+            {
+                throw new VerificationResultSchemaException("Verification does not match the candidate.");
+            }
+            snapshot.Run.CompleteWithoutJudge(claims[0].Status is "verified" or "not_run", now);
+        }
+        var phase = snapshot.Run.State.ToString().ToLowerInvariant();
         var batchId = idGenerator.NewId("vbt");
-        var nextWork = new WorkItem(
+        var nextWork = snapshot.Run.UseJudge ? new WorkItem(
             idGenerator.NewId("wrk"),
             "run.judge.v1",
             snapshot.Run.Id,
@@ -76,7 +88,7 @@ public sealed class VerifierService(
             now,
             3,
             now,
-            now);
+            now) : null;
         var counts = AllStatuses.ToDictionary(
             status => status,
             status => claims.Count(item => item.Status == status),
@@ -84,11 +96,11 @@ public sealed class VerifierService(
         var response = new WorkerVerifierResultResponseV1(
             batchId,
             verificationHash,
-            "judging",
+            phase,
             snapshot.Run.Version,
             "completed",
-            nextWork.Id,
-            nextWork.WorkType,
+            nextWork?.Id,
+            nextWork?.WorkType,
             counts);
         var batch = new VerificationBatchData(
             batchId,
@@ -103,7 +115,7 @@ public sealed class VerifierService(
             DeterministicVerifierExecutor.VerifierVersion,
             verificationHash,
             JsonSerializer.Serialize(response, JsonOptions),
-            nextWork.Id,
+            nextWork?.Id,
             now);
         var persistedClaims = claims.Select(item => new ClaimData(
             idGenerator.NewId("clm"),
@@ -136,10 +148,10 @@ public sealed class VerifierService(
         var phasePayload = JsonSerializer.Serialize(new
         {
             run_id = snapshot.Run.Id,
-            phase = "judging",
+            phase,
             occurred_at = now,
         }, JsonOptions);
-        var types = new[] { "verification.completed.v1", "run.phase.changed.v1" };
+        var types = new[] { "verification.completed.v1", snapshot.Run.UseJudge ? "run.phase.changed.v1" : $"run.{phase}.v1" };
         var payloads = new[] { verificationPayload, phasePayload };
         var events = types.Select((type, index) => new RunEventRecord(
             idGenerator.NewId("evt"), snapshot.Run.Id, 0, type, 1, payloads[index], "public", now)).ToArray();
@@ -241,7 +253,7 @@ public sealed class VerifierService(
         }
         if (snapshot.Run.State != RunState.Verifying
             || snapshot.Run.Version != expectedRunVersion
-            || snapshot.SourceReviewDecision != "accepted")
+            || (snapshot.Run.UseCritic ? snapshot.SourceReviewDecision != "accepted" : snapshot.SourceReviewId is not null))
         {
             throw new VerificationConflictException("VERIFICATION_CONTEXT_CONFLICT", "The Run cannot accept a verification result from its current context.");
         }

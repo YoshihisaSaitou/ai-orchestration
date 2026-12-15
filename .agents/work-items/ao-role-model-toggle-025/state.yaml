@@ -1,0 +1,137 @@
+work_item_id: ao-role-model-toggle-025
+summary: "役割別モデルを利用するかどうかをGUIから選択する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-022]
+acceptance_criteria:
+  - AC-SW-1 Toggle GUI assignments with Save and Cancel, retain selections and restore across restart.
+  - AC-SW-2 Off omits overrides for subsequent Runs only. Existing snapshots and history stay intact.
+  - AC-SW-3 Legacy defaults on. Retain unavailable existing IDs only when off. Reject stale writes, invalid IDs and unavailable activation.
+test_ids: [T-SW-1, T-SW-2, T-SW-3, T-SW-REGRESSION, T-SW-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "Additive JSON and GUI toggle with existing snapshot mechanism. No schema change."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: [Worker launch assignments still apply when off, Previous clients saving without enabled select legacy on semantics]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-025, status: complete, description: Implement and test toggle}]
+  review: [{id: REV-025, status: complete, description: Audit activation and compatibility}]
+  test: [{id: TEST-025, status: complete, description: Run full regression and UI checks}]
+  human_verification: [{id: HUMAN-025, status: pending, description: Validate toggle and actual model choice}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - .agents/work-items/ao-role-model-toggle-025/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/RoleToggle/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/RoleToggle/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/RoleToggle/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Toggle025Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Toggle025Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  test_results:
+    - "Locked restore, solution build and isolated WinUI build passed. Zero build errors or warnings. Whitespace check passed."
+    - "24 targeted tests passed (6 Desktop and 18 integration). Missing-file off/on, concurrent updates, legacy defaults, real GGUF switch, restart and Run snapshots."
+    - "Isolated native RoleModels dialog save, disable, reopen, re-enable and keyboard targets passed."
+  transition_matrix_refs:
+    - "GUI loaded -> edit switch and assignments -> cancel/reload discards, save checks version, conflict retains draft, off locks pickers but leaves switch usable."
+    - "Host single writer appends JSON and effective override marker in the same guarded transaction. Missing flag true. Off keeps selections and no marker. Reactivation verifies files."
+    - "Run insertion takes active version only. Existing leases, history and pending Runs retain previous snapshot across changes and restart."
+  known_limitations: [Off restores Worker launch policy including any fixed per-role launch overrides, Prior app still running]
+
+review_evidence:
+  reviewed_revision: "28adb73 + existing work + ao-role-model-toggle-025. SHA256 prefixes for changed source/docs B08B15083B3EDAB9, Desktop 1A60BD808CCF1140, Worker 162898F1CE0868E1, bundled Host 18ADFB0719BB387D"
+  documentation_checked: *docs
+  findings: []
+  recommendation: "Pass to Test. No actionable findings in separate specification-based review by the same agent."
+  checks:
+    - "AC-SW-1 Reviewed toggle binding and notifications, picker and reset guards, busy, cancel, reload, missing model and reopening. Native test exercised primary Save and retained selections."
+    - "AC-SW-2 Same transaction writes effective marker and JSON. Run insert reads marker, acquisition joins immutable version, no assigned roles for disabled snapshots. No Worker execution, history or schema changes."
+    - "AC-SW-3 Existing authentication and If-Match used. Disabled requests validate syntax and only skip availability for unchanged slots. Atomic condition guards concurrent change after read. Legacy JSON on and old Host support absent. Reviewed seven docs."
+
+test_evidence:
+  build_identity: "28adb73 + existing work + ao-role-model-toggle-025. SHA256 prefixes for changed source/docs B08B15083B3EDAB9, Desktop 1A60BD808CCF1140, Worker 162898F1CE0868E1, bundled Host 18ADFB0719BB387D"
+  environment: ["2026-12-13 JST 21:31 onward. Codex Test role, Windows x64 .NET SDK 10.0.400 Debug", "AO_TEST_STATUS_SERVER llama-b10715 CPU, AO_TEST_STATUS_GGUF Qwen2.5 0.5B Q4_K_M and AO_TEST_SWITCH_GGUF 1.5B Q4_K_M. Functional checks on isolated Host, test DBs and WinUI fixture."]
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/RoleToggle/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Toggle025Native/AiOrchestration.Desktop.exe
+  results:
+    - "T-SW-1 AC-SW-1 PASS save, cancel, disable, reload, restore, native WinUI labels, keyboard targets, four pickers and saved values."
+    - "T-SW-2 AC-SW-2 PASS enabled pending Run retained assignments through disable and restart. Disabled Run assigned no overrides even after reactivation. Subsequent Run recovered original IDs and prior usage history unchanged."
+    - "T-SW-3 AC-SW-3 PASS initial legacy JSON, previous Host, unavailable model preservation, stale writes, invalid IDs and reactivation validation."
+    - "T-SW-REGRESSION FR-AGT-022 PASS 332 passed, 0 failed. Three unrelated opt-in tests skipped for Hub metadata, CDN and separate CORS. Native rerun passed, hashes and whitespace verified."
+    - "T-SW-HUMAN NOT RUN pending usability verification in actual owner environment."
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Debug bin/RoleToggle hashes in test_evidence.build_identity"
+  environments: ["2026-12-13 JST Windows x64. Switched ModelHistory processes to the verified RoleToggle build for T-SW-HUMAN."]
+  measurements:
+    - "No active Runs before shutdown. Previous Desktop closed normally. Prior Worker, child runtime and Host stopped. Verified build hashes before launch."
+    - "New Desktop responding. Host healthy and ready, schema 17 integrity ok. Desktop and Worker both connected to Host. Runtime loaded gemma-4-E4B_q4_0-it.gguf. Role settings GET supportsToggle true and enabled true. No assignment writes or new chat submitted."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [test_evidence, review_evidence, implementation_evidence, documentation]
+  unresolved: ["Human owner to assess toggle wording and actual model choice. Updated processes running with existing settings."]
+  first_next_action: "Compare a new request while disabled with a request after restoring assignments. Check readability and history."
+
+progress_reporting:
+  current: "Updated Desktop, Host and Worker started and connections verified. Awaiting human usability confirmation."

@@ -1,0 +1,130 @@
+work_item_id: ao-role-models-021
+summary: "同一Workerプロセスの生成役割ごとに異なるローカルモデルを利用可能にする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/dotnet-winui.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-018, FR-MDL-012]
+acceptance_criteria: [AC-RM-1, AC-RM-2, AC-RM-3, AC-RM-4]
+test_ids: [T-RM-1, T-RM-2, T-RM-3, T-RM-4]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+  reason: "Replace shared-ID restriction with fixed per-role files, document manual selection, lifecycle and tests. No schema or DTO changes."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: ["Loading time consumes generation deadlines. Quality and memory depend on operator-approved local models."]
+decisions: ["Sequential authenticated single-slot reuse per model ID. Role paths pin selection. Legacy selection is unchanged."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-021, status: complete, description: "Resolve files, switch sessions, cover errors and compatibility"}]
+  review: [{id: REV-021, status: complete, description: "Check assignments, leases, status, failure and cleanup"}]
+  test: [{id: TEST-021, status: complete, description: "Full solution and local model checks"}]
+  human_verification: [{id: HUM-021, status: pending, description: "Evaluate configuration, actual response and switching latency"}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - .agents/work-items/ao-role-models-021/state.yaml
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/RuntimeStatusReporter.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/WorkerModelAssignments.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerModelAssignmentTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+  commands:
+    - "dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 (parallel exited 1 without diagnostics, -m:1 passed)"
+    - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false"
+    - 'dotnet test tests/AiOrchestration.Integration.Tests -c Debug -m:1 -p:UseSharedCompilation=false --no-restore --filter FullyQualifiedName~WorkerModelAssignmentTests (sandbox ACL denied, 2 pass, live blocked; repeated with --no-build as current user, 3 pass)'
+    - 'dotnet test tests/AiOrchestration.Integration.Tests -c Debug -m:1 --no-restore --no-build --filter "FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests"'
+    - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
+  test_results: ["Locked restore and solution build passed (0 warnings/errors). Focused real and simulated tests 13/13 passed including cancellation, concurrency, invalid file recovery and saved selection. Diff check passed."]
+  transition_matrix_refs: ["docs/detailed-design.md 13.4.3", "Same ID reuses, change stops then probes, failure leaves no session, later request reloads. Worker serializes streams. Host transaction and lease authority unchanged."]
+  known_limitations: ["One resident model. Requires explicit operator-approved files. Model quality and UI latency not evaluated."]
+
+review_evidence:
+  reviewed_revision: "28adb73 + ao-role-models-021, content B07D990A459ADF44, Debug Worker SHA256 0E377EC6C944BAC651AD60DD67354A26F6221DA6C315F2C93CB753C52693CA15"
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass_to_test
+  checks:
+    - "Separate review pass by same agent. AC-RM-1 checked enabled-only ordering, ID validation, local path deduplication, parsed guide JSON."
+    - "AC-RM-2 checked four executors pass configured ID, verified alias and authenticated probe agree. No new references or lock drift."
+    - "AC-RM-3 gate spans stream, release in finally, lease renewal covers launch, cleanup precedes replacement. No fallback or new persistent writes."
+    - "AC-RM-4 fixed selection bypass, status identity and sequence protection, legacy restoration and rollback reviewed. No DTO, UI, schema or routing policy change."
+
+test_evidence:
+  build_identity: "28adb73 + ao-role-models-021, content B07D990A459ADF44, Debug Worker SHA256 0E377EC6C944BAC651AD60DD67354A26F6221DA6C315F2C93CB753C52693CA15"
+  environment:
+    - "2026-12-13 15:09 JST, Codex test pass, Windows x64 build 26300, .NET SDK 10.0.400, Windows App SDK 2.4.0, SDK BuildTools 10.0.28000.2526"
+    - "Intel family 6 model 140, 8 logical CPUs, ~32 GiB available to .NET, CPU only, no GPU measurements. Loopback authenticated llama.cpp b10715 CPU x64, context 512, 2 threads, concurrency 1."
+    - "AO_TEST_STATUS_SERVER=llama-server.exe SHA256 4C8B887E04FAC2E6A4A1597006952464579C70D0A21C88BBFDF43B43917F16AC"
+    - "AO_TEST_STATUS_GGUF=qwen2.5-0.5b-instruct-q4_k_m.gguf SHA256 74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB"
+    - "AO_TEST_SWITCH_GGUF=qwen2.5-1.5b-instruct-q4_k_m.gguf SHA256 6A1A2EB6D15622BF3C96857206351BA97E1AF16C30D7A74EE38970E434E9407E"
+  command: "dotnet test AIOrchestrationWindowsApp.slnx -c Debug -p:Platform=x64 --no-build --no-restore -m:1"
+  results:
+    - "Pass 315, fail 0, skipped 3. Application 19, CLI 12, contract 1, desktop 72, domain 25, integration 185, security 1."
+    - "T-RM-1 / AC-RM-1 pass. Settings resolution and invalid input tests. Debug Worker with Planner=plan and Judge=judge sharing only Runtime:ModelPath exited 1 before work without file path disclosure."
+    - "T-RM-2 / AC-RM-2 pass. Native stream completion on both actual files, checked identities, reuse and stopping before replacement."
+    - "T-RM-3 / AC-RM-3 pass. Waiting cancellation leaves active stream intact, expired/unknown requests refused, invalid GGUF leaves no session, next plan regenerates."
+    - "T-RM-4 / AC-RM-4 pass. Pinned model ignores saved choice, legacy restart retains it. Runtime status and model selection regression tests passed."
+  exclusions:
+    - "Not Run optional external Hub metadata and CDN transfer tests, explicit opt-in supervisor CORS test. No changes to these integrations."
+    - "Existing local files, no download or installation. Model provenance, quality, peak RAM and full multi-role chat latency not assessed. UI, schema and packaging changes out of scope."
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "28adb73 + ao-role-models-021, content B07D990A459ADF44, Debug Worker SHA256 0E377EC6C944BAC651AD60DD67354A26F6221DA6C315F2C93CB753C52693CA15"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: *docs
+  unresolved: []
+  first_next_action: "Confirm role configuration, response quality and switching latency in a representative chat, then record a human decision"
+
+progress_reporting:
+  current: "TEST-021 passed. Awaiting human verification and final approval."

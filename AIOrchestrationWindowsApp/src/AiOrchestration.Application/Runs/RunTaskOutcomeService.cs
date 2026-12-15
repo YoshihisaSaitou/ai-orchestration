@@ -91,7 +91,15 @@ public sealed class RunTaskOutcomeService(
 
         var now = clock.UtcNow;
         var expectedVersion = snapshot.Run.Version;
-        snapshot.Run.StartCriticizing(now);
+        if (snapshot.Run.UseCritic)
+        {
+            snapshot.Run.StartCriticizing(now);
+        }
+        else
+        {
+            snapshot.Run.StartVerificationWithoutCritic(now);
+        }
+        var phase = snapshot.Run.UseCritic ? "criticizing" : "verifying";
         var candidate = new AnswerCandidateData(
             idGenerator.NewId("ans"),
             snapshot.Run.Id,
@@ -103,7 +111,7 @@ public sealed class RunTaskOutcomeService(
             now);
         var hash = CreateHash(snapshot, "review_pending", sourceAttempt.Id);
         var response = new WorkerRunOutcomeResponseV1(
-            "criticizing",
+            phase,
             snapshot.Run.Version,
             "completed",
             hash,
@@ -112,7 +120,7 @@ public sealed class RunTaskOutcomeService(
         var outcome = CreateOutcome(workItemId, request, "review_pending", hash, candidate.Id, response, now);
         var reviewWork = new WorkItem(
             idGenerator.NewId("wrk"),
-            "run.review.v1",
+            snapshot.Run.UseCritic ? "run.review.v1" : "run.verify.v1",
             snapshot.Run.Id,
             0,
             "queued",
@@ -132,7 +140,7 @@ public sealed class RunTaskOutcomeService(
                 public_output_hash = candidate.PublicOutputHash,
                 occurred_at = now,
             }, JsonOptions),
-            JsonSerializer.Serialize(new { run_id = snapshot.Run.Id, phase = "criticizing", occurred_at = now }, JsonOptions),
+            JsonSerializer.Serialize(new { run_id = snapshot.Run.Id, phase, occurred_at = now }, JsonOptions),
         };
         var types = new[] { "answer.candidate.created.v1", "run.phase.changed.v1" };
         var events = CreateEvents(snapshot.Run.Id, types, payloads, now);

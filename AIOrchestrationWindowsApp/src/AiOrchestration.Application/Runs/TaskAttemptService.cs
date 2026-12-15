@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AiOrchestration.Application.Common;
 using AiOrchestration.Application.Ports;
+using AiOrchestration.Contracts.Models;
 using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Domain.Orchestration;
 
@@ -218,7 +219,9 @@ public sealed class TaskAttemptService(
             task.Version,
             completionHash,
             newlyReady.Select(item => item.Id).ToArray(),
-            result.PublicOutputHash);
+            result.PublicOutputHash,
+            request.FailedRole,
+            request.GenerationModel);
         var responseJson = JsonSerializer.Serialize(response, JsonOptions);
         var attempt = snapshot.Attempt with
         {
@@ -273,7 +276,8 @@ public sealed class TaskAttemptService(
                     snapshot.Attempt.Version,
                     newlyReady,
                     events,
-                    outbox),
+                    outbox,
+                    request.FailedRole),
                 cancellationToken);
         }
         catch (TaskAttemptConflictException)
@@ -298,6 +302,17 @@ public sealed class TaskAttemptService(
         if (request.Outcome is not ("succeeded" or "failed"))
         {
             throw new TaskResultSchemaException("The Task result schema or outcome is invalid.");
+        }
+
+        if (request.GenerationModel is { } model && (request.FailedRole == null
+            || (model.FileName != null && !GenerationModelV1.ValidFileName(model.FileName))))
+            throw new TaskResultSchemaException("Invalid model for failed generation.");
+
+        if (request.FailedRole is { } role && (request.Outcome != "failed"
+            || request.ResultSchemaVersion != "task-generation-result-v1"
+            || (role != "worker" && !UserAgentV1.ValidId(role))))
+        {
+            throw new TaskResultSchemaException("Invalid failed role for this result.");
         }
 
         if (request.ResultSchemaVersion == "task-result-v1")
@@ -400,7 +415,9 @@ public sealed class TaskAttemptService(
             request.PromptTemplateVersion!,
             request.PublicOutput,
             request.FinishReason,
-            usage);
+            usage,
+            request.FailedRole,
+            request.GenerationModel);
         var publicOutputHash = request.PublicOutput is null ? null : HashText(request.PublicOutput);
         return new CanonicalTaskResult(
             request.Outcome,
@@ -519,7 +536,9 @@ public sealed class TaskAttemptService(
         [property: JsonPropertyName("prompt_template_version")] string PromptTemplateVersion,
         [property: JsonPropertyName("public_output")] string? PublicOutput,
         [property: JsonPropertyName("finish_reason")] string? FinishReason,
-        [property: JsonPropertyName("usage")] CanonicalTaskUsageV1? Usage);
+        [property: JsonPropertyName("usage")] CanonicalTaskUsageV1? Usage,
+        [property: JsonPropertyName("failed_role"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FailedRole,
+        [property: JsonPropertyName("generation_model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GenerationModelV1? GenerationModel);
 
     private sealed record CanonicalTaskUsageV1(
         [property: JsonPropertyName("input_tokens")] int InputTokens,

@@ -831,7 +831,7 @@ public sealed class WorkerQueueApiTests
                 criticizing.RunId,
                 reviewWork.RunVersion,
                 "critic-generation-result-v1",
-                "CRITIC_INVALID_OUTPUT");
+                "CRITIC_INVALID_OUTPUT", new("review.gguf"));
 
             committed = (await client.CommitWorkerCriticFailureAsync(reviewWork.WorkItemId, request)).Value;
             var replay = (await client.CommitWorkerCriticFailureAsync(reviewWork.WorkItemId, request)).Value;
@@ -839,6 +839,7 @@ public sealed class WorkerQueueApiTests
             Assert.Equal("failed", committed.RunState);
             Assert.Equal("failed", committed.WorkItemState);
             Assert.Equal("CRITIC_INVALID_OUTPUT", committed.ErrorCode);
+            Assert.Equal("review.gguf", (await client.GetRunAsync(criticizing.RunId)).Value.Failure?.ModelName);
 
             var changed = await Assert.ThrowsAsync<LocalApiException>(() =>
                 client.CommitWorkerCriticFailureAsync(
@@ -1189,6 +1190,8 @@ public sealed class WorkerQueueApiTests
 
         Assert.Equal("failed", committed.Value.RunState);
         Assert.Equal("revision_limit_exhausted", committed.Value.CompletionReason);
+        Assert.Equal(new RunFailureV1("critic", "REVISION_LIMIT_EXHAUSTED"),
+            (await client.GetRunAsync(criticizing.RunId)).Value.Failure);
         Assert.Null(committed.Value.NextWorkItemId);
         var persisted = await ReadCriticReviewSnapshotAsync(database.ConnectionString, criticizing.RunId);
         Assert.Equal(("failed", "revision_limit_exhausted"), (persisted.RunState, persisted.CompletionReason));
@@ -1229,6 +1232,8 @@ public sealed class WorkerQueueApiTests
         Assert.Equal("failed", persisted.ExecuteWorkState);
         Assert.Equal("failed", persisted.RunState);
         Assert.Equal(["failed", "cancelled"], persisted.TaskStates);
+        Assert.Equal(new RunFailureV1("worker", "MODEL_TIMEOUT", AttemptNumber: 1),
+            (await client.GetRunAsync(execution.RunId)).Value.Failure);
     }
 
     [Fact]

@@ -37,6 +37,18 @@ The first Critic consumer follows the same prompt-constrained boundary: it reads
 
 For the application-owned llama.cpp runtime, the adapter validates the Critic's logical messages and size limits before serializing them. Some GGUF chat templates require alternating user and assistant turns. For initial and repair requests, consecutive Critic messages from the same user or assistant role are serialized as a single turn, with their complete texts in order separated by blank lines. System instructions retain their own role. The schema, deadline, validation and publication rules apply to both requests.
 
+### Fixed role assignments (FR-AGT-018)
+
+A Worker may now use different explicit model IDs for Planner, Generation, Critic and Judge in sequence. The matching-ID restriction above applies to reuse of a live session. Switching identities requires stopping the owned child, rotating credentials, and probing the replacement on the same loopback port. There is at most one live model per Worker. Explicit per-role files take precedence over saved interactive selections.
+
+The Desktop switch (FR-AGT-022) retains inactive selections. When off, a single installed model (FR-AGT-025) can be applied to every enabled AI role in a Run. The default leaves the prior launch or shared model policy in effect. The Host expands the assignment without altering the shared runtime selection. Previously assigned Runs keep their original settings. An explicit Desktop assignment (FR-AGT-019) overrides the corresponding launch assignment for a Run. Only an installed library identity may be supplied. The Worker verifies the files locally and applies the same one-session and authentication rules. On return to an unassigned role, the launch or shared selection remains authoritative.
+
+For FR-AGT-027 the Worker reports only the base file names of effective role defaults in the existing status channel. The launch assignments and successful shared selection remain authoritative across temporary Run-specific loads. Neither a live session nor historical usage identifies a default. No changes to selection persistence or runtime execution are required.
+
+FR-AGT-024 resolves a chat override or the current shared settings in the Host at Run creation. The Worker consumes the frozen assignment through the existing lease contract. Chat overrides do not change the shared runtime selection.
+
+FR-AGT-023 independently controls whether the Planner, Critic and Judge execute. A skipped agent never invokes the runtime. Worker generation and deterministic verification remain required. Selection is frozen for each Run independently of the model switch.
+
 ## Consequences
 
 The managed llama.cpp adapter includes a per-request `reasoning_budget_tokens` limit for the Judge's structured generation. This reserves part of the existing total token budget for the score object on thinking models. The model retains its default reasoning mode. Private tokens are discarded at the adapter boundary.
@@ -48,6 +60,12 @@ Managed Planner and Critic requests bound private reasoning to reduce the wait f
 - Loopback is necessary but not sufficient: application-owned Runtime processes require per-launch Bearer authentication, restrictive CORS, current-user ACLs, and lifecycle ownership.
 - Mock adapters may verify orchestration contracts but are not real-model quality, compatibility, or performance evidence.
 - Responses-style APIs, native Runtime APIs, WSL2 bridging, built-in Runtime packaging, and Runtime-specific Reasoning/VLM mappings require separate compatibility evidence or a later ADR.
+
+### User-defined agents (FR-AGT-030)
+
+Each enabled agent runs once per generation attempt on the same local adapter, sequentially before the answer. The worker default or the selected installation uses the existing session gate and deadline. Only bounded text advice is passed as untrusted data to the answer model. No new runtime, permissions or fallback are introduced.
+
+On managed llama.cpp, private reasoning can exhaust the adviser's 256-token allowance before it returns any text. For each adviser request set `reasoning_budget_tokens` to the lesser of 32 and half its output allowance rounded down. Keep the advice free-form, preserve the overall deadline and reject empty output. The advisers share at most 256 tokens, with at most 128 per enabled adviser, so that extra calls leave time for the answer. When the writer receives advice, cap its private reasoning at 64 tokens or half its configured output allowance rounded down, whichever is smaller. Its overall output limit and the shared deadline do not change. Requests without advice retain their normal generation settings.
 
 ## Rejected alternatives
 

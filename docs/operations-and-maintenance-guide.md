@@ -631,25 +631,28 @@ OpenAI互換Adapterの診断では、Base URLがIP literalの`127.0.0.1`また�
 
 #### 17.4.2 Explicit Worker generation and Verifier configuration
 
-Task Worker生成、Planner生成、Critic生成はすべて既定OFFである。Operatorが承認済みRuntime/Model fileを用意した場合だけ、Worker Processへ次の.NET Configuration Key（Environment variableでは`:`を`__`へ置換）を明示する。
+Task Worker生成、Planner生成、Critic生成、Judge生成はすべて既定OFFである。Operatorが承認済みRuntime/Model fileを用意した場合だけ、Worker Processへ次の.NET Configuration Key（Environment variableでは`:`を`__`へ置換）を明示する。
 
 | Key | Required/default | Constraint |
 |---|---|---|
-| `OrchestrationWorker:Generation:Enabled` | `false` | `true`の場合だけSupervisorを起動する |
+| `OrchestrationWorker:Generation:Enabled` | `false` | `true`の場合にタスクの回答を生成する |
 | `OrchestrationWorker:Generation:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
 | `OrchestrationWorker:Generation:MaxOutputTokens` | `2048` | 1..8192 |
 | `OrchestrationWorker:Generation:TimeoutSeconds` | `120` | 1..300 |
 | `OrchestrationWorker:Planner:Enabled` | `false` | `true`の場合だけ`planning` RunでPlannerを呼ぶ |
-| `OrchestrationWorker:Planner:ModelId` | Enabled時必須 | 1..200文字、Control characterなし。Task生成もEnabledなら同一Model ID必須 |
+| `OrchestrationWorker:Planner:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
 | `OrchestrationWorker:Planner:MaxOutputTokens` | `4096` | 1..8192 |
 | `OrchestrationWorker:Planner:TimeoutSeconds` | `120` | 初回と最大1回の修復を含む1..300秒の総Deadline |
 | `OrchestrationWorker:Critic:Enabled` | `false` | `true`の場合だけ`run.review.v1`を取得してCriticを呼ぶ |
-| `OrchestrationWorker:Critic:ModelId` | Enabled時必須 | 1..200文字、Control characterなし。同一Processの他生成RoleもEnabledなら同一Model ID必須 |
+| `OrchestrationWorker:Critic:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
 | `OrchestrationWorker:Critic:MaxOutputTokens` | `2048` | 1..8192 |
 | `OrchestrationWorker:Critic:TimeoutSeconds` | `120` | 初回と最大1回の修復を含む1..300秒の総Deadline |
 | `OrchestrationWorker:Verifier:Enabled` | `false` | `true`の場合だけ決定論的Verifierが`run.verify.v1`を取得する。Model Runtime、Network、任意Commandは開始しない |
 | `OrchestrationWorker:Runtime:ExecutablePath` | Enabled時必須 | 承認済み`llama-server`の絶対File path |
-| `OrchestrationWorker:Runtime:ModelPath` | Enabled時必須 | 検証済みModelの絶対File path |
+| `OrchestrationWorker:Judge:Enabled` | `false` | Judgeを有効化 |
+| `OrchestrationWorker:Judge:ModelId` | Enabled時必須 | 1..200文字、Control characterなし |
+| `OrchestrationWorker:<役割>:ModelPath` | 任意 | Planner、Generation、Critic、Judgeに指定できる検証済みローカルGGUFの絶対パス |
+| `OrchestrationWorker:Runtime:ModelPath` | 個別パスのないIDに必須 | 共通の検証済みModelの絶対File path |
 | `OrchestrationWorker:Runtime:CredentialDirectoryPath` | Current-user LOCALAPPDATA既定 | Current-user保護Key file directory |
 | `OrchestrationWorker:Runtime:Port` | `18080` | 1024..65535、IPv4 loopback bindのみ |
 | `OrchestrationWorker:Runtime:ContextSize` | `2048` | Supervisor検証範囲内 |
@@ -657,7 +660,85 @@ Task Worker生成、Planner生成、Critic生成はすべて既定OFFである�
 | `OrchestrationWorker:Runtime:StartupTimeoutSeconds` | `30` | 1..300 |
 | `OrchestrationWorker:Runtime:ShutdownGraceSeconds` | `2` | 0..30 |
 
-Task/Planner/CriticのいずれかをEnabledにした場合はSupervisorが1つのProcess/key fileを所有し、認証済みProbeが成功してからWorker Queueを開始する。同一Processで有効なTask/Planner/Critic生成は同一Model IDを使用する。VerifierだけのEnabledではSupervisorを起動せず、Model/Network/Command設定を要求しない。設定不正、Process開始失敗、Probe timeoutではworkを取得せずWorkerを終了Code 1で停止し、Key値・Prompt・出力・Pathを標準Errorへ出さない。Critic=falseのWorkerは`run.review.v1`、Verifier=falseのWorkerは`run.verify.v1`を取得しない。それぞれだけを有効化した専用Processは対応workだけを取得できる。
+#### 「Runは失敗です」と表示されたとき（FR-AGT-031）
+
+失敗箇所に、その担当が使用したモデルのファイル名も表示します（FR-AGT-032）。例えば「自作・校正　使用モデル　model.gguf」とあれば、校正担当がそのファイルで生成したときの失敗です。生成前に止まった場合や古い記録で候補を絞れない場合は「モデル名不明」、AIを使わず検証するVerifierは「モデル不使用」と表示します。
+
+送信欄の上で、失敗した担当、理由とエラーコードを確認できます。以前の実行はチャットの「モデル履歴」を開き、失敗した日時の項目を確認します。例えば「自作・校正」で MODEL_TIMEOUT が出た場合は、処理が制限時間内に終わらなかったことを示します。依頼や担当への指示を短くするか、担当を減らして再送してください。MODEL_INVALID_OUTPUT は利用できる出力を得られなかったことを示します。更新前の実行などで担当を区別できない場合はその旨を表示します。
+
+#### 実行後に使用モデルを確認する（FR-AGT-021）
+
+会話を選び、チャット名の横の「モデル履歴」を開きます。実行日時と結果ごとに、各役割で応答のあったモデルを確認できます。同じ役割で同じモデルを複数回使った場合は1件にまとめます。既存の履歴はモデル設定を変更しても変わりません。更新前の実行や、読み込み失敗・通信断・キャンセルなどで記録できなかった処理にはモデル名が出ません。実行中の最新情報は履歴を開き直すと更新されます。初回起動前にDBをバックアップし、旧版に戻す際は移行前のバックアップを使ってください。
+
+#### チャット中の担当AIを確認する（FR-AGT-020）
+
+チャット上部のProfileの下に、担当する役割と生成中のモデルのファイル名が表示されます。「モデル準備中」は切替や読み込みの段階です。「モデル未確認」は待機中や通信途絶などで現在のモデルを確認できない状態です。Verifierはプログラムによる検証です。短い処理は更新の間に終わることがあります。実行終了後はWorker全体の「利用中モデル」に戻ります。表示には更新版のDesktop・Host・Workerを使用してください。
+
+#### チャットで次回のAI設定を確認する（FR-AGT-026、FR-AGT-027）
+
+チャットを選ぶと、タイトルの下に「次回のAI」として共通設定か個別設定か、使用する役割とモデル、省略する役割が表示されます。既定の場合も「モデル名（既定）」の形で、役割別の起動設定または選択中の共通モデルが表示されます。「既定（モデル名未確認）」の場合はHost・Workerが更新版で起動しているか確認してください。接続やモデル変更の反映には数秒かかります。Verifierはモデルを使わずに検証します。長い一覧はスクロールできます。ほかの画面で変更した場合や取得に失敗した場合は右側の更新ボタンで読み直せます。処理中の担当は実行表示、過去の実績は「モデル履歴」で確認してください。
+
+#### 自作エージェントを追加する（FR-AGT-030）
+
+1. 全体で使う場合は共通のAI設定を開きます。今のチャットだけで使う場合はチャットのAI設定を開き、共通設定の継承を外します。
+2. 「自作エージェント」の「追加」を押し、名前と指示を入力します。例えば「校正担当」に「文章の曖昧な箇所を指摘してください」、「読者代表」に「初心者が迷う点を挙げてください」と設定し、両方にチェックを入れて保存します。最大4件です。指示はローカルの設定履歴に残るため、秘密情報は入力しないでください。
+3. 「次回のAI」で確認します。「編集」で利用する担当やモデルを変更できます。単一モデルは自作担当にも適用されます。名前・指示の変更や削除はAI設定から行います。
+4. 送信すると、各担当が順番に助言し、Workerがまとめて回答します。助言の原文は表示しません。実行中の表示とモデル履歴で実際の担当とモデルを確認できます。
+
+Gemmaなどで内部推論が生成枠を使い切る問題を抑えるため、更新版Workerは自作担当の助言とその後の回答に出力枠を確保します。複数の担当で助言用の枠を分けるため、担当ごとに一つの観点を指定すると効果的です。更新前に失敗した依頼は自動で再実行されません。更新後に改めて送信してください。
+
+担当を増やすと処理時間と入力が増え、期限やコンテキスト上限に達する場合があります。その場合は担当数や依頼の長さを減らしてください。移行020の適用前に既存のバックアップ手順に従い、Desktop・Host・Workerは揃えて更新してください。未対応Workerは自作担当を含む実行を取得できません。
+
+#### 「次回のAI」で役割とモデルを変更する（FR-AGT-029）
+
+チャットを選んで「次回のAI」の右にある「編集」を押します。計画（Planner）、批評（Critic）、最終判定（Judge）のチェックを外すと、その処理を省略できます。「役割別モデル」をオンにすると役割ごとに、オフにすると有効なAIで使うモデルを一つ選べます。回答生成（Worker）と検証（Verifier）は必須です。
+
+「保存」後に送る依頼から、このチャットだけに反映されます。共通設定を継承中でも、その値をもとに個別設定が作られます。共通設定に戻す場合は「AI設定」で「共通設定を使う」をオンにして保存してください。「キャンセル」、チャット切替、「再読み込み」で未保存の変更は破棄されます。競合したときは再読み込みしてから選び直してください。
+
+#### AI設定で既定のモデルを確認する（FR-AGT-028）
+
+チャットの「AI設定」とサイドバーの「役割別モデル」では、「既定の設定」の下に次回使用する予定のファイル名が表示されます。「役割別モデルを使用」がオフでも、既定のモデルが役割ごとに異なる場合は、使用する役割とモデル名をまとめて確認できます。「モデル名未確認」と出た場合はHostとWorkerの接続を確認してください。表示されたモデル名は、既定のまま保存しても固定されません。
+
+#### チャット別にAIを選ぶ（FR-AGT-024）
+
+チャットを開き、見出しの「AI設定」で「共通設定を使う」をオフにする。利用する役割をチェックし、役割ごとに指定するときは「役割別モデルを使用」をオンにし、1つのモデルを使うときはオフにして選ぶ。「保存」後、そのチャットの次の依頼から適用される。個別の設定を解除するには「共通設定を使う」をオンにして保存する。左側の「役割別モデル」は継承中の全チャットの共通設定を変更する。更新前にDBをバックアップし、Desktop・Host・Workerを同じ版に更新する。
+
+#### 使用するAIの役割を選ぶ（FR-AGT-023）
+
+更新前にDBをバックアップし、Desktop・Host・Workerを同じ更新版にします。「役割別モデル」で計画（Planner）・批評（Critic）・最終判定（Judge）のチェックを外すと、そのAI処理を省略します。「保存」後の新しい依頼に反映されます。回答生成（Worker）とプログラム検証（Verifier）は常に実行経路に残ります。役割別モデルの一括スイッチをオフにしても、役割のチェックは変更できます。
+
+Plannerを外すと依頼を分割せずに回答します。Criticを外すと批評を行いません。Judgeを外すと検証後のAIによる採否判定を省略します。検証対象外の通常の文章も公開されます。矛盾や検証エラーでは公開しません。実行後は「モデル履歴」で省略設定と実際の使用モデルを確認できます。
+
+#### 画面で役割別モデルを設定する（FR-AGT-019）
+
+1. Desktop、同梱Host、Workerを同じ更新版で起動する。既存DBの更新前にバックアップを取る。
+2. サイドバーの「モデル検索」で必要なGGUF本体を保存する。「役割別モデル」を開き、「役割別モデルを使用」をオンにして、計画・回答生成・批評・最終判定の各欄でモデルを選ぶ。同じモデルを複数の役割に指定できる。
+3. 「保存」を押す。共通設定を継承中のチャットで、次の依頼から有効になる。実際の読込はその役割の実行時に行う。「利用中モデル」は現在ロード中のモデルを示す。指定しても停止中のWorkerや無効な役割は起動しない。
+4. 「既定の設定」はWorkerの起動設定または従来の共通選択を使用する。「すべて既定に戻す」の後に保存すると全指定を解除できる。保存せず閉じると変更を破棄する。
+
+有効なすべてのAIで同じモデルを使うには「役割別モデルを使用」をオフにし、「使用するモデル」で保存済みのモデルを選んで保存します（FR-AGT-025）。「既定の設定」を選ぶと従来の起動設定または共通モデルに戻ります。役割のチェックはそのまま有効です。選択内容は残るので、再びオンにして保存すると同じ割り当てを使えます。処理中の依頼と履歴は変わりません。初期値はオンです。
+
+保存の競合時は再読込して選び直す。ファイル消失時は再導入するか別のモデルへ変更する。指定済みの依頼が進まない場合は更新版Workerの起動を確認する。Verifierはモデルを使わない。
+
+#### 役割別モデルの設定例（FR-AGT-018）
+
+既存のRuntime設定（ExecutablePath、Port等）に次の例を組み合わせる。ファイルは事前に用意し、実際のパスに置き換える。起動プロファイルの環境変数はJSONより優先されるため、同じキーを変更するか `dotnet run --no-launch-profile` を使う。
+
+```json
+{
+  "OrchestrationWorker": {
+    "Planner":    { "Enabled": true, "ModelId": "plan", "ModelPath": "D:\\Models\\plan.gguf" },
+    "Generation": { "Enabled": true, "ModelId": "write", "ModelPath": "D:\\Models\\write.gguf" },
+    "Critic":     { "Enabled": true, "ModelId": "review", "ModelPath": "D:\\Models\\review.gguf" },
+    "Verifier":   { "Enabled": true },
+    "Judge":      { "Enabled": true, "ModelId": "review" }
+  }
+}
+```
+
+同じIDの役割はファイルを共有する。この例ではJudgeもreview.ggufを使う。別のIDには別のファイルを指定する。個別パスのないIDにはRuntimeの共通パスが適用される。有効な役割に個別パスを1つでも指定すると固定割当となり、保存済みの一括選択は読み書きせず、画面からの一括切替は使えない。元に戻すには個別パスを削除し、全役割のIDを統一し、共通パスを指定してWorkerを再起動する。
+
+最初のモデルの認証済みProbeが成功してからWorker Queueを開始する。以降は必要時に旧モデルを解放してから次を読み込む。切替に時間がかかる場合は起動と生成の両方の期限、空きメモリ、ファイルを確認する。切替失敗時は代替モデルを使わない。VerifierだけのEnabledではSupervisorを起動せず、Model/Network/Command設定を要求しない。設定不正、Process開始失敗、Probe timeoutではworkを取得せずWorkerを終了Code 1で停止し、Key値・Prompt・出力・Pathを標準Errorへ出さない。Critic=falseのWorkerは`run.review.v1`、Verifier=falseのWorkerは`run.verify.v1`を取得しない。それぞれだけを有効化した専用Processは対応workだけを取得できる。
 
 ### 17.5 Run stuck
 
@@ -856,7 +937,7 @@ Physical deletionは対象Project、DB、Artifact、Model、Backupを個別に�
 - [Database design](database-design.md)
 - [API and external integration](api-and-external-integration-specification.md)
 
-実モデル Chat の起動プロファイルでは Verifier と Judge を有効にする。`verifying` と `judging` の後に `completed` と assistant 本文を確認する。失敗・取消では本文を公開しない。
+全役割を使用する実モデル Chat の起動プロファイルでは Verifier と Judge を有効にする。`verifying` と `judging` の後に `completed` と assistant 本文を確認する。失敗・取消では本文を公開しない。
 
 標準 3B の形式エラー調査では役割、finish reason、判定コードを区別する。採用は Host の採点・安全・検証ゲートに従う。開いた Chat に assistant 本文が表示され、Host に同じ Run の回答が1件あることを確認する。
 

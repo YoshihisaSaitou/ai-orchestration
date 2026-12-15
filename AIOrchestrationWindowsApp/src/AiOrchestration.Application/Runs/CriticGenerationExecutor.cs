@@ -124,7 +124,7 @@ public sealed class CriticGenerationExecutor(
             LocalModelReasoningMode.ModelDefault,
             options.MaxOutputTokens,
             null,
-            deadline) { OutputFormat = RoleOutputFormat.Critic };
+            deadline) { RunId = context.RunId, OutputFormat = RoleOutputFormat.Critic };
         await foreach (var item in runtime.GenerateAsync(request, cancellationToken))
         {
             switch (item.Type)

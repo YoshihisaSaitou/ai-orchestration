@@ -1,0 +1,130 @@
+work_item_id: ao-chat-ai-summary-029
+summary: "AI設定を開かずチャットごとの役割とモデルを確認できるようにする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-026]
+acceptance_criteria:
+  - "AC-SUM-1 FR-AGT-026 shared/individual and active role/model projection T-SUM-VM T-SUM-HOST"
+  - "AC-SUM-2 FR-AGT-026 refresh, restart, cancellation and recovery T-SUM-VM T-SUM-HOST"
+  - "AC-SUM-3 FR-AGT-026 inline accessible UI without side effects T-SUM-UI T-SUM-HUMAN"
+test_ids: [T-SUM-VM, T-SUM-HOST, T-SUM-UI, T-SUM-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: &affected [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+  reason: "Selected chat role and model summary distinct from live activity and history."
+  status: complete
+  updated_docs: *affected
+
+decisions_needed: []
+risks: ["Runtime selection can differ from saved defaults. Do not infer from live status.", "Ignore out-of-order replies, even after returning to the same chat."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-029, status: complete, description: "Implement read-only summary and regression tests"}]
+  review: [{id: REV-029, status: complete}]
+  test: [{id: TEST-029, status: complete}]
+  human_verification: [{id: T-SUM-HUMAN, status: pending}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatRoleSummaryViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatRoleSummaryViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs
+    - .agents/work-items/ao-chat-ai-summary-029/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ChatSummary/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/ChatSummary/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/ChatSummary/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~ChatRoleSummaryViewModelTests|FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Summary029Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Summary029Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  test_results:
+    - "Locked restore pass, full x64 build and WinUI fixture build pass, zero warnings/errors. .NET SDK 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526, Windows target 26100. No lock drift."
+    - "T-SUM-VM T-SUM-HOST focused tests 79 passed. T-SUM-UI passed in isolated WinUI harness. "
+    - "Source diff check passed, Desktop and Presentation use Client/Contracts, no added dependencies."
+  transition_matrix_refs: ["FR-AGT-026 in detailed-design.md: no selection -> hidden, selected/refresh -> loading -> current or unavailable, superseded/closed -> ignore. No Run, DB, API, or runtime change."]
+  known_limitations: ["Default means launch or shared settings, not a runtime prediction.", "Existing Desktop not replaced. Visual acceptance pending."]
+
+review_evidence:
+  reviewed_revision: "28adb73 plus scoped worktree D4C6767AD78E40AF SHA256 prefix"
+  checks:
+    - "Separate checklist pass by same agent, no external reviewer. AC-SUM-1 matches authenticated chat Models and ForExecution with only active file IDs, no selection writes, runtime assumptions or persistence changes."
+    - "AC-SUM-2 selection and settings hooks, old response and error suppression, disposal and 15 second deadline checked against VM and restart tests."
+    - "AC-SUM-3 wrapped keyboard reachable text, refresh and HasChat binding match docs and WinUI fixture. Physical accessibility checks deferred to human."
+  documentation_checked: *affected
+  findings: []
+  recommendation: pass
+
+test_evidence:
+  build_identity: "28adb73 plus scoped D4C6767AD78E40AF. bin/ChatSummary Desktop 8E42EAA9E27FAA69 Host BA1EC268DC941A69 Worker 6E89BB00799B3EE7 SHA256 prefixes."
+  environment:
+    - "2026-12-14 06:26 JST Codex Windows x64 Debug .NET 10 WinUI temporary databases schema 19. Local llama-server with Qwen 2.5 0.5B and 1.5B Q4_K_M GGUFs."
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/ChatSummary/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Summary029Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  results:
+    - "FR-AGT-026 AC-SUM-1 T-SUM-VM T-SUM-HOST pass. Explicit and inherited models, mode switch, skipped roles, required verification, duplicate names, missing and default display matched expectations."
+    - "AC-SUM-2 T-SUM-VM T-SUM-HOST pass. Same-title chats after Host restart, A/B/A stale response rejection, redacted errors, legacy host, retry, empty selection and close cancellation."
+    - "AC-SUM-3 T-SUM-UI pass. Native fixture switched same-title chats without a dialog, wrapped a long filename at narrow width, validated keyboard focus, refresh name, model history and activity reset."
+    - "Full regression 354 passed, zero failed, 3 skipped (opt-in real Hub metadata, CDN transfer and separate managed auth/CORS fixture). Build hashes stable and scoped diff checks clean."
+  exclusions:
+    - "Read-only UI, no changes to schema, API, packaging, hardware policy or inference quality. Physical high contrast, scaling, screen reader and final acceptance remain human checks."
+  mandatory_not_run: [T-SUM-HUMAN pending confirmation on the updated desktop]
+
+human_evidence:
+  release_candidate: "ao-chat-ai-summary-029 D4C6767AD78E40AF"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, documentation]
+  unresolved: []
+  first_next_action: "T-SUM-HUMAN inspect the summary on the updated Desktop after common and individual changes, compare to saved roles, check high contrast, 200% scale and screen reader, then record human decision."
+
+progress_reporting:
+  current: "Automated gates passed. Running app not replaced. Awaiting T-SUM-HUMAN."

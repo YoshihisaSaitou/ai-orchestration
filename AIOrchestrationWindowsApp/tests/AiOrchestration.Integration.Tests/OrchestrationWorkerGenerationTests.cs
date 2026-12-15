@@ -3,6 +3,7 @@ using AiOrchestration.Application.Ports;
 using AiOrchestration.Application.Runs;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Models;
 using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Host;
 using AiOrchestration.Infrastructure.Persistence;
@@ -141,6 +142,20 @@ public sealed class OrchestrationWorkerGenerationTests
         var decision = await client.DecideWorkerRoutingAsync(
             executeWork.WorkItemId,
             new WorkerRoutingDecisionRequestV1("verifier_setup", executeWork.RunId, routing.Value.Version));
+        var usage = new ModelUsageReportV1("verifier_setup", executeWork.RunId, "planner",
+            new("alias", "planned.gguf", "org/planner", new('a', 40), new('b', 64)));
+        Task Record(ModelUsageReportV1 body) => client.RecordModelUsageAsync(executeWork.WorkItemId, body, default);
+        var otherChat = await client.CreateChatAsync(project.Value.Id, new("Other"), "history-other-chat");
+        Assert.Empty(await client.ReadModelHistoryAsync(otherChat.Value.Id, default));
+        Assert.Empty(Assert.Single(await client.ReadModelHistoryAsync(chat.Value.Id, default)).Models);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await Assert.ThrowsAsync<LocalApiException>(
+            () => client.ReadModelHistoryAsync("cht_absent", default))).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await Assert.ThrowsAsync<LocalApiException>(
+            () => Record(usage with { Model = new("alias", "../file.gguf") }))).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Assert.ThrowsAsync<LocalApiException>(
+            () => Record(usage with { WorkerId = "other" }))).StatusCode);
+        await Assert.ThrowsAsync<LocalApiException>(() => Record(usage with { Role = "judge" }));
+        await Task.WhenAll(Record(usage), Record(usage));
         var plan = await client.CommitWorkerPlanAsync(
             executeWork.WorkItemId,
             new WorkerPlanCommitRequestV1(
@@ -151,6 +166,8 @@ public sealed class OrchestrationWorkerGenerationTests
                 [new WorkerPlanTaskRequestV1(
                     "answer", "general", "Answer", "Return arithmetic", [], [],
                     ["Return a complete equation"], "low", 2)]));
+        await Assert.ThrowsAsync<LocalApiException>(() => Record(usage));
+        await Record(usage with { Role = "worker", Model = new("alias", "writer.gguf") });
         var attempt = (await client.AcquireWorkerTaskAsync(
             executeWork.WorkItemId,
             new WorkerTaskAcquireRequestV1("verifier_setup", executeWork.RunId, plan.Value.RunVersion))).Value.TaskAttempt!;
@@ -168,6 +185,8 @@ public sealed class OrchestrationWorkerGenerationTests
                 "verifier_setup", executeWork.RunId, plan.Value.RunVersion, "run-task-outcome-v1"));
         var reviewWork = (await client.AcquireWorkerWorkAsync(
             new WorkerLeaseRequestV1("verifier_review", 30, ["run.review.v1"]))).Value.WorkItem!;
+        await client.RecordModelUsageAsync(reviewWork.WorkItemId,
+            new("verifier_review", reviewWork.RunId, "critic", new("alias", "review.gguf")), default);
         _ = await client.CommitWorkerCriticResultAsync(
             reviewWork.WorkItemId,
             new WorkerCriticResultRequestV1(
@@ -219,6 +238,8 @@ public sealed class OrchestrationWorkerGenerationTests
 
         Assert.False(runtime.Started.Task.IsCompleted);
         var judge = (await client.AcquireWorkerWorkAsync(new("judge", 30, ["run.judge.v1"]))).Value.WorkItem!;
+        var judgeUse = new ModelUsageReportV1("judge", judge.RunId, "judge", new("alias", "judge.gguf"));
+        await client.RecordModelUsageAsync(judge.WorkItemId, judgeUse, default);
         var context = await client.ReadJudgeContextAsync(judge.WorkItemId, new("judge", judge.RunId, judge.RunVersion), default);
         Assert.Equal("verified", context.Value.Verification);
         Assert.Equal("9 / 3 = 3", context.Value.Candidate);
@@ -232,7 +253,7 @@ public sealed class OrchestrationWorkerGenerationTests
             "rejected" => scores with { Safety = false },
             _ => scores,
         };
-        var result = new JudgeResultV1("judge", judge.RunId, judge.RunVersion, scores, null);
+        var result = new JudgeResultV1("judge", judge.RunId, judge.RunVersion, scores, null, new("final-judge.gguf"));
         if (judgeDecision == "accepted")
         {
             var json = System.Text.Json.JsonSerializer.Serialize(result, JudgeJson.Strict);
@@ -254,10 +275,25 @@ public sealed class OrchestrationWorkerGenerationTests
         {
             var committed = await client.CommitJudgeAsync(judge.WorkItemId, result, default);
             Assert.Equal(judgeDecision == "accepted" ? "completed" : "failed", committed.Value.State);
+            var snapshot = (await client.GetRunAsync(judge.RunId)).Value;
+            if (judgeDecision == "accepted") Assert.Null(snapshot.Failure);
+            else Assert.Equal("final-judge.gguf", snapshot.Failure?.ModelName);
             Assert.Equal(committed.Value, (await client.CommitJudgeAsync(judge.WorkItemId, result, default)).Value);
             await Assert.ThrowsAsync<LocalApiException>(() => client.CommitJudgeAsync(judge.WorkItemId,
                 result with { Scores = result.Scores! with { Coverage = 0.5m } }, default));
         }
+        await Assert.ThrowsAsync<LocalApiException>(() => client.RecordModelUsageAsync(judge.WorkItemId, judgeUse, default));
+        var run = Assert.Single(await client.ReadModelHistoryAsync(chat.Value.Id, default));
+        Assert.Equal(judge.RunId, run.RunId);
+        Assert.True(run.Verified);
+        Assert.Equal(judgeDecision switch { "accepted" => "completed", "cancelled" => "cancelled", _ => "failed" }, run.State);
+        Assert.Equal(["planner", "worker", "critic", "judge"], run.Models.Select(m => m.Role));
+        Assert.Equal(["planned.gguf", "writer.gguf", "review.gguf", "judge.gguf"], run.Models.Select(m => m.FileName));
+        Assert.Equal("org/planner", run.Models[0].Repository);
+        Assert.Equal(new string('a', 40), run.Models[0].Revision);
+        Assert.Empty(await client.ReadModelHistoryAsync(otherChat.Value.Id, default));
+        using var reopened = new SqliteConversationRepository(files.ConnectionString);
+        Assert.Equal(run.Models.ToArray(), Assert.Single((await reopened.ReadModelHistoryAsync(chat.Value.Id, default))!).Models.ToArray());
         var history = (await client.GetChatAsync(chat.Value.Id)).Value;
         var replies = history.ActiveConversation.Where(m => m.Role == "assistant").ToArray();
         if (judgeDecision == "accepted")
@@ -281,6 +317,275 @@ public sealed class OrchestrationWorkerGenerationTests
         Assert.True(await reader.ReadAsync());
         Assert.Equal("verified", reader.GetString(0));
         Assert.Equal((1L, 1L), (reader.GetInt64(1), reader.GetInt64(2)));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, "9 / 3 = 3", "completed")]
+    [InlineData(true, false, false, "9 / 3 = 3", "completed")]
+    [InlineData(false, true, false, "9 / 3 = 3", "completed")]
+    [InlineData(true, true, false, "9 / 3 = 3", "completed")]
+    [InlineData(false, false, true, "9 / 3 = 3", "completed")]
+    [InlineData(true, false, true, "9 / 3 = 3", "completed")]
+    [InlineData(false, true, true, "9 / 3 = 3", "completed")]
+    [InlineData(true, true, true, "9 / 3 = 3", "completed")]
+    [InlineData(false, false, false, "9 / 3 = 4", "failed")]
+    [InlineData(false, true, false, "9 / 0 = 4", "failed")]
+    [InlineData(false, false, false, "ordinary answer", "completed")]
+    [InlineData(true, false, false, "ordinary answer", "cancelled")]
+    public async Task OptionalAgentsFollowTheFrozenRunChoices(bool planner, bool critic, bool judge, string answer, string expected)
+    {
+        using var files = new TemporaryHostFiles();
+        var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
+        await using var host = await LocalHostApplication.BuildAsync(options);
+        await host.StartAsync();
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        using var http = new HttpClient();
+        var api = await LocalHostDiscovery.ConnectAsync(http, files.EndpointPath);
+        var roles = RoleModelsV1.Defaults with { Enabled = false, UsePlanner = planner, UseCritic = critic, UseJudge = judge };
+        Assert.True((await api.SaveRoleModelsAsync(0, roles, default)).SupportsAgentSelection);
+        var project = (await api.CreateProjectAsync(new("Roles"), "roles-project")).Value;
+        var chat = (await api.CreateChatAsync(project.Id, new("Roles"), "roles-chat")).Value;
+        var prompt = "Original request " + new string('x', 4040);
+        var id = (await api.AppendMessageAsync(chat.Id, 0, new("user", prompt, "internal", []), "roles-request")).Value.RunId;
+        await api.SaveRoleModelsAsync(1, RoleModelsV1.Defaults, default);
+        if (!planner || !critic || !judge)
+            Assert.Null((await api.AcquireWorkerWorkAsync(new("legacy", 30, SupportsRoleModels: true))).Value.WorkItem);
+
+        const string owner = "roles_worker";
+        async Task<WorkerWorkItemV1> Acquire(string type) =>
+            (await api.AcquireWorkerWorkAsync(new(owner, 30, [type], SupportsAgentSelection: true))).Value.WorkItem!;
+        var work = await Acquire("run.execute.v1");
+        if (!planner || !critic || !judge) Assert.Equal(roles, work.RoleModels);
+        var route = await api.StartWorkerRoutingAsync(work.WorkItemId, new(owner, id, work.RunVersion));
+        var decision = await api.DecideWorkerRoutingAsync(work.WorkItemId, new(owner, id, route.Value.Version));
+        var plan = (await api.CommitWorkerPlanAsync(work.WorkItemId, new(owner, id, decision.Value.RunVersion,
+            "task-plan-v1", [new("answer", "general", "Answer", "Planned task", [], [], ["Return text"], "low", 1)]))).Value;
+        var task = (await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, id, plan.RunVersion))).Value.TaskAttempt!;
+        Assert.Equal(planner ? "Planned task" : prompt, task.Objective);
+        await api.CompleteWorkerTaskAsync(work.WorkItemId, task.AttemptId, new(owner, id, task.TaskId, plan.RunVersion,
+            task.TaskVersion, "task-generation-result-v1", "succeeded", "MODEL_GENERATION_COMPLETED", null,
+            "local-model", "worker-task-text-v1", answer, "stop", new(3, 3, 6)));
+        var outcome = (await api.CommitWorkerRunOutcomeAsync(work.WorkItemId, new(owner, id, plan.RunVersion, "run-task-outcome-v1"))).Value;
+        Assert.Equal(critic ? "criticizing" : "verifying", outcome.RunState);
+        if (critic)
+        {
+            var review = await Acquire("run.review.v1");
+            await api.CommitWorkerCriticResultAsync(review.WorkItemId, new(owner, id, review.RunVersion,
+                outcome.AnswerCandidateId!, outcome.AnswerCandidateOutputHash!, "critic-result-v1", "accepted",
+                [new("verify", "factual", "warning", "VERIFY", true)]));
+        }
+        var verify = await Acquire("run.verify.v1");
+        var context = (await api.GetWorkerVerifierContextAsync(verify.WorkItemId,
+            new(owner, id, verify.RunVersion, "verification-context-v1"), default)).Value;
+        Assert.Equal(critic, context.SourceReviewId != null);
+        var request = new DeterministicVerifierExecutor().Execute(owner, context);
+        if (expected == "cancelled")
+        {
+            await api.CancelRunAsync(id, "cancel-before-verification");
+            await Assert.ThrowsAsync<LocalApiException>(() => api.CommitWorkerVerifierResultAsync(verify.WorkItemId, request, default));
+        }
+        else
+        {
+            if (expected == "failed")
+            {
+                var forged = request with { Claims = [request.Claims[0] with { Status = "verified" }] };
+                await Assert.ThrowsAsync<LocalApiException>(() => api.CommitWorkerVerifierResultAsync(verify.WorkItemId, forged, default));
+            }
+            var result = (await api.CommitWorkerVerifierResultAsync(verify.WorkItemId, request, default)).Value;
+            var replay = (await api.CommitWorkerVerifierResultAsync(verify.WorkItemId, request, default)).Value;
+            Assert.Equal(result.VerificationBatchId, replay.VerificationBatchId);
+            Assert.Equal(judge ? "run.judge.v1" : null, result.NextWorkType);
+            if (judge)
+            {
+                var final = await Acquire("run.judge.v1");
+                var input = (await api.ReadJudgeContextAsync(final.WorkItemId, new(owner, id, final.RunVersion), default)).Value;
+                Assert.Equal(!critic, input.Findings.Contains("skipped", StringComparison.Ordinal));
+                await api.CommitJudgeAsync(final.WorkItemId, new(owner, id, final.RunVersion, new(1, 1, 1, true, true), null), default);
+            }
+        }
+        if (planner && critic && judge)
+        {
+            // Reapply the upgrade to a populated batch with both links and a dependent claim.
+            await using var connection = new SqliteConnection(files.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                drop index ix_role_settings_scope_version;
+                alter table app_role_model_settings drop column inherit_global;
+                alter table app_role_model_settings drop column chat_id;
+                delete from app_schema_migrations where migration_id in ('018_optional_agents', '019_chat_role_settings', '020_user_agents');
+                pragma user_version = 17;
+                """;
+            await command.ExecuteNonQueryAsync();
+            Assert.Equal(20, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+            command.CommandText = """
+                select count(*) from app_verification_batches b
+                join app_critic_reviews cr on cr.id = b.source_critic_review_id
+                join ops_work_items w on w.id = b.next_work_item_id and w.work_type = 'run.judge.v1'
+                join app_claims c on c.verification_batch_id = b.id
+                """;
+            Assert.Equal(1L, await command.ExecuteScalarAsync());
+            command.CommandText = "pragma foreign_key_check";
+            Assert.Null(await command.ExecuteScalarAsync());
+        }
+        var run = Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default));
+        Assert.Equal(expected, run.State);
+        Assert.Equal(expected != "cancelled", run.Verified);
+        Assert.Equal(!planner, run.SkippedRoles?.Contains("Planner") == true);
+        Assert.Equal(!critic, run.SkippedRoles?.Contains("Critic") == true);
+        Assert.Equal(!judge, run.SkippedRoles?.Contains("Judge") == true);
+        var replies = (await api.GetChatAsync(chat.Id)).Value.ActiveConversation.Where(m => m.Role == "assistant");
+        if (expected == "completed") Assert.Equal(answer, Assert.Single(replies).Content);
+        else Assert.Empty(replies);
+    }
+
+    [Fact]
+    public async Task UserAgentSettingsAreFrozenLeasedAndReportedByStableIdentity()
+    {
+        using var files = new TemporaryHostFiles();
+        var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
+        await using var host = await LocalHostApplication.BuildAsync(options);
+        await host.StartAsync();
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        using var http = new HttpClient();
+        var api = await LocalHostDiscovery.ConnectAsync(http, files.EndpointPath);
+        var project = (await api.CreateProjectAsync(new("Agents"), "agents-project")).Value;
+        var chat = (await api.CreateChatAsync(project.Id, new("Agents"), "agents-chat")).Value;
+        var a = new UserAgentV1($"agent_{Guid.CreateVersion7():N}", "校正", "private-A", "default", true);
+        var b = a with { Id = $"agent_{Guid.CreateVersion7():N}", Name = "読者", Instructions = "private-B" };
+        var off = b with { Id = $"agent_{Guid.CreateVersion7():N}", Name = "停止", Enabled = false };
+        foreach (var invalid in new UserAgentV1[][] {
+            [a, b with { Name = a.Name }], [a with { Id = "worker" }], [a, b with { Id = a.Id }],
+            [a with { Instructions = " " }], [a with { Instructions = new string('a', 1001) }],
+            [a with { Name = "bad/path" }], [a with { Model = "bad" }], [a, b, off, b, a] })
+        {
+            var error = await Assert.ThrowsAsync<LocalApiException>(() =>
+                api.SaveRoleModelsAsync(0, RoleModelsV1.Defaults with { UserAgents = invalid }, default));
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, error.StatusCode);
+        }
+        var settings = RoleModelsV1.Defaults with { UserAgents = [a, b, off] };
+        Assert.True((await api.SaveRoleModelsAsync(0, settings, default)).SupportsUserAgents);
+        var inherited = await api.ReadChatRoleModelsAsync(chat.Id, default);
+        Assert.True(inherited.InheritsGlobal);
+        Assert.Equal(settings.UserAgents, inherited.Models.UserAgents);
+        var preserved = await api.SaveChatRoleModelsAsync(chat.Id, inherited.Version, new(false, RoleModelsV1.Defaults), default);
+        Assert.Equal(settings.UserAgents, preserved.Models.UserAgents);
+        var id = (await api.AppendMessageAsync(chat.Id, 0,
+            new("user", new string('x', 4040), "internal", []), "agents-request")).Value.RunId;
+        await api.SaveChatRoleModelsAsync(chat.Id, preserved.Version, new(false, settings with { UserAgents = [] }), default);
+        Assert.Empty((await api.ReadChatRoleModelsAsync(chat.Id, default)).Models.UserAgents!);
+        Assert.Null((await api.AcquireWorkerWorkAsync(new("old", 30, SupportsRoleModels: true, SupportsAgentSelection: true))).Value.WorkItem);
+        const string owner = "agents_worker";
+        var work = (await api.AcquireWorkerWorkAsync(new(owner, 30, SupportsAgentSelection: true, SupportsUserAgents: true))).Value.WorkItem!;
+        Assert.Equal([a, b], work.RoleModels!.UserAgents!);
+        var route = await api.StartWorkerRoutingAsync(work.WorkItemId, new(owner, id, work.RunVersion));
+        var decision = await api.DecideWorkerRoutingAsync(work.WorkItemId, new(owner, id, route.Value.Version));
+        var plan = (await api.CommitWorkerPlanAsync(work.WorkItemId, new(owner, id, decision.Value.RunVersion,
+            "task-plan-v1", [new("answer", "general", "Answer", "Planned task", [], [], ["Return text"], "low", 1)]))).Value;
+        await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, id, plan.RunVersion));
+        Task Record(string role) => api.RecordModelUsageAsync(work.WorkItemId, new(owner, id, role, new("main", "test.gguf")), default);
+        await Assert.ThrowsAsync<LocalApiException>(() => Record(off.Id));
+        await Record(a.Id);
+        await Record(a.Id);
+        await Record(b.Id);
+        await Record("worker");
+        var history = Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default));
+        Assert.Equal(3, history.Models.Count);
+        Assert.Contains(history.Models, m => m.AgentName == a.Name && m.Role == a.Id);
+        Assert.Contains(history.Models, m => m.AgentName == b.Name && m.Role == b.Id);
+        Assert.DoesNotContain("private-", System.Text.Json.JsonSerializer.Serialize(history));
+        await using var connection = new SqliteConnection(files.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            delete from app_run_model_usage where role <> 'worker';
+            delete from app_schema_migrations where migration_id = '020_user_agents';
+            pragma user_version = 19;
+            """;
+        await command.ExecuteNonQueryAsync();
+        Assert.Equal(20, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+        Assert.Equal("worker", Assert.Single(Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default)).Models).Role);
+    }
+
+    [Theory]
+    [InlineData(true, "legacy", null)]
+    [InlineData(false, "legacy", "prior.gguf")]
+    [InlineData(false, "ambiguous", null)]
+    [InlineData(false, "no-session", null)]
+    [InlineData(false, "exact", "final.gguf")]
+    public async Task FailureDetailsFollowLastAttemptAndFrozenSettingsAcrossReload(bool legacy, string source, string? expectedFile)
+    {
+        using var files = new TemporaryHostFiles();
+        var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
+        await using var host = await LocalHostApplication.BuildAsync(options);
+        await host.StartAsync();
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        using var http = new HttpClient();
+        var api = await LocalHostDiscovery.ConnectAsync(http, files.EndpointPath);
+        var project = (await api.CreateProjectAsync(new("Agents"), "failure-project")).Value;
+        var chat = (await api.CreateChatAsync(project.Id, new("Agents"), "failure-chat")).Value;
+        var agent = new UserAgentV1($"agent_{Guid.CreateVersion7():N}", "校正", "private-A", "default", true);
+        var off = agent with { Id = $"agent_{Guid.CreateVersion7():N}", Name = "停止", Enabled = false };
+        var settings = RoleModelsV1.Defaults with { UserAgents = [agent, off] };
+        var saved = await api.SaveRoleModelsAsync(0, settings, default);
+        var id = (await api.AppendMessageAsync(chat.Id, 0,
+            new("user", new string('x', 4040), "internal", []), "failure-request")).Value.RunId;
+        await api.SaveRoleModelsAsync(saved.Version, RoleModelsV1.Defaults, default);
+        const string owner = "failure_worker";
+        var work = (await api.AcquireWorkerWorkAsync(new(owner, 30, SupportsAgentSelection: true, SupportsUserAgents: true))).Value.WorkItem!;
+        var route = await api.StartWorkerRoutingAsync(work.WorkItemId, new(owner, id, work.RunVersion));
+        var decision = await api.DecideWorkerRoutingAsync(work.WorkItemId, new(owner, id, route.Value.Version));
+        var plan = (await api.CommitWorkerPlanAsync(work.WorkItemId, new(owner, id, decision.Value.RunVersion,
+            "task-plan-v1", [new("answer", "general", "Answer", "Planned task", [], [], ["Return text"], "low", 2)]))).Value;
+        Task Record(string role, string file) =>
+            api.RecordModelUsageAsync(work.WorkItemId, new(owner, id, role, new("main", file)), default);
+        await Record("worker", "writer.gguf");
+        await Record(agent.Id, "prior.gguf");
+        if (source == "ambiguous") await Record(agent.Id, "other.gguf");
+        for (int i = 1; i <= 2; i++)
+        {
+            var attempt = (await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, id, plan.RunVersion))).Value.TaskAttempt!;
+            var request = new WorkerTaskCompleteRequestV1(owner, id, attempt.TaskId, plan.RunVersion, attempt.TaskVersion,
+                "task-generation-result-v1", "failed", null, i == 1 ? "MODEL_INVALID_OUTPUT" : legacy ? "PRIVATE_ERROR" : "MODEL_TIMEOUT",
+                "local-model", "worker-task-text-v1", FailedRole: i == 1 ? "worker" : legacy ? null : agent.Id,
+                GenerationModel: i == 1 ? new("writer.gguf") : source switch
+                {
+                    "exact" => new("final.gguf"),
+                    "no-session" => new GenerationModelV1(FileName: null),
+                    _ => null
+                });
+            Task<LocalApiResponse<WorkerTaskCompleteResponseV1>> Complete(WorkerTaskCompleteRequestV1 result) =>
+                api.CompleteWorkerTaskAsync(work.WorkItemId, attempt.AttemptId, result);
+            foreach (var invalid in new[] { request with { FailedRole = agent.Id, GenerationModel = new("invalid/path") },
+                request with { FailedRole = off.Id }, request with { FailedRole = "critic" },
+                request with { FailedRole = agent.Id, Outcome = "succeeded", ErrorCode = null,
+                    ResultCode = "MODEL_GENERATION_COMPLETED", PublicOutput = "test", FinishReason = "stop" } })
+            {
+                var rejected = await Assert.ThrowsAsync<LocalApiException>(() => Complete(invalid));
+                Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+            }
+            var result = (await Complete(request)).Value;
+            Assert.Equal(request.FailedRole, result.FailedRole);
+            Assert.Equal(request.GenerationModel, result.GenerationModel);
+            if (request.FailedRole != null)
+                Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Assert.ThrowsAsync<LocalApiException>(() =>
+                    Complete(request with { GenerationModel = new("changed.gguf") }))).StatusCode);
+            Assert.Equal(result.CompletionHash, (await Complete(request)).Value.CompletionHash);
+            var conflict = await Assert.ThrowsAsync<LocalApiException>(() =>
+                Complete(request with { FailedRole = i == 1 ? agent.Id : "worker" }));
+            Assert.Equal(System.Net.HttpStatusCode.Conflict, conflict.StatusCode);
+            Assert.Null((await api.GetRunAsync(id)).Value.Failure);
+        }
+        await api.CommitWorkerRunOutcomeAsync(work.WorkItemId, new(owner, id, plan.RunVersion, "run-task-outcome-v1"));
+        var expected = legacy ? new RunFailureV1("unknown", "TASK_ATTEMPTS_EXHAUSTED", AttemptNumber: 2)
+            : new RunFailureV1("user_agent", "MODEL_TIMEOUT", agent.Name, 2, expectedFile);
+        Assert.Equal(expected, (await api.GetRunAsync(id)).Value.Failure);
+        Assert.Equal(expected, (await api.GetChatRunContextAsync(chat.Id)).Value.Failure);
+        var history = Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default));
+        Assert.Equal(expected, history.Failure);
+        Assert.DoesNotContain("private", System.Text.Json.JsonSerializer.Serialize(history), StringComparison.OrdinalIgnoreCase);
+        using var reopened = new SqliteConversationRepository(files.ConnectionString);
+        Assert.Equal(expected, await reopened.ReadRunFailureAsync(id, default));
     }
 
     private static async Task ExpireLeaseAsync(string connectionString, string workItemId)

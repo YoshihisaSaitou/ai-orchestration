@@ -25,23 +25,37 @@ public sealed class RuntimeStatusReporter(HttpClient http, string? endpointFile,
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         long sequence = 0;
-        do
+        while (!stoppingToken.IsCancellationRequested)
         {
+            if (sequence > 0)
+            {
+                if (switchable != null) await switchable.WaitForStatusChangeAsync(stoppingToken);
+                else await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            }
+            sequence++;
             try
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 deadline.CancelAfter(TimeSpan.FromSeconds(4));
                 var client = await LocalHostDiscovery.ConnectAsync(http, endpointFile, deadline.Token);
+                var activity = switchable?.Activity;
                 var session = switchable?.Current;
+                var defaults = switchable?.DefaultModels;
                 var report = await ObserveAsync(session ?? runtime, session?.Identity ?? identity, deadline.Token);
-                await client.ReportWorkerModelAsync(instance, report with { Sequence = ++sequence, CanSwitch = switchable != null }, deadline.Token);
+                if (defaults != switchable?.DefaultModels || !ReferenceEquals(session, switchable?.Current) || !ReferenceEquals(activity, switchable?.Activity)) continue;
+                await client.ReportWorkerModelAsync(instance, report with
+                {
+                    Sequence = sequence,
+                    DefaultModels = defaults,
+                    CanSwitch = switchable?.CanSwitch == true,
+                    Activity = report.Model != null || activity?.Stage == "loading" ? activity : null
+                }, deadline.Token);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogDebug("Worker model status update failed ({Type}).", ex.GetType().Name);
             }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
     }
 }

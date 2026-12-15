@@ -566,6 +566,28 @@ Responseは202でDownload Job IDを返す。Routerが暗黙にこのAPIを呼び
 
 ### 8.5 Role assignment
 
+FR-AGT-019 のアプリ共通設定は認証済み `GET /api/v1/model-role-assignments` で取得する。応答は `version` と `models`、強いETagを返す。PUTはIf-Matchを必須とし、本文は `{"planner":"default","worker":"default","critic":"default","judge":"default"}` の形式で全項目を送る。値は `default` または保存済み本体の64桁のInstallation ID。任意パスは禁止。保存成功時は新版とETag、形式不正は400、利用不可は409、競合は412。再送時の競合は再取得で解決する。
+
+FR-AGT-022 では応答に `supportsToggle: true` を追加する。応答の `models` とPUT本文に真偽値 `enabled` を追加し、省略時は従来どおりtrueとする。falseでもIDの形式を検証する。既に同じ役割に保存していたIDは無効化時に限りファイルが消失しても保持できる。変更するIDと再有効化時の全指定は利用可能な本体に限る。オフのとき個別の4役の保存値は適用しない。
+
+FR-AGT-032 は失敗詳細に任意の `modelName`（例 `model.gguf`）を追加する。対象はRun取得、current-run、model-history。Workerのタスク生成失敗要求・応答（failed_role必須）、計画・批評の生成失敗要求、批評・最終判定の結果要求に任意の `generation_model` を追加。値は `{"fileName":"model.gguf"}`、名前未取得は `{"fileName":null}`。省略・nullは旧形式。ファイル名は1～255文字で空白のみ・制御文字・パス・不正なファイル名は不可。タスクでは指定時のみ完了ハッシュに含め、既存の再送判定・リース検証は維持する。
+
+FR-AGT-031 では task-generation-result-v1 の失敗完了要求・応答に任意の `failed_role`（worker または当該Runで有効な自作ID）を追加する。成功・旧タスク形式・無効な担当への指定は拒否する。指定時のみ完了ハッシュに含め、同一再送は保存済み応答を返し、異なる担当での再送は競合とする。旧Workerの省略は許可する。
+
+GET /api/v1/runs/{runId}、GET /api/v1/chats/{chatId}/current-run と /model-history の各Runに任意の `failure` を追加する。失敗時の例は `{"role":"user_agent","agentName":"校正","code":"MODEL_TIMEOUT","attemptNumber":1}`。role は planner / worker / user_agent / critic / verifier / judge / unknown。自作以外のagentNameと試行のないattemptNumberは省略またはnull。許可した終了理由・モデルエラー以外は固定コードを返す。成功・中止・進行中は付与しない。
+
+FR-AGT-030 は共通・チャット別の設定応答に supportsUserAgents を加える。models.userAgents は順序付き配列（0～4件）。各要素は id（agent_ と小文字32桁のGUID、DesktopはUUIDv7生成）、name（前後空白なし1～32文字、英数字・日本語等の文字、空白、_、-、大文字小文字を無視し一意）、instructions（空白のみ不可、改行・タブ以外の制御文字不可、最大1000文字）、enabled（必須の真偽値）、model（default または既存割当と同じID）。文字数はUTF-16単位。ID重複や不正入力は400、利用不能は409、版競合は412。省略・nullは従来データでは空、更新では既存リスト維持、全削除は []。継承への復帰は従来通り。Worker取得要求 supports_user_agents は既定false。有効な担当がある実行は対応Workerに限定し、取得応答では有効な担当と適用モデルだけを渡す。実行報告・履歴のroleには自作IDも許可し、activityと使用履歴にはagentNameを追加する。指示や助言はログ・実績・イベントに含めない。
+
+FR-AGT-030 の自作担当による助言生成では、アプリ管理下の llama.cpp に限り `reasoning_budget_tokens = min(32, floor(max_tokens / 2))` を送る。自由テキストのまま生成し、内部の担当IDと担当名はAPIの追加フィールドとして送らない。助言がある場合のWorkerの回答生成では同じランタイムに `reasoning_budget_tokens = min(64, floor(max_tokens / 2))` を送る。助言の有無を示す内部フラグは送らない。助言のない回答、構造化された各役割、管理外の接続の契約は変えない。
+
+FR-AGT-025 で共通・チャット別の両設定応答に supportsSingleModel を追加する。設定オブジェクトに singleModel（default または保存済み本体の64桁の16進ID、省略時 default）を加える。enabled=false のときだけ適用し、Worker取得応答では有効な各役の既存フィールドに同じID、省略役には default を返す。指定時は supports_role_models が必要。形式不正は400、適用中または変更した本体が未保存なら409、版競合は412。非適用で変更していないIDは消失しても保持できる。
+
+FR-AGT-024 の認証済み GET /api/v1/chats/{chatId}/model-role-assignments は既存の設定応答に inheritsGlobal と globalModels を加える。models は有効な設定。PUT は If-Match 必須。本文は個別設定なら {"inheritGlobal":false,"models":{…}}、共通へ戻す場合は {"inheritGlobal":true} とする。チャット別の版は共通と当該チャットの最終保存版の大きい方。共通が変更された場合も古い表示からの保存を拒否する。保存結果と強いETagを返す。不正な指定は400、対象なし・削除済みは404、利用できないモデルは409、競合は412。既存のモデル検証と非適用ID保持条件を使う。共通APIの版は他チャットの保存で変化しない。
+
+FR-AGT-023 では同じ設定APIの応答に supportsAgentSelection、modelsとPUT本文に usePlanner、useCritic、useJudge（真偽値、省略時true）を追加する。enabledは引き続きモデル指定のみを制御する。処理を省略する役割の既存指定は保持できる。役割を省略するRunでは supports_agent_selection=true のWorkerが必要。work_item.role_modelsに役割設定を含め、非適用のモデルはdefaultで渡す。モデル履歴は skippedRoles で設定上の省略を示す。Criticなしでは検証Contextの source_review_id はnull。Judgeなしでは検証結果の next_work_item_id と next_work_type がnullとなり、終端状態と版を返す。同一結果の再送は保存した応答を返す。
+
+Worker取得要求の `supports_role_models` は省略時false。指定付きRunの取得応答にのみ `work_item.role_models` として4役の値を付与する。更新時にも既存取得分の設定は変えない。以下のプロジェクト別契約とは独立する。
+
 ```json
 {
   "assignments": [
@@ -1045,7 +1067,15 @@ Provider Sandbox/Mockだけでなく、対応Versionの実Providerに対するCo
 `GET /api/v1/model-catalog` は `q`、`sort`（`match`、`likes`、`downloads`、`updated`）、`gguf`、`fits`、任意の `cursor` を受ける。空欄は選定候補を返す。`GET /api/v1/model-catalog/{owner}/{name}` は同一リポジトリのcommit、README、license、メモリ目安、配布版と構成ファイルを返す。`POST /api/v1/model-catalog/{owner}/{name}/download` は明示的に同意したlicense、commit、版を受け、Hostが固定Revisionのメタデータを再取得する。公開・検証可能なGGUFだけを取得し、成功時に保存先を返す。各操作は既存のloopback認証・エラー形式を使う。
 リポジトリID、HubのリポジトリURL、tree/Revision、resolve/Revision/Pathは完全一致で解決する。検索応答のcommitを詳細取得のcommitパラメータに引き継ぎ、ファイル指定時は該当する完全な配布版を初期選択する。空のライセンスはunknownとして扱う。
 
+FR-AGT-027 では既存の認証済み PUT /api/v1/model-runtime/workers/{instanceId} と GET /api/v1/model-runtime/status に任意の defaultModels を追加する。planner、worker、critic、judge は各役割の既定ファイル名または null（担当なし・未確認）。既存のモデル名と同じ検証を適用し、パスや制御文字を拒否する。Hostは既存の順序と15秒の有効期間を適用し、報告のある役割ごとに一意な名前のみ返す。状態不明、稼働中の旧Workerで既定値不明、報告なしの場合は既定情報を未確認とする。モデルのロード状態や実行中の活動とは別の情報であり、旧形式の省略を許容する。
+
 GET /api/v1/model-runtime/status は一意な稼働モデル（modelId・fileName）と状態 unknown／unloaded／loaded／partial を返す。PUT /api/v1/model-runtime/workers/{instanceId} はWorkerインスタンス単位の loaded／unloaded／unknown 報告を置換する。両者とも既存のローカル認証を使用する。Hubのモデル本体は、従来の許可先に加え、公式ダウンロードガイドのHTTPS CDN・Xet転送先にホスト完全一致で転送できる。メタデータの転送と認証情報の境界は従来どおり。
+役割別の固定設定を使うWorkerは `canSwitch=false` を報告し、保存済みモデルの一括切替対象にならない。状態は設定一覧ではなく、直近の観測時点で認証済みの稼働モデルを示す。切替中にセッションがない場合は unloaded とする。絶対パスは送信しない。
+
+FR-AGT-020 では同じPUTに省略可能な activity（runId は run_ と32桁の16進数、role は planner / worker / critic / judge、stage は loading / generating）を追加する。generating は loaded でのみ有効。GETは任意の activities 配列に各報告の runId、role、stage と生成時のみ同じ報告の model を返す。省略時は活動なし。観測・受信からいずれか4秒で活動を失効し、既存のモデル報告は15秒で失効する。プロンプト、生成内容、パスは含めない。
+
+FR-AGT-021 既存のローカル認証で PUT /api/v1/worker/work-items/{workItemId}/model-usage が workerId、runId、role、model（loaded のモデル識別子と同じ検証）を受け、保存または重複時に true を返す。役割やモデルの不正は400、リース不一致や段階不一致は409。GET /api/v1/chats/{chatId}/model-history は有効な会話の実行を作成日時・IDの降順で返す。応答は runId、createdAt、state、verified、models（role、fileName、任意の repository と revision）の配列。無効・削除済み会話は404。プロンプト、パス、認証情報は含めない。
+
 Worker報告のsequenceはインスタンスごとに1から単調増加する。Hostは重複・逆順を無視し、受信後の有効期限を単調時計で測定する。
 
 

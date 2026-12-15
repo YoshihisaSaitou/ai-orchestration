@@ -1,3 +1,4 @@
+using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Domain.Orchestration;
 
 namespace AiOrchestration.Application.Ports;
@@ -5,6 +6,8 @@ namespace AiOrchestration.Application.Ports;
 public interface IRunRepository
 {
     Task<RunExecution?> GetRunAsync(string runId, CancellationToken cancellationToken);
+
+    Task<RunFailureV1?> ReadRunFailureAsync(string runId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<RunEventRecord>> GetRunEventsAfterAsync(
         string runId,
@@ -22,6 +25,9 @@ public interface IRunRepository
     Task<RunWorkLease?> TryAcquireRunWorkAsync(
         string workerId,
         IReadOnlyList<string> workTypes,
+        bool supportsRoleModels,
+        bool supportsAgentSelection,
+        bool supportsUserAgents,
         DateTimeOffset acquiredAt,
         DateTimeOffset leaseExpiresAt,
         CancellationToken cancellationToken);

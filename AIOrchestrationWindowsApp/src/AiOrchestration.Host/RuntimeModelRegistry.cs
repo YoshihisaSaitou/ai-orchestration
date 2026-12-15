@@ -5,6 +5,7 @@ namespace AiOrchestration.Host;
 public sealed class RuntimeModelRegistry(TimeProvider clock)
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ActivityLifetime = TimeSpan.FromSeconds(4);
     private sealed record Entry(WorkerModelReportV1 Report, long Received);
     private readonly Dictionary<Guid, Entry> reports = [];
     private readonly object gate = new();
@@ -14,14 +15,39 @@ public sealed class RuntimeModelRegistry(TimeProvider clock)
         if (worker == Guid.Empty || report.Sequence <= 0 || report.State is not ("loaded" or "unloaded" or "unknown") ||
             (report.State == "loaded") != (report.Model != null))
             throw new ArgumentException("Invalid worker model state.");
-        if (report.Model is { } m && (!ValidText(m.ModelId, 200) || !ValidText(m.FileName, 255) ||
-            m.FileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Path.GetFileName(m.FileName) != m.FileName))
+        if (report.Activity is { } a &&
+            (a.RunId is not { Length: 36 } || !a.RunId.StartsWith("run_", StringComparison.Ordinal) ||
+             !Guid.TryParseExact(a.RunId.AsSpan(4), "N", out _) ||
+             (a.AgentName == null ? a.Role is not ("planner" or "worker" or "critic" or "judge")
+                : !UserAgentV1.ValidId(a.Role) || !UserAgentV1.ValidName(a.AgentName)) ||
+             a.Stage is not ("loading" or "generating") || a.Stage == "generating" && report.Model == null))
+            throw new ArgumentException("Invalid worker activity.");
+        if (report.Model != null) ValidateModel(report.Model);
+        if (report.DefaultModels is { } names)
+        {
+            foreach (var name in new[] { names.Planner, names.Worker, names.Critic, names.Judge })
+                if (name != null && !ValidFileName(name))
+                    throw new ArgumentException("Invalid default model file name.");
+        }
+        RecordValidated(worker, report);
+    }
+
+    private static bool ValidFileName(string name) => ValidText(name, 255) &&
+        name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && Path.GetFileName(name) == name && name is not ("." or "..");
+
+    internal static void ValidateModel(LoadedModelV1 m)
+    {
+        if (!ValidText(m.ModelId, 200) || !ValidFileName(m.FileName))
             throw new ArgumentException("Invalid runtime model identity.");
-        if (report.Model is { } model && (model.Repository != null || model.Revision != null || model.InstallationId != null)
-            && (model.Repository is not { Length: > 0 and <= 256 } repo ||
+        if ((m.Repository != null || m.Revision != null || m.InstallationId != null)
+            && (m.Repository is not { Length: > 0 and <= 256 } repo ||
                 repo.Split('/') is not [var owner, var name] || !SafeSegment(owner) || !SafeSegment(name)
-                || !Hex(model.Revision, 40) || !Hex(model.InstallationId, 64)))
+                || !Hex(m.Revision, 40) || !Hex(m.InstallationId, 64)))
             throw new ArgumentException("Invalid installation identity.");
+    }
+
+    private void RecordValidated(Guid worker, WorkerModelReportV1 report)
+    {
 
         lock (gate)
         {
@@ -54,8 +80,30 @@ public sealed class RuntimeModelRegistry(TimeProvider clock)
                 .OrderBy(m => m.FileName, StringComparer.Ordinal).ThenBy(m => m.ModelId, StringComparer.Ordinal).ToArray();
             bool unknown = reports.Count == 0 || reports.Values.Any(r => r.Report.State == "unknown");
             string state = models.Length == 0 ? (unknown ? "unknown" : "unloaded") : (unknown ? "partial" : "loaded");
-            return new(state, models);
+            var now = clock.GetTimestamp();
+            var cutoff = clock.GetUtcNow() - ActivityLifetime;
+            var activities = new List<RunActivityV1>();
+            foreach (var entry in reports.Values)
+            {
+                if (entry.Report.Activity is { } activity && entry.Report.ObservedAt > cutoff &&
+                    clock.GetElapsedTime(entry.Received, now) < ActivityLifetime)
+                    activities.Add(new(activity.RunId, activity.Role, activity.Stage,
+                        activity.Stage == "generating" ? entry.Report.Model : null, activity.AgentName));
+            }
+            return new(state, models, activities, unknown ? null : ResolveDefaults());
         }
+    }
+
+    private DefaultModelNamesV1? ResolveDefaults()
+    {
+        // A loaded legacy worker could also acquire the next lease. Never infer from its current session.
+        if (reports.Values.Any(r => r.Report is { State: "loaded", DefaultModels: null })) return null;
+        var defaults = reports.Values.Select(r => r.Report.DefaultModels).OfType<DefaultModelNamesV1>().ToArray();
+        if (defaults.Length == 0) return null;
+        string? Unique(Func<DefaultModelNamesV1, string?> select) =>
+            defaults.Select(select).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).ToArray()
+                is [var name] ? name : null;
+        return new(Unique(m => m.Planner), Unique(m => m.Worker), Unique(m => m.Critic), Unique(m => m.Judge));
     }
 
     private void RemoveExpired(long timestamp)

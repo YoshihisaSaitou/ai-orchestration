@@ -572,6 +572,20 @@ Unique `(model_package_id, resolved_revision, format, quantization, provider_var
 
 `fixed`ではInstallation ID必須、`auto/disabled`ではnullをCHECKで保証する。
 
+FR-AGT-032 の generation_model はタスク失敗時に app_task_attempts.completion_response、計画・批評・最終判定の失敗時に run.failed.v1 の既存JSON（イベント・Outbox）へ確定処理と同じトランザクションで記録する。既存行は変更せず、旧記録の参照には app_run_model_usage の run_id と role を使用。DDL変更なし。
+
+FR-AGT-031 は既存の app_task_attempts.completion_response JSONに任意の failed_role を追加する。Hostがリース・版・Run設定を検証し、エラーコード、完了ハッシュ、タスク状態と同じトランザクションで保存する。DDL変更なし。失敗したRunの読取時のみ app_runs.completion_reason、失敗確定タスクの最終試行、固定版の app_role_model_settings を参照し、改名・削除前の担当名を復元する。旧行の書き換えは行わない。
+
+FR-AGT-030 では app_role_model_settings.models_json に userAgents を格納する。有効な担当があれば has_overrides=1。設定変更はHostによる既存の版照合と追記を使う。移行020で app_run_model_usage のrole制約を自作IDにも拡張し、既存の行と一意性を維持する。Hostは実行リース・状態・固定版の有効なIDを照合して実績を記録する。指示・助言は実績に複製しない。
+
+FR-AGT-024 では移行019で app_role_model_settings に chat_id（NULLは共通、既存行も共通）と inherit_global を追加する。版は全体で一意の追記式。Hostが有効なチャットと設定の版を同一書込トランザクションで照合し、設定または継承に戻した記録を追加する。Run作成時は対象チャットの最新行が個別ならその行、継承または未登録なら最新の共通行を選ぶ。選択した行に上書きがない場合は role_model_version をNULLとし、他の設定に戻らない。以前の版と履歴は保持する。旧版へ戻す場合は更新前のバックアップを使用する。
+
+FR-AGT-023 では app_role_model_settings.models_json に usePlanner、useCritic、useJudge を追加する。従来の has_overrides は有効な割当または役割の省略があれば1。割当がオフでも省略設定はRunに紐づく。旧JSONは全役割有効。SQLite移行018で app_verification_batches の source_critic_review_id と next_work_item_id をNULL許可にする。既存の参照は維持し、スコープ検査は対応する役割を省略した場合にだけNULLを許す。Critic省略時も候補の処理待ち区分はreview_pendingで、次の仕事は直接検証。Judge省略時は検証とRun終端・必要なメッセージ・Chat版・Event・Outboxを同一トランザクションで保存する。旧版に戻す場合は移行前のバックアップを使う。
+
+FR-AGT-021 のSQLite移行017で app_run_model_usage を追加する。run_id は app_runs への外部キー。run_id、role、file_name、repository、revision の組を一意とし、配布元のない場合は後二者を空文字とする。HostがリースとRun状態の確認、重複を無視した挿入を一つの書込みトランザクションで実行する。独立した実績記録で、Runの版・イベント列・Outboxは変更しない。既存Runへの補完なし。検証の実績は app_verification_batches を参照。
+
+FR-AGT-019のアプリ共通設定はSQLite移行016で `app_role_model_settings` に版ごとの4役のJSON、指定有無、UTC日時を追記する。初期版0は全て既定。Local Hostのみが書込み、最新の版番号を条件に次版を挿入する。FR-AGT-022では既存のmodels_jsonにenabledを保存し、旧JSONの省略時はtrueとする。FR-AGT-025のsingleModelも同じJSONに保存する。旧行はdefaultとして読み、has_overridesは選択中の方式に既定以外の指定があるか、役割を省略するときに1とする。スキーマ変更・旧行の更新は不要。Run作成時に有効な指定があれば `app_runs.role_model_version` でその版を参照する（削除制限）。移行016より前のRunおよび指定も省略もないRunはNULL。インストール先のパス、秘密情報、プロンプトは格納しない。旧版への切戻しには移行前バックアップを使う。
+
 ### 10.9 `app.model_runtime_snapshots`
 
 Run再現用にInstallation、Revision、Quantization、Runtime/API version、Load parameter、Context、GPU offload、Generation parameterをImmutable JSONとして保存する。

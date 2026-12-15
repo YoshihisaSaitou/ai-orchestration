@@ -2,9 +2,20 @@ using AiOrchestration.Contracts.Models;
 
 namespace AiOrchestration.Client;
 
-public interface IModelSearchClient
+public interface IRoleModelClient
 {
     Task<InstalledModelV1[]> InstalledAsync(CancellationToken token);
+    Task<RoleModelSettingsV1> ReadRoleModelsAsync(CancellationToken token);
+    Task<RoleModelSettingsV1> ReadChatRoleModelsAsync(string chatId, CancellationToken token) =>
+        throw new NotSupportedException();
+    Task<RoleModelSettingsV1> SaveChatRoleModelsAsync(string chatId, long version, ChatRoleModelUpdateV1 update, CancellationToken token) =>
+        throw new NotSupportedException();
+    Task<RoleModelSettingsV1> SaveRoleModelsAsync(long version, RoleModelsV1 models, CancellationToken token);
+}
+
+public interface IModelSearchClient : IRoleModelClient
+{
+    Task<RunModelHistoryV1[]> ReadModelHistoryAsync(string chatId, CancellationToken token);
     Task<ModelSwitchV1> LoadInstalledAsync(string id, CancellationToken token);
     Task<ModelSwitchPollV1> SelectionAsync(CancellationToken token);
     Task<CatalogPageV1> SearchAsync(CatalogQueryV1 query, CancellationToken token);
@@ -14,6 +25,28 @@ public interface IModelSearchClient
 
 public sealed partial class LocalApiClient : IModelSearchClient
 {
+    public async Task<RunModelHistoryV1[]> ReadModelHistoryAsync(string chatId, CancellationToken token) =>
+        (await SendAsync<RunModelHistoryV1[]>(HttpMethod.Get, $"chats/{Uri.EscapeDataString(chatId)}/model-history",
+            null, null, null, token)).Value;
+
+    public Task RecordModelUsageAsync(string workItemId, ModelUsageReportV1 report, CancellationToken token) =>
+        SendAsync<bool>(HttpMethod.Put, $"worker/work-items/{Uri.EscapeDataString(workItemId)}/model-usage",
+            report, null, null, token);
+
+    public async Task<RoleModelSettingsV1> ReadChatRoleModelsAsync(string chatId, CancellationToken token) =>
+        (await SendAsync<RoleModelSettingsV1>(HttpMethod.Get, $"chats/{Escape(chatId)}/model-role-assignments",
+            null, null, null, token)).Value;
+
+    public async Task<RoleModelSettingsV1> SaveChatRoleModelsAsync(string chatId, long version, ChatRoleModelUpdateV1 update, CancellationToken token) =>
+        (await SendAsync<RoleModelSettingsV1>(HttpMethod.Put, $"chats/{Escape(chatId)}/model-role-assignments",
+            update, null, version, token)).Value;
+
+    public async Task<RoleModelSettingsV1> ReadRoleModelsAsync(CancellationToken token) =>
+        (await SendAsync<RoleModelSettingsV1>(HttpMethod.Get, "model-role-assignments", null, null, null, token)).Value;
+
+    public async Task<RoleModelSettingsV1> SaveRoleModelsAsync(long version, RoleModelsV1 models, CancellationToken token) =>
+        (await SendAsync<RoleModelSettingsV1>(HttpMethod.Put, "model-role-assignments", models, null, version, token)).Value;
+
     public async Task<InstalledModelV1[]> InstalledAsync(CancellationToken token) =>
         (await SendAsync<InstalledModelV1[]>(HttpMethod.Get, "model-installations", null, null, null, token)).Value;
     public async Task<ModelSwitchV1> LoadInstalledAsync(string id, CancellationToken token) =>

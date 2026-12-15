@@ -54,6 +54,88 @@ public sealed class ChatViewModelTests
     }
 
     [Fact]
+    public async Task RunEventsExposePlannerBeforeFailureWithoutUsingTaskState()
+    {
+        var client = new FakeLocalApiClient { StreamMode = FakeStreamMode.RouteAndFail, SnapshotState = "failed",
+            Failure = new("planner", "PLANNER_INVALID_OUTPUT", ModelName: "planner.gguf") };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = "Plan";
+        var states = new List<string>();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.RunState)) states.Add(vm.RunState);
+        };
+        await vm.SendMessageCommand.ExecuteAsync();
+        await vm.CurrentStreamTask;
+        Assert.Contains("planning", states);
+        Assert.DoesNotContain("completed", states);
+        Assert.Equal("failed", vm.RunState);
+        Assert.False(vm.IsRunActive);
+        Assert.True(vm.HasRunFailure);
+        Assert.Contains("Planner", vm.RunFailure);
+        Assert.Contains("planner.gguf", vm.RunFailure);
+        Assert.Contains("実行計画", vm.RunFailure);
+        Assert.Contains("PLANNER_INVALID_OUTPUT", vm.RunFailure);
+    }
+
+    [Fact]
+    public async Task FailureIsRestoredFromContextSharedWithHistoryAndClearedForAnotherRun()
+    {
+        var failure = new RunFailureV1("user_agent", "MODEL_TIMEOUT", "校正", 2, "editor.gguf");
+        var client = new FakeLocalApiClient { RunContext = new("old", "failed", 7, failure) };
+        await using var vm = CreateViewModel(client);
+        await ConnectAndLoadAsync(vm);
+        Assert.Contains("自作・校正", vm.RunFailure);
+        Assert.Contains("editor.gguf", vm.RunFailure);
+        Assert.Contains("2 回目", vm.RunFailure);
+        Assert.Contains("制限時間", vm.RunFailure);
+        var history = ModelHistoryItem.FromRun(new("old", DateTimeOffset.UtcNow, "failed", false, [], Failure: failure));
+        Assert.StartsWith(vm.RunFailure, history.Details);
+        client.RunContext = new("next", "completed", 8);
+        await vm.LoadChatCommand.ExecuteAsync();
+        Assert.False(vm.HasRunFailure);
+        Assert.Empty(vm.RunFailure);
+    }
+
+    [Theory]
+    [InlineData("worker", "MODEL_INVALID_OUTPUT", "Worker", "出力")]
+    [InlineData("critic", "CRITIC_REJECTED", "Critic", "却下")]
+    [InlineData("verifier", "VERIFICATION_FAILED", "Verifier", "検証")]
+    [InlineData("judge", "JUDGE_RUNTIME_FAILED", "Judge", "実行に失敗")]
+    public void FailureHistoryIdentifiesBuiltInRole(string role, string code, string label, string reason)
+    {
+        var item = ModelHistoryItem.FromRun(new("old", DateTimeOffset.UtcNow, "failed", true, [],
+            Failure: new(role, code)));
+        Assert.StartsWith($"失敗箇所　{label}", item.Details);
+        Assert.Contains(role == "verifier" ? "モデル不使用" : "モデル名不明", item.Details);
+        Assert.Contains(reason, item.Details);
+        Assert.Contains(code, item.Details);
+    }
+
+    [Theory]
+    [InlineData("secret/name.gguf")]
+    [InlineData("secret\\name.gguf")]
+    [InlineData("secret\nname.gguf")]
+    public void FailureNeverShowsAPathOrControlCharacters(string file)
+    {
+        var item = ModelHistoryItem.FromRun(new("run", DateTimeOffset.UtcNow, "failed", false, [],
+            Failure: new("worker", "MODEL_TIMEOUT", ModelName: file)));
+        Assert.DoesNotContain("secret", item.Details);
+        Assert.Contains("モデル名不明", item.Details);
+    }
+
+    [Fact]
+    public void FailureHistoryDoesNotExposeUnknownNamesOrCodes()
+    {
+        var history = ModelHistoryItem.FromRun(new("old", DateTimeOffset.UtcNow, "failed", false, [],
+            Failure: new("user_agent", "private-error", "unsafe/name", 1)));
+        Assert.Contains("担当を特定できません", history.Details);
+        Assert.DoesNotContain("unsafe", history.Details);
+        Assert.DoesNotContain("private", history.Details);
+    }
+
+    [Fact]
     public async Task RunStreamReconnectsFromLastSequenceAndIgnoresDuplicates()
     {
         var client = new FakeLocalApiClient
@@ -1147,6 +1229,7 @@ public sealed class ChatViewModelTests
     {
         Terminal,
         DisconnectThenTerminal,
+        RouteAndFail,
         AlwaysDisconnect,
         WaitForCancellation,
     }
@@ -1181,6 +1264,7 @@ public sealed class ChatViewModelTests
         public Exception? CancelException { get; set; }
         public string? CancelledRunId { get; private set; }
         private TaskCompletionSource _hostTerminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public RunFailureV1? Failure { get; init; }
         public string SnapshotState { get; init; } = "cancelled";
         public string? FinishStreamFor { get; set; }
         public Func<string, CancellationToken, Task>? BeforeStream { get; set; }
@@ -1460,7 +1544,7 @@ public sealed class ChatViewModelTests
             string runId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new LocalApiResponse<RunSnapshotResponseV1>(
-                CreateSnapshot(runId == CancelledRunId ? "cancelled" : SnapshotState) with { RunId = runId }, 1, "cor_test"));
+                CreateSnapshot(runId == CancelledRunId ? "cancelled" : SnapshotState) with { RunId = runId, Failure = Failure }, 1, "cor_test"));
 
         public Task<LocalApiResponse<RunSnapshotResponseV1>> CancelRunAsync(
             string runId,
@@ -1493,6 +1577,13 @@ public sealed class ChatViewModelTests
             if (FinishStreamFor == runId)
             {
                 yield return new RunEventV1(afterSequence + 1, "run.phase.changed.v1", "{\"phase\":\"completed\"}");
+                yield break;
+            }
+            if (StreamMode == FakeStreamMode.RouteAndFail)
+            {
+                yield return new(1, "run.route.selected.v1", """{"run_state":"planning"}""");
+                yield return new(2, "task.state.changed.v1", """{"state":"completed"}""");
+                yield return new(3, "run.failed.v1", """{"state":"failed"}""");
                 yield break;
             }
             if (StreamMode == FakeStreamMode.AlwaysDisconnect)

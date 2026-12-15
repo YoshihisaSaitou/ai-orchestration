@@ -1,0 +1,228 @@
+work_item_id: ao-user-agents-033
+summary: "ユーザーが自分でエージェントを作成しチャットに利用できるようにする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-030]
+acceptance_criteria: [AC-USR-1, AC-USR-2, AC-USR-3, AC-USR-4, AC-USR-5, AC-USR-6]
+test_ids: [T-USR-UI, T-USR-API, T-USR-RUN, T-USR-HISTORY, T-USR-BUDGET, T-USR-DEADLINE]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "User-defined agents affect settings, execution, persistence and operations."
+  status: complete
+  updated_docs: *docs
+  correction: "FR-AGT-030: updated requirements, detailed design, runtime contract, operations and ADR-003 before implementation. Existing basic design, persistence schema and public API remain accurate."
+
+decisions_needed: []
+human_decision: "既存の役割とは別に新しい担当を追加し、同じチャットで複数の自作エージェントを動かす"
+design_choices: "Up to four ordered independent advisers per generation task. Existing settings scope and shared deadline. See FR-AGT-030."
+risks: [local_context_and_deadline_pressure, user_instructions_retained_in_protected_settings, migration_020, native_accessibility_pending]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: FIX-033, status: complete}, {id: IMP-033, status: complete, description: "Contracts, immutable settings, Worker consultations and Desktop management"}]
+  review: [{id: REV-FIX-033, status: complete}, {id: REV-033, status: complete, description: "Check UI, snapshot, SQL upgrade, adviser isolation and public boundaries"}]
+  test: [{id: TEST-FIX-033, status: complete}, {id: TEST-033, status: complete, description: "Solution regression, live GGUF and native UI"}]
+  human_verification: [{id: HUMAN-033, status: pending, description: "User assessment and approval on intended Windows configuration"}]
+
+findings: []
+defects:
+  - id: UA-033-2
+    classification: specification_ambiguity
+    status: regression_passed
+    evidence: "ManagedUserAgentCompletesWithAdviceBeforeWorkerAndVerification on Gemma: adviser produced text (366 characters in isolated comparison), both usage entries present but no verification after 128s. The unbounded share of the common deadline for writer reasoning was not addressed by the adviser-only design."
+    owner: implementation
+    reproduction: "TaskGenerationExecutor probe with same local Gemma, 1 synthetic custom agent, 1024 total writer tokens: writer started after 34.5s, MODEL_TIMEOUT at 120.1s."
+  - id: UA-033-1
+    classification: human_rejection
+    status: regression_passed
+    evidence: "User reports failure when using custom agents. Read-only ModelHistory, Run snapshot and GetCompletionSnapshotAsync: 3 runs with custom model but no Worker usage, first attempt MODEL_INVALID_OUTPUT after 28-45s, task_attempts_exhausted. Verify private reasoning budget on isolated Gemma."
+    owner: implementation
+    reproduction: "Isolated b10715 managed runtime, same Gemma Q4_0, 4096 context, 4 threads, synthetic Japanese advice request, 256 tokens. Finish length, outputTokens 256, adviceChars 0."
+
+loop_control:
+  phase_return_count: 2
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "UA-033-2: timeout in writer after successful adviser generation, distinct from earlier empty adviser output."
+
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OpenAiCompatibleLocalModelRuntimeTests.cs
+    - .agents/work-items/ao-user-agents-033/state.yaml
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/WorkerQueueService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RuntimeStatus.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RuntimeModelRegistry.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ILocalModelRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelHistoryItem.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/CurrentModelViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatRoleSummaryViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/020_user_agents.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/UserAgentViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LiveRuntimeStatusTests.cs
+  commands:
+    - "dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q"
+    - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/UserAgents/"
+    - "dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/UserAgents/"
+    - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path"
+    - "$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path"
+    - "$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path"
+    - "dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/UserAgents/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/UserAgents/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~UserAgent|FullyQualifiedName~ChatRoleSummaryViewModelTests|FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~LiveRuntimeStatusTests\""
+    - "dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/UserAgents/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/UserAgents/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~UserAgent|FullyQualifiedName~LiveRuntimeStatusTests\""
+    - "dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Agents033Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets\" -v:q"
+    - "& ./src/AiOrchestration.Desktop/bin/Agents033Native/AiOrchestration.Desktop.exe | Out-Host"
+    - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
+  test_results:
+    - "Pass locked restore, solution build with analyzers 0 warnings/errors, diff check. No dependency/project drift. Commands run from solution directory except git from root."
+    - "Pass targeted 52 Integration + 21 Desktop. Added real leased adviser scenario and rebuilt integration, focused 3 Integration + 1 Desktop pass including two local GGUF and live label, verified history."
+    - "UI-033 test timing failure before Loaded. Test now awaits both Opened and Loaded, isolated native WinUI passed including two agent rows."
+  correction_evidence:
+    scope: "AC-USR-5/6 T-USR-BUDGET, T-USR-DEADLINE. ILocalModelRuntime request, TaskGenerationExecutor, managed adapter and OpenAiCompatibleLocalModelRuntimeTests, TaskGenerationExecutorTests, LiveRuntimeStatusTests, docs listed above. No package or schema changes."
+    revision: "28adb73 + 97CEF3C488BD1614D7992C9FD3568AC2D6FF38E2B9B96ED3E4F7E9539649F786"
+    commands:
+      - "dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q"
+      - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/AdviserBudget/"
+      - "dotnet vstest tests/AiOrchestration.Integration.Tests/bin/AdviserBudget/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests\""
+      - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path"
+      - "$env:AO_TEST_STATUS_GGUF=(Resolve-Path \"$env:LOCALAPPDATA/AiOrchestration/models/*/gemma-4-E4B_q4_0-it.gguf\").Path"
+      - "dotnet vstest tests/AiOrchestration.Integration.Tests/bin/AdviserBudget/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~ManagedUserAgentCompletes\""
+      - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/AdviserDeadline/"
+      - "dotnet vstest tests/AiOrchestration.Integration.Tests/bin/AdviserDeadline/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests\""
+      - "dotnet vstest tests/AiOrchestration.Integration.Tests/bin/AdviserDeadline/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~ManagedUserAgentCompletes\""
+      - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
+    results:
+      - "Locked restore and initial build pass, 40 focused tests pass. Isolated SwitchableRuntime on b10715 with synthetic Japanese policy comparison using 4096 context, 4 CPU threads: GenerateAsync limit 256 on UserAgents returned 0 advice chars at length. Same probe on AdviserBudget returned 366 at length. Earlier PowerShell probe passed an empty schema; corrected fixture to use null before comparison."
+      - "AdviserBudget failed end to end before verification. ExecuteAsync probe returned MODEL_TIMEOUT after 120s. Specification re-entry defined bounded shared advice and advised writer reasoning. Both cases covered."
+      - "AdviserDeadline build (zero warnings or errors), 50 focused tests, whitespace checks and ManagedUserAgentCompletesWithAdviceBeforeWorkerAndVerification passed in 59s with actual Gemma, temporary Host, chat setting, task, Worker and Verifier. Original user text never replayed."
+  source_identity: "28adb73 + worktree scoped SHA256 00E4203CDF56170D575FD5E51EB355980BCF4390C20E8E41C6ADD819203CC31E"
+  transition_matrix_refs:
+    - "UA-033-2 zero enabled -> unchanged. N enabled -> each gets min(128, floor(256/N), configured limit), all valid -> advised writer managed reasoning min(64, floor(limit/2)). Original timeout, final limit and validation remain."
+    - "UA-033-1 managed adviser -> min(32, max_tokens div 2) reasoning cap -> nonempty free text to writer. Unmanaged or normal writer -> unchanged. Empty, invalid, timeout and cancellation retain failure paths and shared deadline."
+    - "FR-AGT-030: local draft -> discard/reload unchanged, save via Host If-Match -> atomic append or stale 412. Inherit -> copy -> edit -> reset inherit. Omitted list retained."
+    - "Run insert selects effective immutable settings in transaction. Lease/restart/retry use same version, skip incompatible worker. Disabled -> no inference."
+    - "Executing attempt -> sequential private advice -> Worker -> existing verification. Empty/error -> existing task failure, cancellation/lease loss stops chain. No new Run states."
+    - "Host lease checked usage -> deduplicated insert or rejection, rename/delete preserves prior name. Atomic migration 019 -> 020 preserves old usage."
+  known_limitations: ["Attention to keyboard traversal, screen reader, high contrast, scaling and output usefulness requires Human verification. Local test environment only."]
+
+review_evidence:
+  reviewed_revision: "28adb73 + 97CEF3C488BD1614D7992C9FD3568AC2D6FF38E2B9B96ED3E4F7E9539649F786"
+  correction_checks:
+    - "Separate review pass, same workspace. No outstanding findings. AC-USR-5/6 and seven applicable docs checked. No new dependency, persistence, migration, authority or public API change."
+    - "Division occurs only inside nonempty enabled list. 0 to 4 enabled and disabled cases, configured token clamp, integer rounding, shared deadline, no bypass on empty/error/cancellation, Worker limit unchanged."
+    - "AgentId stays on adviser, HasAgentAdvice only after successful advice. Installed runtime preserves fields. Request body contains budget only for managed calls, no identity metadata or private reasoning. No added schema on text calls. Existing structured and no-advice requests retain prior semantics."
+    - "Gemma reproduced failure before and verified completed after. Run full regression including Qwen mixed models before restart. Timing and response quality are workload dependent."
+  original_reviewed_revision: "28adb73 + 00E4203CDF56170D575FD5E51EB355980BCF4390C20E8E41C6ADD819203CC31E (sorted docs and implementation/test files; SHA256 over concatenated uppercase SHA256 hex)"
+  documentation_checked: *docs
+  checks:
+    - "Separate review pass on same worktree without an external reviewer. AC-USR-1: shared and chat inheritance, draft isolation, removal via [], validation, disabled controls, default display and binding notification paths."
+    - "AC-USR-2: Host is sole writer. EffectiveRolesSql + version recheck before insert, no silent erasure by old client. Lease selection excludes unsupported generation, renewal only extends time. Retry reads pinned version."
+    - "AC-USR-3: role-specific runtimes via GeneratorFor, cancellation and lease renewal shared, sequential independent inputs and bounded advice. Worker alone completes attempt. No new permission, outward channel, log or dependency edge."
+    - "AC-USR-4: migration 020 atomic copy and key preservation, authenticated insert checks execution and enabled ID. Snapshot lookup shields historic names from edits. Live polling may miss short generations, history delivery remains best effort."
+  findings: []
+  recommendation: "Pass to test. Human UX and model quality remain open."
+
+test_evidence:
+  build_identity: "28adb73 + scoped 97CEF3C488BD1614D7992C9FD3568AC2D6FF38E2B9B96ED3E4F7E9539649F786 Debug x64 bin/AdviserDeadline"
+  correction_regression:
+    when: "2026-12-15 11:57 JST, Test role, same Windows and local CPU setup"
+    commands:
+      - "From solution directory with existing AO_TEST_STATUS_SERVER, AO_TEST_STATUS_GGUF and AO_TEST_SWITCH_GGUF Qwen fixtures"
+      - "dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/AdviserDeadline/ -- xUnit.ParallelizeTestCollections=false"
+    results:
+      - "Pass: Application 19, CLI 12, Contract 1, Desktop 94, Domain 25, Integration 228, Security 1. 380 passed, 0 failed, 3 unrelated opt-in tests skipped (Hub, CDN and separate auth/CORS fixture)."
+      - "T-USR-BUDGET and T-USR-DEADLINE covered by request boundary tests, disabled and 1-4 enabled cases, cancellation and real local leased task. Qwen mix and existing regression pass. Gemma 4 E4B Q4_0 also passed the same isolated Host/Worker case during implementation with b10715 CPU, 4 threads, 4096 context, 1024 writer tokens, shared deadline 120s."
+      - "No new UI or database behavior. Live user data not used for test sends. Subjective results and original user requests remain human verification."
+  initial_build_identity: "28adb73 + scoped 00E4203CDF56170D575FD5E51EB355980BCF4390C20E8E41C6ADD819203CC31E Debug x64 bin/UserAgents"
+  tester: "Test phase, 2026-12-15 08:56 JST"
+  commands:
+    - "dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/UserAgents/ -- xUnit.ParallelizeTestCollections=false"
+    - "& ./src/AiOrchestration.Desktop/bin/Agents033Native/AiOrchestration.Desktop.exe | Out-Host"
+    - "Use same AO_TEST_* local paths as implementation_evidence; solution directory."
+  automated_counts: "Application 19, CLI 12, Contract 1, Desktop 94, Domain 25, Integration 212, Security 1. 364 passed, 0 failed, 3 skipped."
+  environment:
+    - "Windows 11 x64 build 26300, SDK 10.0.400, WindowsAppSDK 2.4.0, Windows.SDK.BuildTools 10.0.28000.2526, Microsoft.Data.Sqlite 10.0.11 schema 020, temporary test DB."
+    - "llama.cpp b10715 win-cpu-x64 loopback, i7-1185G7, Qwen2.5 0.5B + 1.5B instruct Q4_K_M, live adviser test context 2048 two threads serial. Functional checks only, no hardware performance assessment."
+  results:
+    - "AC-USR-1/T-USR-UI Pass automated: RoleModelsViewModelTests CRUD, 4-row limit, inherited preview, inline toggles and single mode; native two-row test and regression pass after waiting for Loaded."
+    - "AC-USR-2/T-USR-API Pass: Host rejects malformed/duplicate input, preserves omitted settings, frozen lease after removal, old Worker excluded. Existing Host restart, ETag, auth and cancellation tests included."
+    - "AC-USR-3/T-USR-RUN Pass: independent inputs, two bounded outputs reach final only, disabled skipped, invalid and canceled calls. LiveRuntimeStatusTests ran two advisers with distinct local GGUF plus Worker and mandatory verification."
+    - "AC-USR-4/T-USR-HISTORY Pass: live adviser label, matching agent/file history, disabled ID rejected, deduplication, version 20 migration with history retained."
+    - "Not Run: opt-in remote Hub metadata, CDN download and standalone managed-runtime auth/CORS evidence fixture skipped by suite; no catalog or authentication changes. No live user data touched. Packaging and browser/mobile checks outside change."
+  mandatory_not_run: ["Human acceptance on normal chat UI, keyboard/screen reader, high contrast and 200 percent scaling, response quality and operational suitability"]
+
+human_evidence:
+  release_candidate: "Debug x64 bin/AdviserDeadline Desktop Host Worker, 28adb73 + 97CEF3C488BD1614D7992C9FD3568AC2D6FF38E2B9B96ED3E4F7E9539649F786"
+  initial_release_candidate: "Debug x64 bin/UserAgents Desktop Host Worker, 28adb73 + 00E4203CDF56170D575FD5E51EB355980BCF4390C20E8E41C6ADD819203CC31E"
+  environments: ["Local Windows x64 UserAgents Desktop, bundled Host, Orchestrator.Worker and managed llama.cpp, existing current-user settings"]
+  launch_check:
+    - "2026-12-15 JST requested restart. Checked typed client history and activity before stopping InlineRoles: 20 chats, none running, settings version 4."
+    - "Used bundled Microsoft.Data.Sqlite BackupDatabase in protected backup pre-user-agents-019-20261215-090445. SqliteSchema.InspectAsync returned 19/ok, SHA256 checked before switchover."
+    - "Closed Desktop and stopped matching Worker, managed child and Host. Start-Process UserAgents bundled Host. First readiness poll timed out; subsequent LocalHostDiscovery and health/ready returned ready, schema 20, integrity ok, supportsUserAgents true."
+    - "Started UserAgents Worker with existing launchSettings profile and visible Desktop. Confirmed a single updated process per component, managed child, responsive window, loaded gemma-4-E4B_q4_0-it.gguf, same settings version and chat count. No chat sent. Human decision still pending."
+  correction_launch:
+    - "2026-12-15 11:59 JST per user instruction restart all three after regression. Checked typed client state idle. Protected online backup pre-adviser-budget-020-20261215-115942 schema 20 integrity ok and SHA256 verified."
+    - "Closed identified UserAgents Desktop, stopped matching Worker and managed child plus Host. Start-Process bin/AdviserDeadline bundled Host, profiled Worker and visible Desktop. Rechecked paths and PIDs after launch: one each, responsive window, health ready, integrity ok, schema 20, settings version 9, 21 chats, Gemma 4 E4B loaded. No automatic retry or test message in live chat."
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: *docs
+  unresolved: []
+  first_next_action: "Confirm the next submission with the original agent settings and the adequacy of the answer."
+
+progress_reporting:
+  current: "UA-033-1 and UA-033-2 passed automated checks. AdviserDeadline running for user verification, approval pending."

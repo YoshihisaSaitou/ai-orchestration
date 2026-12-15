@@ -370,7 +370,19 @@ Chatは左側に検索可能な履歴とフォルダー操作、上部に実行P
 | Model detail | Revision、Variant、License、Resource、Install |
 | Installed models | Load、Unload、Update、Delete、Role references |
 | Runtime monitor | Process、Queue、RAM/VRAM、Context、Token/s、Health |
-| Role assignments | `fixed/auto/disabled`、Capability、Evaluation |
+| 使用モデルの履歴（FR-AGT-021） | Workerがモデルの最初の応答時に実績を報告。HostがリースとRunの段階を確認してSQLiteに保存。Desktopは会話別に読み取る。 |
+| チャット実行状況（FR-AGT-020） | Workerが生成ごとにRun・役割・処理段階を報告し、Hostがメモリ上で集約。Desktopが選択中のRunと照合する。永続履歴とモデル設定には影響しない。 |
+| 失敗時のモデル名（FR-AGT-032） | Workerが生成に使ったセッションのファイル名を報告し、Hostが失敗した担当に対応する名前を返す。現在の設定やライブ表示は参照しない。 |
+| 失敗の確認（FR-AGT-031） | HostがRun終了理由と確定したタスクの記録から担当と原因を返す。Desktopのチャットとモデル履歴は同じ日本語の説明を使う。 |
+| 自作エージェント（FR-AGT-030） | 共通・チャット別のAI設定に名前、指示、利用チェックとモデルを持つ担当を追加する。Workerは有効な担当を順番に呼び、得た助言を踏まえて回答する。担当はツール、承認、検証、ルーティングの権限を持たない。 |
+
+| 次回のAIの直接編集（FR-AGT-029） | Desktopは選択中チャットの見出し下で概要と編集を切り替える。AI設定と同じモデル選択・既定名・版照合を使い、保存先を対象チャットに限定する。 |
+| AI設定の既定モデル名（FR-AGT-028） | 共通・チャット別のモデル選択欄でも「次回のAI」と同じWorkerの既定名を使い、選択中の役割に合わせて表示する。保存する値は既定のままとする。 |
+| チャットのAI設定表示（FR-AGT-026） | Desktopは選択中のチャットの保存済み設定とモデル一覧を既存のLocal APIから読み、見出し下に次回の役割とモデルを表示。既定のモデル名（FR-AGT-027）はWorkerが報告する役割ごとの既定値から取得する。現在ロード中のモデルや実績とは独立させる。 |
+| チャット別AI設定（FR-AGT-024） | Desktopのチャット見出し「AI設定」で共通設定の継承または個別設定を選択。Hostはチャット単位の設定を優先し、Run作成時に確定する。 |
+| 役割の選択（FR-AGT-023） | HostがRun作成時に利用する役割を固定する。任意のAIを省略してもWorkerとVerifierは維持し、設定で省略した役割はモデル履歴に明記する。 |
+| 役割別モデル（FR-AGT-019、FR-AGT-022） | Desktopから認証済みLocal Hostへ全チャット共通の設定を保存。オンでは役割別、オフでは単一の指定（FR-AGT-025）を新規Runに適用する。WorkerはRunに紐づく指定を起動設定より優先する。 |
+| Role assignments | `fixed/auto/disabled`、Capability、Evaluation。Workerの固定割当は生成役割別に設定し、同時に保持する推論プロセスは1つ（FR-AGT-018） |
 | Approval center | Risk、target、argument diff、effect、Approve/Reject |
 | RAG sources | Source、Version、scope、ingestion status、reindex |
 | Evaluation | Dataset、configuration、metrics、comparison |
@@ -615,7 +627,7 @@ Mock ModelだけのPassを実Modelの品質Passとして扱わない。Device/GP
 
 ### Chat の最終回答
 
-実モデル用の Worker は Verifier と Judge を有効にする。Judge は受理済み Critic と検証結果を参照し、採用した候補を Host が元の会話ブランチに公開する。
+実モデル用の Worker は Verifier と、有効な役割を起動する。以下は全役割を使う場合の動作。Judge は受理済み Critic と検証結果を参照し、採用した候補を Host が元の会話ブランチに公開する。
 
 ### Model Search の実行経路
 

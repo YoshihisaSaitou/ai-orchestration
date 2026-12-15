@@ -1,0 +1,137 @@
+work_item_id: ao-inline-chat-roles-032
+summary: "次回のAI欄でチャットの役割の利用有無とモデルを直接編集できるようにする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-029, FR-AGT-024, FR-AGT-026, FR-AGT-028]
+acceptance_criteria:
+  - "AC-INL-1 FR-AGT-029 inline switches, mandatory roles and selectable models T-INL-UI T-INL-HUMAN"
+  - "AC-INL-2 FR-AGT-029 chat-only edits and inheritance, explicit save and refresh T-INL-VM T-INL-HOST"
+  - "AC-INL-3 FR-AGT-029 conflict, reload, cancel, duplicate and late response isolation T-INL-VM T-INL-UI"
+test_ids: [T-INL-VM, T-INL-UI, T-INL-HOST, T-INL-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: &affected [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+  reason: "Edit selected chat assignments in the existing summary. No change to API, SQLite or execution semantics."
+  status: complete
+  updated_docs: *affected
+
+decisions_needed: []
+risks: ["Never write inherited changes to global settings.", "Prevent stale responses from changing a new editor. Preserve message composer and existing run."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-032, status: complete, description: "Implement inline chat editing and regression tests"}]
+  review: [{id: REV-032, status: complete}]
+  test: [{id: TEST-032, status: complete}]
+  human_verification: [{id: T-INL-HUMAN, status: pending}]
+
+findings: []
+defects:
+  - id: IMP-INL-1
+    status: resolved
+    cause: "WinUI selector state carried across cancelled editing sessions in a reused presenter."
+    evidence: "FolderTitles.CheckInlineEditingAsync failed on reopen. An x:Load attempt hit generated CS1061 FindName on Window. Creating a fresh presenter per editor fixed reopening, both save modes, keyboard and prompt preservation."
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatRoleSummaryViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatRoleSummaryViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs
+    - .agents/work-items/ao-inline-chat-roles-032/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/InlineRoles/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/InlineRoles/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/InlineRoles/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~RuntimeModelStatusTests|FullyQualifiedName~ChatRoleSummaryViewModelTests|FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Inline032Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Inline032Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  test_results:
+    - "Locked restore pass, full x64 build and WinUI fixture build pass, zero warnings/errors. .NET SDK 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526, Windows target 26100. No lock drift."
+    - "T-INL-VM T-INL-HOST focused tests 99 passed. T-INL-UI passed in isolated WinUI harness. Initial AC-INL-3 cancel/reopen failed. After replacing the reused presenter the isolated UI and full build passed. Native build and execution commands were repeated. CRLF-aware diff check clean."
+    - "Source diff check passed, Desktop and Presentation use Client/Contracts, no added dependencies."
+  transition_matrix_refs:
+    - "FR-AGT-029 detailed design: selected -> edit/load -> draft or retry. Changed valid draft -> versioned chat-only save -> refresh summary on success or remain open for recovery. No-op and duplicate save disabled."
+    - "Cancel, switch or close -> dispose old draft. Already submitted writes target original chat only. Host remains only writer. No changes to shared settings, DB schema, message, lease or execution contract."
+  known_limitations: ["Only explicit Save writes a chat override. Switching chats discards drafts. An already submitted save targets only its original chat.", "Existing Desktop not replaced. Visual acceptance pending."]
+
+review_evidence:
+  reviewed_revision: "28adb73 plus scoped worktree 202528039BFE2C3A SHA256 prefix"
+  checks:
+    - "Separate checklist review by same agent, no external reviewer. AC-INL-1 checked inline template, keyboard labels, bounded height, both modes, mandatory roles and default names against four affected docs."
+    - "AC-INL-2 checked inherited copy, no-op guard, nonempty fixed chat ID, existing versioned save API and later lease. No global save path in chat-only mode, schema or execution change."
+    - "AC-INL-3 verified disposal, editor identity check on late completion, conflict/reload and IMP-INL-1 fresh presenter fix. Physical accessibility remains human."
+  documentation_checked: *affected
+  findings: []
+  recommendation: pass
+
+test_evidence:
+  build_identity: "28adb73 plus scoped 202528039BFE2C3A. bin/InlineRoles Desktop 14F202D0B7DBDFD0 Host 8DE24FB21BA41D5B Worker 33A5200881769043 SHA256 prefixes."
+  environment:
+    - "2026-12-15 08:08 JST Codex Windows x64 Debug .NET 10 WinUI temporary databases schema 19. Local llama-server with Qwen 2.5 0.5B and 1.5B Q4_K_M GGUFs."
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/InlineRoles/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Inline032Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  results:
+    - "FR-AGT-029 AC-INL-1 T-INL-UI pass. Native WinUI fixture at narrow conversation width edited roles, switched between single and per-role choices, used default names, reached keyboard targets, preserved unsent message and returned to summary."
+    - "AC-INL-2 T-INL-VM T-INL-HOST pass. Same-title chats retained independent settings. Inherited edits created only a chat override. The following lease used the selected single model, retained inactive role selections and skipped disabled roles."
+    - "AC-INL-3 T-INL-VM T-INL-UI pass. Cancel/reopen regression IMP-INL-1 verified twice. Read/write errors, version conflict then reload, duplicate save and delayed completion after navigation covered."
+    - "Full regression 361 passed, zero failed, 3 skipped (opt-in real Hub metadata, CDN transfer and separate managed authentication and CORS fixture). Reviewed hashes stable and scoped diff checks clean."
+  exclusions:
+    - "No schema, API, runtime selection, packaging or model quality change. Physical high contrast, scaling, screen reader and final acceptance remain human checks."
+  mandatory_not_run: [T-INL-HUMAN pending confirmation on the updated desktop]
+
+human_evidence:
+  release_candidate: "ao-inline-chat-roles-032 202528039BFE2C3A"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, documentation]
+  unresolved: []
+  first_next_action: "T-INL-HUMAN verify chat-only edits and cancellation on the updated Desktop, check usability, 200% scale, high contrast and screen reader, then record human decision."
+
+progress_reporting:
+  current: "Automated gates passed. Running app not replaced. Awaiting T-INL-HUMAN."

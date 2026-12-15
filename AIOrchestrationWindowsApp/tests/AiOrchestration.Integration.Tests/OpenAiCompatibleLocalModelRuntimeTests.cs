@@ -338,6 +338,45 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     }
 
     [Theory]
+    [InlineData(true, false, 128, 32)]
+    [InlineData(true, false, 64, 32)]
+    [InlineData(true, false, 63, 31)]
+    [InlineData(true, false, 1, 0)]
+    [InlineData(false, false, 128, null)]
+    [InlineData(true, true, 1024, 64)]
+    [InlineData(true, true, 127, 63)]
+    [InlineData(true, true, 1, 0)]
+    [InlineData(false, true, 1024, null)]
+    public async Task UserAgentReservesTextBudgetWithoutForcingASchema(bool managed, bool writer, int limit, int? expected)
+    {
+        var agent = CreateRequest() with
+        {
+            AgentId = writer ? null : $"agent_{Guid.CreateVersion7():N}",
+            AgentName = writer ? null : "custom-adviser",
+            HasAgentAdvice = writer,
+            MaxOutputTokens = limit
+        };
+        using var handler = new StubHandler(async (request, ct) =>
+        {
+            var json = await request.Content!.ReadAsStringAsync(ct);
+            using var body = System.Text.Json.JsonDocument.Parse(json);
+            var root = body.RootElement;
+            Assert.Equal(expected.HasValue, root.TryGetProperty("reasoning_budget_tokens", out var budget));
+            if (expected.HasValue) Assert.Equal(expected.Value, budget.GetInt32());
+            Assert.Equal(limit, root.GetProperty("max_tokens").GetInt32());
+            Assert.False(root.TryGetProperty("response_format", out _));
+            Assert.False(root.TryGetProperty("temperature", out _));
+            Assert.DoesNotContain("HasAgentAdvice", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("custom-adviser", json);
+            if (agent.AgentId != null) Assert.DoesNotContain(agent.AgentId, json);
+            return SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
+            handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
+        await ReadAllAsync(runtime.GenerateAsync(agent, default));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, true)]

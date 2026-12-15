@@ -1,0 +1,149 @@
+work_item_id: ao-run-failure-details-034
+summary: "失敗したRunの担当エージェントと失敗理由をGUIで確認できるようにする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+
+requirements: [FR-AGT-031]
+acceptance_criteria: [AC-FAIL-1, AC-FAIL-2, AC-FAIL-3, AC-FAIL-4]
+test_ids: [T-FAIL-UI, T-FAIL-ROLE, T-FAIL-STORE, T-FAIL-SAFE]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "Failure attribution, safe reason display, Local API and persisted evidence."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: ["Old task failures with advisers may lack attribution. Do not infer role from model usage.", "Existing non-task runtime codes may be coarse.", "Human accessibility check pending."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-034, status: complete}]
+  review: [{id: REV-034, status: complete}]
+  test: [{id: TEST-034, status: complete}]
+  human_verification: [{id: HUMAN-034, status: pending}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ITaskAttemptRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/TaskAttemptService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Failure.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IRunRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/RunService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RunFailureText.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelHistoryItem.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerQueueApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/PlannerRuntimeIntegrationTests.cs
+    - .agents/work-items/ao-run-failure-details-034/state.yaml
+  commands:
+    - "dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q"
+    - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/FailureDetails/"
+    - "dotnet build tests/AiOrchestration.Desktop.Tests/AiOrchestration.Desktop.Tests.csproj -c Debug --no-restore --no-dependencies -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/FailureDetails/"
+    - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/FailureDetails/"
+    - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path\n$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path\n$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path\ndotnet vstest tests/AiOrchestration.Desktop.Tests/bin/FailureDetails/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/FailureDetails/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~Failure|FullyQualifiedName~PlannerRuntimeIntegrationTests|FullyQualifiedName~ChatViewModelTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~OrchestrationWorkerGenerationTests\""
+    - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
+  test_results:
+    - "28adb73 + worktree 034 SHA256(sorted file hashes) 3482F19B56A1266B253A5E65FC96ACC17EEC8A61E44A0B9BE18CB20D62D107C3"
+    - "Locked restore and solution build PASS. Standalone test build with --no-dependencies failed CS0246 resolving new DTO. Full solution build repeated PASS 0 warnings and errors. No lock drift. No new dependency edges. Git whitespace and trailing spaces PASS."
+    - "FR-AGT-031 AC-FAIL-1..4 focused tests PASS 138 (Desktop 62, Integration 76), including replay, retry, invalid IDs, old data, name after changes, unknown code, reopened SQLite and live snapshot."
+  transition_matrix_refs:
+    - "FR-AGT-031 Worker task failure -> active role on failed result -> Host verifies lease, immutable enabled ID and version -> attempt JSON + task + outbox atomically. Malformed or stale -> no mutation. Same payload -> replay, changed role -> conflict."
+    - "Retry -> if successful no failure. Failed Run -> latest terminal failed task only, or normalized phase reason. Old role absent -> unknown if ambiguous. Historical name from Run settings."
+    - "Desktop terminal snapshot or reopened context -> visible failure. New chat, run, nonfailed -> clear. Model history shares safe formatting. Missing evidence -> generic reason."
+  known_limitations: ["Human WinUI layout/accessibility check pending. Existing releases may have no precise code or agent."]
+
+review_evidence:
+  reviewed_revision: "28adb73 + worktree 034 SHA256(sorted file hashes) 3482F19B56A1266B253A5E65FC96ACC17EEC8A61E44A0B9BE18CB20D62D107C3"
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass
+  checks:
+    - "Separate checklist review by same session, no external reviewer. Compared six docs and ADRs with presented role, reason allowlist and last attempt filtering. No findings."
+    - "AC-FAIL-1/2 ChatViewModel clears on Run change, checks snapshot ID and restores current-run. Both views wrap shared text, user names only from frozen settings. Actual display pending human."
+    - "AC-FAIL-3/4 Verified validation, transactional lease and version, hash omission when null, replay conflict, schema 20, cancellation and terminal-only joins. No new payload containing prompt, exception or model text."
+
+test_evidence:
+  build_identity: "28adb73 + worktree 034 SHA256(sorted file hashes) 3482F19B56A1266B253A5E65FC96ACC17EEC8A61E44A0B9BE18CB20D62D107C3"
+  environment:
+    - "Windows 11 x64 26300, .NET SDK 10.0.400 Debug x64 bin/FailureDetails/, Windows App SDK 2.4.0, Windows.SDK.BuildTools 10.0.28000.2526, Microsoft.Data.Sqlite 10.0.11, schema 20."
+    - "Isolated databases, local llama-server, Qwen2.5 0.5B and 1.5B Q4_K_M."
+  commands:
+    - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path\n$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path\n$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path\ndotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/FailureDetails/ -- xUnit.ParallelizeTestCollections=false"
+    - "$ErrorActionPreference = 'Stop'\n[xml]$doc = Get-Content -Raw -Encoding utf8 src/AiOrchestration.Desktop/MainWindow.xaml\n$blocks = $doc.SelectNodes(\"//*[local-name()='TextBlock']\")\n$failure = @($blocks | Where-Object { $_.GetAttribute('Text') -eq '{x:Bind ViewModel.RunFailure, Mode=OneWay}' })\n$history = @($blocks | Where-Object { $_.GetAttribute('Text') -eq '{x:Bind Details}' })\nif ($failure.Count -ne 1 -or $failure[0].GetAttribute('Visibility') -notmatch 'HasRunFailure' -or $failure[0].GetAttribute('AutomationProperties.LiveSetting') -ne 'Polite' -or $history.Count -lt 1) {throw 'missing binding'}\nforeach ($b in @($failure[0], $history[0])) {\n    if ($b.GetAttribute('TextWrapping') -ne 'Wrap' -or $b.GetAttribute('IsTextSelectionEnabled') -ne 'True') {throw 'missing wrap or selection'}\n}\n'PASS: XAML binding, visibility, live region, wrapping, selectable text'"
+  results:
+    - "2026-12-15 12:40-12:43 JST Test role, FR-AGT-031. Automated PASS 388, FAIL 0, skipped 3. Application 19, CLI 12, Contract 1, Desktop 100, Domain 25, Integration 230, Security 1."
+    - "T-FAIL-UI / AC-FAIL-1 PASS failed snapshot, reopened chat, same details in model history, subsequent Run clears. XAML static check PASS binding, live setting, wrapping, selectable text."
+    - "T-FAIL-ROLE / AC-FAIL-2 PASS first and second agent vs writer, name after settings replacement, Planner, Critic and Verifier/Judge text. Legacy ambiguous role marked unknown."
+    - "T-FAIL-STORE / AC-FAIL-3 PASS two attempts, last reason only on Run failure, identical replay, changed role conflict, disabled/invalid role rejected, reopened repository. No migration needed."
+    - "T-FAIL-SAFE / AC-FAIL-4 automated PASS unrecognized code and invalid name not displayed, no private instructions. Human usability remains pending."
+    - "Not run unrelated opt-in integration tests: live public Hub metadata, full CDN download, managed-runtime auth/CORS fixture. No installer, schema or platform changes."
+  mandatory_not_run: ["Human only: inspect failed chat and reopened model history with a long name, keyboard, focus, scaling, high contrast and Narrator on WinUI."]
+
+human_evidence:
+  release_candidate: "28adb73 + worktree 034 SHA256(sorted file hashes) 3482F19B56A1266B253A5E65FC96ACC17EEC8A61E44A0B9BE18CB20D62D107C3"
+  environments: ["Windows 11 x64, bin/FailureDetails bundled Host, profiled Worker, visible Desktop, Gemma 4 E4B Q4_0."]
+  launch_checks:
+    - "2026-12-15 JST operator-requested restart. Verified worktree fingerprint, idle Run contexts, exact old process paths and child ownership. CloseMainWindow Desktop, Stop-Process old Worker, owned runtime and Host. Start-Process updated Host, Worker using launchSettings and Desktop."
+    - "One process per updated path, Desktop responding with a window, managed runtime loaded. GET health/ready, model-role-assignments, model-runtime/status and chats: integrity ok, schema 20, version 9, 21 chats unchanged. Read-only model-history returned 17 failed Runs with failure fields, 10 current-run failures with details. Legacy role may be unknown. No live message sent. Human visual and accessibility checks pending."
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, documentation, review_evidence, test_evidence]
+  unresolved: ["Human owns actual WinUI verification and final approval. Updated application running."]
+  first_next_action: "Check failure label and history, accessibility and Japanese wording on the updated Desktop."
+
+progress_reporting:
+  current: "Automated checks passed. Updated Desktop, Host and Worker started and verified. Awaiting human verification."

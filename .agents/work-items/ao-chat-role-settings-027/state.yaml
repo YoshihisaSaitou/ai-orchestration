@@ -1,0 +1,148 @@
+work_item_id: ao-chat-role-settings-027
+summary: "チャットごとに利用するAIの役割とモデルをGUIから設定する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-024]
+acceptance_criteria: [AC-CHAT-AI-1 GUI scope and inheritance, AC-CHAT-AI-2 Run isolation, AC-CHAT-AI-3 persistence compatibility and conflicts]
+test_ids: [T-CHAT-UI, T-CHAT-FLOW, T-CHAT-DB, T-CHAT-REGRESSION, T-CHAT-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "Per-chat scope, inheritance, API, persistence and GUI."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: [Backup before migration 019, Inherited preview may change until save, Full chat overrides exclude later shared edits]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-027, status: complete, description: Implement chat AI settings}]
+  review: [{id: REV-027, status: complete, description: Verify scope and snapshot semantics}]
+  test: [{id: TEST-027, status: complete, description: Check GUI and regression}]
+  human_verification: [{id: HUMAN-027, status: pending, description: Verify actual chats}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/019_chat_role_settings.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RoleModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.ModelCatalog.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LiveRuntimeStatusTests.cs
+    - .agents/work-items/ao-chat-role-settings-027/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ChatRoles/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/ChatRoles/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/ChatRoles/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~RuntimeModelStatusTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Chat027Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/RoleModels.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Chat027Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+    - Node sqlite in memory, apply 016 and 019, read EffectiveRolesSql for A B and missing chat before and after individual save, reset, global change and pragma foreign_key_check.
+  test_results:
+    - "Pass locked restore, solution and native builds with zero warnings/errors. Diff check and in-memory SQL checks pass."
+    - "Pass T-CHAT-UI 8 Desktop and isolated native WinUI seven dialog cycles. T-CHAT-FLOW and T-CHAT-DB scoped Integration 74 passed including live GGUF, two same-title chats, inherited preview, reset, deleted chat, conflicts, restart, migrations and previously frozen models."
+    - "28adb73 plus dirty worktree. SHA256 prefix 141454B6E786D9E1 over concatenated hashes of documented sources in changed_files order excluding state.yaml. T-CHAT-HUMAN pending."
+  transition_matrix_refs:
+    - "Unconfigured or reset follows shared. Individual save appends a full chat version, reset appends inheritance. Reader resolves latest of each scope by ID, no mutable cache."
+    - "Host transaction validates active chat and If-Match against latest relevant settings. Conflicting save or deleted chat fails without writes. Reopen after uncertain save. Cancel and reload discard draft only."
+    - "Host freezes effective settings at Run insert for all branches. Later edits and process restart do not affect existing Runs or history. Worker protocol and required stages unchanged."
+  known_limitations: [Whole chat override does not follow later shared edits, Existing 026 build left running, Back up before schema 19 launch]
+
+review_evidence:
+  reviewed_revision: "28adb73 plus scoped SHA256 141454B6E786D9E1. Separate checklist pass by same assistant, no external reviewer."
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass_to_test
+  checks:
+    - "Checked seven FR-AGT-024 references and five profiles. AC-CHAT-AI-1 fixed chat ID from selected view, independent API paths, explicit inherited preview and draft, no global fallback on load failure. Mandatory stages and installation validation preserved."
+    - "AC-CHAT-AI-2 shared SQL selection covers all Run inserts and setting reads. Explicit default or disabled overrides cannot fall through to global. Existing version joins for history and Worker remain immutable. No new runtime access, logging or external dependencies."
+    - "AC-CHAT-AI-3 changed data is append-only. SQLite migration 019 keeps old rows shared. Active chat check and latest shared/local version comparison during serialized write prevent stale updates. Other chat writes never change relevant ETag. Covered invalid input, deleted chat, reset, same title, restart and migrations. No open findings."
+
+test_evidence:
+  build_identity: "28adb73 plus scoped 141454B6E786D9E1. bin/ChatRoles Desktop A6A8C68FD4C4504E Host FE196E15ADF237C1 Worker 7C335B8A1ECD5146 SHA256 prefixes."
+  environment:
+    - "2026-12-13 22:34 JST Codex, Windows x64 .NET 10 Debug WinUI. Temporary Host DB, SQLite schema 19. Test fixtures include llama-server and Qwen 2.5 0.5B and 1.5B GGUFs."
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/ChatRoles/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Chat027Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+    - "node --disable-warning=ExperimentalWarning -e with node:sqlite memory DB, schema 016 tables plus shared row and past Run at version 18, BEGIN IMMEDIATE, migration 019, ROLLBACK, repeat with COMMIT, EffectiveRolesSql for A B and missing chat, pragma foreign_key_check and integrity_check."
+  results:
+    - "FR-AGT-024 AC-CHAT-AI-1 T-CHAT-UI pass. Seven native dialog cycles, inherited preview, change, save, reopen, return to shared, displayed selections, keyboard access and no shared writes from individual settings."
+    - "AC-CHAT-AI-2 T-CHAT-FLOW pass. Two same-title chats, different roles and installed model IDs, defaults overriding shared, history, pending Run after change and restart. Local GGUF Worker and mandatory verification with all optional roles off through the chat editor."
+    - "AC-CHAT-AI-3 T-CHAT-DB pass. Invalid and missing selections, stale versions, deleted chat, Host restart, shared settings continuity, schema upgrades, synthetic rollback and reapply preserving Run FK, integrity ok."
+    - "T-CHAT-REGRESSION AC-CHAT-AI-1/2/3 diff and reviewed hash checks pass. 347 passed, 0 failed, 3 skipped. Live Hub metadata and CDN opt-ins disabled, separate managed-runtime authentication and CORS test skipped explicitly. Outside this settings change."
+  exclusions:
+    - "No production data migration or downgrade, disk-full simulation, deployment, signing, benchmarks or clean-install checks. Shared runtime and workflow policies unchanged. Human usability and release decision pending."
+  mandatory_not_run: [T-CHAT-HUMAN pending human confirmation on updated Desktop]
+
+human_evidence:
+  release_candidate: "ao-chat-role-settings-027 141454B6E786D9E1"
+  environments: ["2026-12-13 22:39 JST Windows x64. User requested switch from AgentRoles to reviewed ChatRoles build for T-CHAT-HUMAN."]
+  measurements:
+    - "No active Runs. Closed old Desktop and stopped old Worker, its runtime and Host. SQLite Online Backup before-chat-roles-20261213-223826.db in protected user data directory. SHA256 59DC435B4DCB89C5CC80B326F1B89B8339DD60082059EED8A2EC651DD29AB8FA. Verified schema 18 snapshot integrity, FK checks and counts."
+    - "Start-Process reviewed Host, Worker with launchSettings environment and visible Desktop. Schema 19 integrity ok and no FK violations. Preserved 27 Runs, 36 messages, 15 verification batches and shared settings version 2."
+    - "Desktop window responding. Both clients connected to Host. GET live healthy, ready ready, runtime loaded gemma-4-E4B_q4_0-it.gguf. GET for an existing chat returned inherited global settings and agent selection capability. No setting writes or test message during launch."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, documentation]
+  unresolved: []
+  first_next_action: "T-CHAT-HUMAN compare individual and inherited chats in the running updated application, inspect model histories and reset, record human decision."
+
+progress_reporting:
+  current: "Updated Desktop, Host and Worker running. Schema 19 and chat settings read verified after backup. Awaiting human verification."

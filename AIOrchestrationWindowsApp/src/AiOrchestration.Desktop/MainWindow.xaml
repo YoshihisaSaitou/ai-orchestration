@@ -8,6 +8,101 @@
     Title="AI Orchestration">
     <Grid x:Name="Workspace" RequestedTheme="Dark" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
           SizeChanged="OnWorkspaceSizeChanged">
+        <Grid.Resources>
+            <DataTemplate x:Key="InlineModelChoice">
+                <TextBlock Text="{Binding CompactLabel}" TextWrapping="Wrap" MaxWidth="420"
+                           ToolTipService.ToolTip="{Binding Detail}" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            </DataTemplate>
+            <DataTemplate x:Key="InlineRoleEditor" x:DataType="vm:RoleModelsViewModel">
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Text="次回のAI · このチャットのみ" TextWrapping="Wrap" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}"/>
+                        <Button Grid.Column="1" Content="キャンセル" Padding="8,4" IsEnabled="{x:Bind CanReload, Mode=OneWay}"
+                                AutomationProperties.Name="次回のAIの編集をキャンセル" Click="CancelInlineRoles"/>
+                        <Button Grid.Column="2" Content="保存" Padding="12,4" IsEnabled="{x:Bind CanSave, Mode=OneWay}"
+                                Style="{ThemeResource AccentButtonStyle}" AutomationProperties.Name="このチャットの次回のAIを保存" Click="SaveInlineRoles"/>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" MaxHeight="220" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                  IsTabStop="True" AutomationProperties.Name="次回のAIの編集">
+                        <StackPanel Spacing="4" Padding="0,0,10,2">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <CheckBox Content="役割別モデルを使用" IsEnabled="{x:Bind CanToggle, Mode=OneWay}"
+                                          IsChecked="{x:Bind UseRoleModels, Mode=TwoWay}"/>
+                                <Button Grid.Column="1" Click="ReloadInlineRoles" IsEnabled="{x:Bind CanReload, Mode=OneWay}"
+                                        Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="次回のAIを再読み込み"
+                                        ToolTipService.ToolTip="変更を破棄して再読み込み">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+                                </Button>
+                            </Grid>
+                            <TextBlock Text="{x:Bind Message, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                       Style="{ThemeResource CaptionTextBlockStyle}"/>
+                            <ComboBox HorizontalAlignment="Stretch" AutomationProperties.Name="有効なすべてのAIのモデル"
+                                      Visibility="{x:Bind ShowSingleModel, Mode=OneWay}" IsEnabled="{x:Bind CanSelectSingle, Mode=OneWay}"
+                                      ItemsSource="{x:Bind Choices, Mode=OneWay}" SelectedItem="{x:Bind SingleModel, Mode=TwoWay}"
+                                      ItemTemplate="{StaticResource InlineModelChoice}"/>
+                            <Grid ColumnDefinitions="108,*" ColumnSpacing="6">
+                                <CheckBox Content="Planner" MinWidth="0" AutomationProperties.Name="Planner を使用"
+                                          IsEnabled="{x:Bind CanChooseAgents, Mode=OneWay}" IsChecked="{x:Bind UsePlanner, Mode=TwoWay}"/>
+                                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="0" AutomationProperties.Name="Planner のモデル"
+                                          Visibility="{x:Bind UseRoleModels, Mode=OneWay}" IsEnabled="{x:Bind CanSelectPlanner, Mode=OneWay}"
+                                          ItemsSource="{x:Bind PlannerChoices, Mode=OneWay}" SelectedItem="{x:Bind Planner, Mode=TwoWay}"
+                                          ItemTemplate="{StaticResource InlineModelChoice}"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="108,*" ColumnSpacing="6">
+                                <TextBlock Text="Worker（必須）" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="0" AutomationProperties.Name="Worker のモデル"
+                                          Visibility="{x:Bind UseRoleModels, Mode=OneWay}" IsEnabled="{x:Bind CanSelect, Mode=OneWay}"
+                                          ItemsSource="{x:Bind WorkerChoices, Mode=OneWay}" SelectedItem="{x:Bind Worker, Mode=TwoWay}"
+                                          ItemTemplate="{StaticResource InlineModelChoice}"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="108,*" ColumnSpacing="6">
+                                <CheckBox Content="Critic" MinWidth="0" AutomationProperties.Name="Critic を使用"
+                                          IsEnabled="{x:Bind CanChooseAgents, Mode=OneWay}" IsChecked="{x:Bind UseCritic, Mode=TwoWay}"/>
+                                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="0" AutomationProperties.Name="Critic のモデル"
+                                          Visibility="{x:Bind UseRoleModels, Mode=OneWay}" IsEnabled="{x:Bind CanSelectCritic, Mode=OneWay}"
+                                          ItemsSource="{x:Bind CriticChoices, Mode=OneWay}" SelectedItem="{x:Bind Critic, Mode=TwoWay}"
+                                          ItemTemplate="{StaticResource InlineModelChoice}"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="108,*" ColumnSpacing="6">
+                                <CheckBox Content="Judge" MinWidth="0" AutomationProperties.Name="Judge を使用"
+                                          IsEnabled="{x:Bind CanChooseAgents, Mode=OneWay}" IsChecked="{x:Bind UseJudge, Mode=TwoWay}"/>
+                                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="0" AutomationProperties.Name="Judge のモデル"
+                                          Visibility="{x:Bind UseRoleModels, Mode=OneWay}" IsEnabled="{x:Bind CanSelectJudge, Mode=OneWay}"
+                                          ItemsSource="{x:Bind JudgeChoices, Mode=OneWay}" SelectedItem="{x:Bind Judge, Mode=TwoWay}"
+                                          ItemTemplate="{StaticResource InlineModelChoice}"/>
+                            </Grid>
+                            <ItemsControl ItemsSource="{x:Bind Agents, Mode=OneWay}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:UserAgentViewModel">
+                                        <Grid ColumnDefinitions="108,*" ColumnSpacing="6" Margin="0,0,0,4">
+                                            <CheckBox MinWidth="0" IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
+                                                      IsChecked="{x:Bind Enabled, Mode=TwoWay}" AutomationProperties.Name="{x:Bind Name}">
+                                                <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <ComboBox Grid.Column="1" MinWidth="0" HorizontalAlignment="Stretch"
+                                                      AutomationProperties.Name="{x:Bind ModelLabel}" Visibility="{x:Bind ShowModel, Mode=OneWay}"
+                                                      IsEnabled="{x:Bind CanSelect, Mode=OneWay}" ItemsSource="{x:Bind Choices}"
+                                                      SelectedItem="{x:Bind Model, Mode=TwoWay}" ItemTemplate="{StaticResource InlineModelChoice}"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="Verifier（必須） · モデル不使用" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="ModelHistoryEntry" x:DataType="vm:ModelHistoryItem">
+                <StackPanel Margin="0,10" Spacing="5">
+                    <TextBlock Text="{x:Bind Heading}" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                    <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                    <TextBlock Text="{x:Bind RunId}" Style="{ThemeResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DataTemplate>
+        </Grid.Resources>
         <SplitView x:Name="Shell" DisplayMode="Inline" IsPaneOpen="True"
                    PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
             <SplitView.Pane>
@@ -121,6 +216,8 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Row="6" Spacing="4">
                         <Button Content="モデル検索" HorizontalAlignment="Stretch" Click="OpenModelSearch"/>
+                        <Button Content="役割別モデル" HorizontalAlignment="Stretch" Click="OpenRoleModels" IsEnabled="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}"
+                                AutomationProperties.Name="共通の役割別モデルの設定" ToolTipService.ToolTip="共通設定を使うチャットの役割とモデルを変更"/>
                         <Button Content="フォルダーを管理" HorizontalAlignment="Stretch">
                             <Button.Flyout><Flyout><ScrollViewer MaxHeight="420"><StackPanel Width="220" Spacing="7">
                                 <ComboBox Header="開いている会話の整理用フォルダー" DisplayMemberPath="Path" HorizontalAlignment="Stretch"
@@ -174,7 +271,8 @@
                 <Border BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="8,6">
                     <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
                         <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Margin="4,4,4,0" TextWrapping="Wrap"
-                                   Style="{ThemeResource CaptionTextBlockStyle}" Text="{x:Bind CurrentModel.Label, Mode=OneWay}"/>
+                                   x:Name="ChatActivity" AutomationProperties.LiveSetting="Polite"
+                                   Style="{ThemeResource CaptionTextBlockStyle}" Text="{x:Bind CurrentModel.ChatLabel, Mode=OneWay}"/>
                         <Button x:Name="HistoryButton" Click="ToggleHistory" Style="{ThemeResource SubtleButtonStyle}"
                                 AutomationProperties.Name="会話履歴を開閉" ToolTipService.ToolTip="会話履歴を開閉"><SymbolIcon Symbol="GlobalNavigationButton"/></Button>
                         <Button Grid.Column="1" HorizontalAlignment="Center" AutomationProperties.Name="実行 Profile とモデル割当">
@@ -182,7 +280,7 @@
                             <Button.Flyout><Flyout><StackPanel Width="220" Spacing="12">
                                 <ComboBox Header="実行 Profile" HorizontalAlignment="Stretch" ItemsSource="{x:Bind ViewModel.ExecutionProfiles}"
                                           SelectedItem="{x:Bind ViewModel.ExecutionProfile, Mode=TwoWay}"/>
-                                <TextBlock Text="役割別モデルは実行時の Worker 構成で決まります。" TextWrapping="Wrap"/>
+                                <TextBlock Text="実行中の担当AIと使用モデルはチャット上部に表示されます。" TextWrapping="Wrap"/>
                             </StackPanel></Flyout></Button.Flyout>
                         </Button>
                         <ToggleButton Grid.Column="2" x:Name="InspectorButton" Click="ToggleInspector"
@@ -194,13 +292,20 @@
                 <Grid Grid.Row="1" x:Name="PaneGrid">
                     <Grid.ColumnDefinitions><ColumnDefinition x:Name="ConversationColumn" Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="0"/></Grid.ColumnDefinitions>
                     <Grid x:Name="ConversationPane" Padding="16,10" RowSpacing="8" RowDefinitions="Auto,*,Auto,Auto,Auto">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind ViewModel.ActiveChatTitle, Mode=OneWay}" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{x:Bind ViewModel.ActiveLocation, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{ThemeResource CaptionTextBlockStyle}"/>
                             </StackPanel>
-                            <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="会話設定" ToolTipService.ToolTip="会話設定">
+                            <Button Grid.Column="1" Content="AI設定" Click="OpenChatRoles"
+                                    IsEnabled="{x:Bind RoleSummary.CanEditChat, Mode=OneWay}"
+                                    AutomationProperties.Name="このチャットのAI設定"
+                                    ToolTipService.ToolTip="このチャットで使う役割とモデルを選択"/>
+                            <Button Grid.Column="2" Content="モデル履歴" Click="OpenModelHistory"
+                                    IsEnabled="{x:Bind ViewModel.HasChat, Mode=OneWay}"
+                                    ToolTipService.ToolTip="このチャットで使用したモデルを実行ごとに確認"/>
+                            <Button Grid.Column="3" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="会話設定" ToolTipService.ToolTip="会話設定">
                                 <SymbolIcon Symbol="Setting"/>
                                 <Button.Flyout><Flyout><StackPanel Width="240" Spacing="10">
                                     <Button Content="タイトルを変更" Click="RenameChat" IsEnabled="{x:Bind ViewModel.CanManageChat, Mode=OneWay}"/>
@@ -210,6 +315,26 @@
                                     <TextBlock Text="{x:Bind ViewModel.ActiveBranchSummary, Mode=OneWay}" TextWrapping="Wrap"/>
                                 </StackPanel></Flyout></Button.Flyout>
                             </Button>
+                            <Grid Grid.Row="1" Grid.ColumnSpan="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="0,6,0,0"
+                                  Visibility="{x:Bind ViewModel.HasChat, Mode=OneWay}">
+                                <ScrollViewer x:Name="RoleSummaryScroll" Visibility="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}" MaxHeight="112" IsTabStop="True"
+                                              AutomationProperties.Name="次回のAIと使用モデル" HorizontalScrollMode="Disabled">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock FontWeight="SemiBold" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                                                   Text="{x:Bind RoleSummary.Heading, Mode=OneWay}"/>
+                                        <TextBlock x:Name="RoleSummaryText" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                                                   Text="{x:Bind RoleSummary.Details, Mode=OneWay}"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                                <Button Grid.Column="1" x:Name="EditRolesButton" Content="編集" VerticalAlignment="Top"
+                                        Visibility="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}" Click="EditInlineRoles"
+                                        AutomationProperties.Name="次回のAIを編集" ToolTipService.ToolTip="このチャットの役割とモデルを編集"/>
+                                <Button x:Name="RefreshRolesButton" Grid.Column="2" Visibility="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}" VerticalAlignment="Top" Style="{ThemeResource SubtleButtonStyle}"
+                                        Click="RefreshRoleSummary" AutomationProperties.Name="次回のAI設定を更新" ToolTipService.ToolTip="次回のAI設定を更新">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+                                </Button>
+                                <Border x:Name="InlineRoles" Grid.ColumnSpan="3" Visibility="{x:Bind RoleSummary.IsEditing, Mode=OneWay}"/>
+                            </Grid>
                         </Grid>
                         <ListView Grid.Row="1" AutomationProperties.Name="会話メッセージ" ItemsSource="{x:Bind ViewModel.Messages}" SelectedItem="{x:Bind ViewModel.SelectedMessage, Mode=TwoWay}">
                             <ListView.ItemTemplate><DataTemplate><StackPanel Margin="0,8" Spacing="4">
@@ -230,6 +355,9 @@
                                 <Button Grid.Column="1" Content="接続" AutomationProperties.Name="Local Host に接続" Command="{x:Bind ViewModel.ConnectCommand}"/>
                             </Grid>
                             <TextBlock Visibility="{x:Bind ViewModel.IsConnected, Mode=OneWay}" AutomationProperties.LiveSetting="Polite" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                            <TextBlock Visibility="{x:Bind ViewModel.HasRunFailure, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"
+                                       Foreground="{ThemeResource SystemFillColorCriticalBrush}" IsTextSelectionEnabled="True"
+                                       Text="{x:Bind ViewModel.RunFailure, Mode=OneWay}" TextWrapping="Wrap"/>
                             <TextBlock x:Name="ErrorText" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Text="{x:Bind ViewModel.VisibleError, Mode=OneWay}" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Border Grid.Row="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10" Padding="8">

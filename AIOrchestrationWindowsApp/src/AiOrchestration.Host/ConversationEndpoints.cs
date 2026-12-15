@@ -199,7 +199,7 @@ public static class ConversationEndpoints
             response => response.ChatVersion);
     }
 
-    private static long ReadIfMatch(HttpContext context)
+    internal static long ReadIfMatch(HttpContext context)
     {
         var values = context.Request.Headers.IfMatch;
         if (values.Count != 1)
@@ -222,7 +222,7 @@ public static class ConversationEndpoints
             throw new ApiRequestException(
                 StatusCodes.Status400BadRequest,
                 "IF_MATCH_INVALID",
-                "If-Match must contain one quoted non-negative chat version.");
+                "If-Match must contain one quoted non-negative version.");
         }
 
         return version;

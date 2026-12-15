@@ -10,6 +10,10 @@ namespace AiOrchestration.Integration.Tests;
 public sealed class SqliteConversationRepositoryTests
 {
     private const string RemoveWorkspaceMigration = """
+        drop table app_run_model_usage;
+        delete from app_schema_migrations where migration_id in ('017_run_model_usage', '018_optional_agents', '019_chat_role_settings', '020_user_agents');
+        drop table app_role_model_settings;
+        delete from app_schema_migrations where migration_id = '016_role_models';
         create temp table internal_owner as select project_id from app_standalone_scope;
         drop table app_standalone_scope;
         delete from app_projects where id in (select project_id from internal_owner);
@@ -27,7 +31,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(15, secondHealth.UserVersion);
+        Assert.Equal(20, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -68,6 +72,67 @@ public sealed class SqliteConversationRepositoryTests
     }
 
     [Fact]
+    public async Task VersionSixteenAddsEmptyModelHistoryOnce()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repo = new SqliteConversationRepository(database.ConnectionString);
+        var chat = CreateChat();
+        await repo.AddProjectAsync(Project.Create(chat.ProjectId, "legacy", Now), default);
+        await repo.AddChatAsync(chat, default);
+        await using (var db = new SqliteConnection(database.ConnectionString))
+        {
+            await db.OpenAsync();
+            await using var downgrade = db.CreateCommand();
+            downgrade.CommandText = """
+                drop table app_run_model_usage;
+                delete from app_schema_migrations where migration_id in ('017_run_model_usage', '018_optional_agents', '019_chat_role_settings', '020_user_agents');
+                drop index ix_role_settings_scope_version;
+                alter table app_role_model_settings drop column inherit_global;
+                alter table app_role_model_settings drop column chat_id;
+                pragma user_version = 16;
+                """;
+            await downgrade.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(20, (await SqliteSchema.InitializeAsync(database.ConnectionString)).UserVersion);
+        Assert.Equal("ok", (await SqliteSchema.InitializeAsync(database.ConnectionString)).IntegrityResult);
+        Assert.Empty((await repo.ReadModelHistoryAsync(chat.Id, default))!);
+    }
+
+    [Fact]
+    public async Task VersionFifteenAddsRoleModelsOnceAndKeepsExistingChats()
+    {
+        await using var database = await TempSqliteDatabase.CreateAsync();
+        using var repo = new SqliteConversationRepository(database.ConnectionString);
+        var chat = CreateChat();
+        await repo.AddProjectAsync(Project.Create(chat.ProjectId, "legacy", Now), default);
+        await repo.AddChatAsync(chat, default);
+        await using (var db = new SqliteConnection(database.ConnectionString))
+        {
+            await db.OpenAsync();
+            await using var downgrade = db.CreateCommand();
+            downgrade.CommandText = """
+                drop trigger trg_app_verification_batches_scope_insert;
+                alter table app_runs drop column role_model_version;
+                drop table app_run_model_usage;
+                delete from app_schema_migrations where migration_id in ('017_run_model_usage', '018_optional_agents', '019_chat_role_settings', '020_user_agents');
+                drop table app_role_model_settings;
+                delete from app_schema_migrations where migration_id = '016_role_models';
+                pragma user_version = 15;
+                """;
+            await downgrade.ExecuteNonQueryAsync();
+        }
+        var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
+        Assert.Equal(20, health.UserVersion);
+        Assert.Equal("ok", health.IntegrityResult);
+        var settings = await repo.ReadRoleModelsAsync(default);
+        Assert.Equal(Contracts.Models.RoleModelsV1.Defaults, settings.Models);
+        await repo.SaveRoleModelsAsync(settings.Version, settings.Models, default);
+        await SqliteSchema.InitializeAsync(database.ConnectionString);
+        Assert.Equal(1, (await repo.ReadRoleModelsAsync(default)).Version);
+        Assert.NotNull(await repo.GetChatAsync(chat.ProjectId, chat.Id, default));
+    }
+
+    [Fact]
     public async Task VersionFourteenNeverReclassifiesNamedProjectsAndReusesTheStandaloneScope()
     {
         await using var database = await TempSqliteDatabase.CreateAsync();
@@ -80,6 +145,8 @@ public sealed class SqliteConversationRepositoryTests
             await connection.OpenAsync();
             await using var downgrade = connection.CreateCommand();
             downgrade.CommandText = $"""
+                drop trigger trg_app_verification_batches_scope_insert;
+                alter table app_runs drop column role_model_version;
                 {RemoveWorkspaceMigration}
                 pragma user_version = 14;
                 """;
@@ -87,7 +154,7 @@ public sealed class SqliteConversationRepositoryTests
         }
 
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
-        Assert.Equal(15, health.UserVersion);
+        Assert.Equal(20, health.UserVersion);
         Assert.Equal("ok", health.IntegrityResult);
         var workspace = await repo.ReadWorkspaceAsync(default);
         Assert.Equal(chat.ProjectId, Assert.Single(workspace.Projects).Id);
@@ -112,6 +179,8 @@ public sealed class SqliteConversationRepositoryTests
             await db.OpenAsync();
             await using var legacy = db.CreateCommand();
             legacy.CommandText = $"""
+                drop trigger trg_app_verification_batches_scope_insert;
+                alter table app_runs drop column role_model_version;
                 {RemoveWorkspaceMigration}
                 drop view app_chat_folder_paths;
                 drop trigger trg_folder_parent_insert;
@@ -126,7 +195,7 @@ public sealed class SqliteConversationRepositoryTests
             await legacy.ExecuteNonQueryAsync();
         }
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
-        Assert.Equal(15, health.UserVersion);
+        Assert.Equal(20, health.UserVersion);
         Assert.Null(Assert.Single(await repo.ListChatFoldersAsync(chat.ProjectId, default)).ParentFolderId);
         var row = Assert.Single(await repo.ReadHistoryAsync(null, 50, default));
         Assert.Equal(chat.Id, row.Id);
@@ -202,8 +271,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(15, health.UserVersion);
-        Assert.Equal(15, repeatedHealth.UserVersion);
+        Assert.Equal(20, health.UserVersion);
+        Assert.Equal(20, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();

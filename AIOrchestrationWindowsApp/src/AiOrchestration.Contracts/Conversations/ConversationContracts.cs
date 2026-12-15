@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using AiOrchestration.Contracts.Runs;
 
 namespace AiOrchestration.Contracts.Conversations;
 
@@ -11,7 +12,8 @@ public sealed record ChatWorkspaceV1(string StandaloneId, IReadOnlyList<ProjectR
 public sealed record ChatHistoryItemV1(string Id, string Title, string ProjectName, string? FolderName,
     string? ProjectId = null, string? FolderId = null, string? FolderPath = null, long Version = 0);
 
-public sealed record ChatRunContextV1(string? RunId, string? State, long LastSequence)
+public sealed record ChatRunContextV1(string? RunId, string? State, long LastSequence,
+    [property: JsonPropertyName("failure"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunFailureV1? Failure = null)
 {
     public static ChatRunContextV1 Empty { get; } = new(null, null, 0);
 }

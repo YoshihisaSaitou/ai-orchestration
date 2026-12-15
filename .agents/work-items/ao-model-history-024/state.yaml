@@ -1,0 +1,151 @@
+work_item_id: ao-model-history-024
+summary: "チャット実行後も各AIが使用した実モデルの履歴をGUIで確認する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md, .agents/profiles/sqlite-local-storage.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
+
+requirements: [FR-AGT-021]
+acceptance_criteria:
+  - AC-H1 First response of each model generation under a valid lease records the actual file and available provenance, even for short calls.
+  - AC-H2 Group roles per Run newest first for the selected chat, including failures and cancellations, without using current assignments or other chats.
+  - AC-H3 Preserve usage across restart and setting changes, handle legacy data without guesses, show confirmed Verifier without a model.
+  - AC-H4 Reject invalid inputs or lost leases, deduplicate retries and do not block generation on reporting failure. Distinguish empty and error in accessible Japanese GUI.
+test_ids: [H-DB, H-API, H-WORKER, H-UI, H-REGRESSION, H-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "New authenticated usage endpoints, SQLite migration 017 and chat history GUI."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: [Partial records if no response or host unavailable, Pre-migration backup required before real database upgrade]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-024, status: complete, description: Implement and test history}]
+  review: [{id: REV-024, status: complete, description: Audit isolation and lease checks}]
+  test: [{id: TEST-024, status: complete, description: Run full regression and UI checks}]
+  human_verification: [{id: HUMAN-024, status: pending, description: Validate model history after restart}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/database-design.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/017_run_model_usage.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.ModelHistory.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RuntimeModelRegistry.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.ModelCatalog.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ModelSearchViewModelTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelHistoryItem.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LiveRuntimeStatusTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - .agents/work-items/ao-model-history-024/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/ModelHistory/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/ModelHistory/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/ModelHistory/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~RuntimeModelStatusTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/History024Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/History024Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  test_results:
+    - "Locked restore and solution build, native build and whitespace checks passed. Zero build warnings or errors."
+    - "37 targeted integration cases passed including migrations, leased Worker and real GGUF with isolated Host, restart, settings, scoped and terminal history and live status regression."
+    - "WinUI dialog rendered completed roles, Verifier and missing data. Existing history and activity checks passed."
+  transition_matrix_refs:
+    - "Worker idle -> generating -> first event -> report session identity. One bounded retry on transport failure. No response or cancellation before report yields no row."
+    - "Host only writer. Active lease and phase in immediate transaction -> insert once or ignore duplicate. Wrong lease or phase rejected. Terminal states retain rows. No Run version change."
+    - "GUI opens selected chat -> read single snapshot -> list or empty/error. Reopening requeries after restart. Deleted chats excluded."
+  known_limitations: [Unavailable reports cannot be backfilled, History groups repeated calls by role and model, Existing processes and user database unchanged]
+
+review_evidence:
+  reviewed_revision: "28adb73 + existing work + ao-model-history-024. SHA256 prefixes for changed source/docs 595653238AD1CFA2, Desktop 5788C5D384AD5865, Worker 7951E1DA3347CF33, bundled Host 00B3AE19C8846F9D"
+  documentation_checked: *docs
+  findings: []
+  recommendation: "Pass to Test. No actionable findings. Separate specification-based review by the same agent."
+  checks:
+    - "AC-H1 Traced all four generation paths through lease renewal and first response to the actual runtime session. No reliance on current configuration or sample frequency."
+    - "AC-H2 Active chat and project filter in one SQLite snapshot. Ordered executions, terminal outcomes and no unconfirmed role substitutions. UI filters late reads by selected chat."
+    - "AC-H3 Schema 017 unique key and no backfill. Existing verification table for non-model step. Checked migration and restart tests and six documents."
+    - "AC-H4 Existing authenticated pipeline, validated model and role, immediate write transaction checks owner, expiry, Run state and work type. No Run edits, path or content storage. Bounded retry and cancellation cleanup checked."
+
+test_evidence:
+  build_identity: "28adb73 + existing work + ao-model-history-024. SHA256 prefixes for changed source/docs 595653238AD1CFA2, Desktop 5788C5D384AD5865, Worker 7951E1DA3347CF33, bundled Host 00B3AE19C8846F9D"
+  environment: ["2026-12-13 JST 21:05 onward. Codex Test role, Windows x64 .NET SDK 10.0.400 Debug", "AO_TEST_STATUS_SERVER llama-b10715 CPU, AO_TEST_STATUS_GGUF Qwen2.5 0.5B Q4_K_M and AO_TEST_SWITCH_GGUF 1.5B Q4_K_M. Isolated Host and test DBs. Functional checks only."]
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/ModelHistory/
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/ModelHistory/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/History024Native/AiOrchestration.Desktop.exe
+  results:
+    - "H-DB AC-H2/H3 PASS upgrade 16 to 17, earlier upgrades, repeat, integrity, repository reopen and Host restart. Changed settings and second Run left original model intact."
+    - "H-API AC-H1/H2/H4 PASS valid reporting, path rejection, owner, stage, duplicate and late requests, chat isolation, completed/failed/cancelled histories and verification."
+    - "H-WORKER AC-H1/H4 PASS real local leased generation stored actual GGUF filename without Desktop status polling."
+    - "H-UI AC-H2/H3/H4 PASS isolated native history rendering, Verifier, legacy missing data, existing live and folder UI."
+    - "H-REGRESSION initial parallel run 328 passed, 1 failure ENV-024, 3 skipped. Host discovery health timeout on low_consistency before history requests. Not reproduced in targeted or serial runs. No product or timeout changes."
+    - "H-REGRESSION serial rerun PASS 329 passed, 0 failed. Three unrelated opt-in tests skipped for external metadata, CDN transfer and separate CORS. Build hashes and whitespace verified."
+    - "H-HUMAN NOT RUN pending human owner on personal environment. No real database upgrade performed."
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Debug bin/ModelHistory hashes in test_evidence.build_identity"
+  environments: ["2026-12-13 JST Windows x64. Switched from ChatActivity to ModelHistory Desktop, bundled Host and Worker for H-HUMAN."]
+  measurements:
+    - "Idle before closure. SQLite online backup of schema 16 verified with integrity_check and 25 Runs before upgrade. Old Desktop closed normally, old Worker, runtime and Host stopped."
+    - "Updated Host healthy and ready with schema 17 and integrity ok. Desktop responding. Desktop and Worker connected to updated Host. Runtime loaded gemma-4-E4B_q4_0-it.gguf. Role settings and chat model history GET successful, legacy history has no invented models. After upgrade 25 Runs and quick_check ok. No new chat submitted or role settings edited."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [test_evidence, review_evidence, implementation_evidence, documentation]
+  unresolved: ["Human owner to assess readability, keyboard navigation and actual usage after restart. Updated processes running, DB upgraded with verified backup."]
+  first_next_action: "Verify the new model history dialog after a new completed chat and after reopening it."
+
+progress_reporting:
+  current: "Updated Desktop, Host and Worker started. Migration and connections verified. Awaiting human usability confirmation."

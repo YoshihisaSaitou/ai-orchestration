@@ -1,0 +1,142 @@
+work_item_id: ao-chat-default-names-030
+summary: "次回のAIで既定の役割にも使用予定のモデル名を表示する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/agent-orchestration.md, .agents/profiles/local-model-runtime.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-AGT-027, FR-AGT-026]
+acceptance_criteria:
+  - "AC-DEF-1 FR-AGT-027 role launch files, successful shared selection and restart, independent from temporary sessions T-DEF-RUNTIME"
+  - "AC-DEF-2 FR-AGT-027 safe status names, late/expired/conflicting and legacy reports T-DEF-API"
+  - "AC-DEF-3 FR-AGT-027 inline display of defaults, explicit precedence, skips and recovery T-DEF-UI T-DEF-HUMAN"
+test_ids: [T-DEF-RUNTIME, T-DEF-API, T-DEF-UI, T-DEF-HUMAN]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: *docs
+  reason: "Worker reports effective defaults for next chat role display."
+  status: complete
+  updated_docs: *docs
+
+decisions_needed: []
+risks: ["Do not use temporary sessions or prior history to infer defaults.", "Status propagation takes several seconds. Legacy/ambiguous defaults remain unconfirmed."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: IMP-030, status: complete, description: "Project resolved default names from Worker status into the chat summary"}]
+  review: [{id: REV-030, status: complete}]
+  test: [{id: TEST-030, status: complete}]
+  human_verification: [{id: T-DEF-HUMAN, status: pending}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - docs/requirements-specification.md
+    - docs/basic-design.md
+    - docs/detailed-design.md
+    - docs/api-and-external-integration-specification.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/adr/adr-003-local-model-runtime-adapter.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RuntimeStatus.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/WorkerModelAssignments.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/RuntimeStatusReporter.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RuntimeModelRegistry.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/CurrentModelViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatRoleSummaryViewModel.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatRoleSummaryViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RuntimeModelStatusTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerModelAssignmentTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LiveRuntimeStatusTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs
+    - .agents/work-items/ao-chat-default-names-030/state.yaml
+  commands:
+    - dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q
+    - dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/DefaultNames/
+    - dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/DefaultNames/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/DefaultNames/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~RuntimeModelStatusTests|FullyQualifiedName~ChatRoleSummaryViewModelTests|FullyQualifiedName~RoleModelsViewModelTests|FullyQualifiedName~InstalledModelSwitchTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~LiveRuntimeStatusTests|FullyQualifiedName~SqliteConversationRepositoryTests"
+    - dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Defaults030Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets" -v:q
+    - ./src/AiOrchestration.Desktop/bin/Defaults030Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  test_results:
+    - "Locked restore pass, full x64 build and WinUI fixture build pass, zero warnings/errors. .NET SDK 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526, Windows target 26100. No lock drift."
+    - "T-DEF-RUNTIME T-DEF-API T-DEF-UI focused tests 94 passed. T-DEF-UI passed in isolated WinUI harness. Isolated local llama-server, Qwen 2.5 0.5B and 1.5B."
+    - "Source diff check passed, Desktop and Presentation use Client/Contracts, no added dependencies."
+  transition_matrix_refs:
+    - "FR-AGT-027 detailed design and API: startup -> launch assignments or successfully restored shared selection. Worker switch success after durable remember -> new shared defaults. Failed or temporary switch -> unchanged. No new persisted state."
+    - "Host valid increasing reports -> per-role consensus; unknown, absent or expired -> unavailable. UI status change -> rerender cached active settings only. Explicit/disabled roles unaffected. Chat change -> clear, ignore late responses."
+  known_limitations: ["Names are unavailable for older workers or conflicting reports and updates may lag by one poll.", "Existing Desktop not replaced. Visual acceptance pending."]
+
+review_evidence:
+  reviewed_revision: "28adb73 plus scoped worktree 0253B371BB65F0AC SHA256 prefix"
+  checks:
+    - "Separate checklist review by same agent, no external reviewer. AC-DEF-1 verified shared selection written only on successful restoration or switch, fixed launch roles mapped by ID and temporary loads isolated. No selection storage or lease policy change."
+    - "AC-DEF-2 optional authenticated V1 fields, file-only validation, expiry, sequence and conflicting reports considered. Reviewed all six affected docs."
+    - "AC-DEF-3 explicit and skipped roles take precedence, status rerenders cached effective settings only, cleared on chat selection change. Disposal unsubscribes. Confirmed UI wrapper and focus checks, physical accessibility remains human."
+  documentation_checked: *docs
+  findings: []
+  recommendation: pass
+
+test_evidence:
+  build_identity: "28adb73 plus scoped 0253B371BB65F0AC. bin/DefaultNames Desktop 252CE6B9E2DE8267 Host 8DE24FB21BA41D5B Worker 33A5200881769043 SHA256 prefixes."
+  environment:
+    - "2026-12-14 06:42 JST Codex Windows x64 Debug .NET 10 WinUI temporary databases schema 19. Local llama-server with Qwen 2.5 0.5B and 1.5B Q4_K_M GGUFs."
+  commands:
+    - dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/DefaultNames/ -- xUnit.ParallelizeTestCollections=false
+    - ./src/AiOrchestration.Desktop/bin/Defaults030Native/AiOrchestration.Desktop.exe | Out-Host
+    - git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp
+  results:
+    - "FR-AGT-027 AC-DEF-1 T-DEF-RUNTIME pass. Local GGUF generation and temporary session, fixed assignments, successful, failed and restored shared selections and reset matched expected file names."
+    - "AC-DEF-2 T-DEF-API pass. Validated real reporter -> authenticated Host -> Client -> summary. Path rejection, unsupported legacy, expiry, stale sequence and conflicting report fixtures pass."
+    - "AC-DEF-3 T-DEF-UI pass. VM updates default names with no override leakage and recovers after offline. WinUI test verified role-specific names separate from live session, keyboard access, history and chat switching."
+    - "Full regression 356 passed, zero failed, 3 skipped (opt-in real Hub metadata, CDN transfer and separate managed authentication and CORS fixture). Reviewed hashes stable and scoped diff checks clean."
+  exclusions:
+    - "No schema, model execution policy, packaging or quality change. Physical high contrast, scaling, screen reader and final acceptance remain human checks."
+  mandatory_not_run: [T-DEF-HUMAN pending confirmation on the updated desktop]
+
+human_evidence:
+  release_candidate: "ao-chat-default-names-030 0253B371BB65F0AC"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, documentation]
+  unresolved: []
+  first_next_action: "T-DEF-HUMAN check names on updated Desktop with Host and Worker, confirm shared or role-specific default changes and readability at 200% scale, high contrast and screen reader, then record human decision."
+
+progress_reporting:
+  current: "Automated gates passed. Running app not replaced. Awaiting T-DEF-HUMAN."

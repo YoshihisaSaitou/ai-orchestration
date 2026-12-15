@@ -58,7 +58,8 @@ public sealed record TaskAttemptCompleteCommit(
     long ExpectedAttemptVersion,
     IReadOnlyList<PlanTaskData> NewlyReadyTasks,
     IReadOnlyList<RunEventRecord> Events,
-    IReadOnlyList<OutboxMessage> OutboxMessages);
+    IReadOnlyList<OutboxMessage> OutboxMessages,
+    string? FailedRole = null);
 
 public interface ITaskAttemptRepository
 {
