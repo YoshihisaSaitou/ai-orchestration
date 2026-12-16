@@ -18,8 +18,8 @@ profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .age
 spec_refs: &docs [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/database-design.md]
 
 requirements: [FR-AGT-032]
-acceptance_criteria: [AC-FM-1, AC-FM-2, AC-FM-3]
-test_ids: [T-FM-UI, T-FM-SESSION, T-FM-STORE]
+acceptance_criteria: [AC-FM-1, AC-FM-2, AC-FM-3, AC-FM-4]
+test_ids: [T-FM-UI, T-FM-SESSION, T-FM-STORE, T-FM-HISTORY]
 
 documentation:
   action: update
@@ -28,6 +28,7 @@ documentation:
   reason: "Failure model display, generation identity, Local API and historical projection."
   status: complete
   updated_docs: *docs
+  correction: "OBS-035-1 updated requirements, detailed design and operations guide. Presentation only, no API, architecture, database or history writer changes."
 
 decisions_needed: []
 risks: ["Old usage aggregates are per role and may be missing or ambiguous. Current model settings must never fill gaps.", "WinUI long file name and accessibility need human verification."]
@@ -37,20 +38,26 @@ phase_tasks:
     - id: SPEC-001
       status: complete
       description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
-  implementation: [{id: IMP-035, status: complete}]
-  review: [{id: REV-035, status: complete}]
-  test: [{id: TEST-035, status: complete}]
+  implementation: [{id: IMP-035, status: complete}, {id: IMP-035-1, status: complete}]
+  review: [{id: REV-035, status: complete}, {id: REV-035-1, status: complete}]
+  test: [{id: TEST-035, status: complete}, {id: TEST-035-1, status: complete}]
   human_verification: [{id: HUMAN-035, status: pending}]
 
 findings: []
-defects: []
+defects:
+  - id: OBS-035-1
+    classification: human_rejection
+    status: fixed
+    verification: "T-FM-HISTORY and real WinUI model history on original OBS-035-1 chat passed."
+    evidence: "2026-12-16 user requested correction of contradictory empty history notice when a failure model is shown. See human_evidence.measurements."
+    owner: implementation
 
 loop_control:
-  phase_return_count: 0
+  phase_return_count: 1
   same_cause_failure_count: 0
   max_phase_returns_before_human_review: 6
   max_same_cause_failures_before_human_review: 3
-  last_root_cause: null
+  last_root_cause: "OBS-035-1 history empty message ignores a displayed failure model."
 
 implementation_evidence:
   changed_files:
@@ -68,6 +75,7 @@ implementation_evidence:
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlannerService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticReviewService.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Judge.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelHistoryItem.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RunFailureText.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Failure.cs
     - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.ModelHistory.cs
@@ -84,35 +92,49 @@ implementation_evidence:
     - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path\n$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path\n$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path\ndotnet vstest tests/AiOrchestration.Desktop.Tests/bin/FailureModel/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Integration.Tests/bin/FailureModel/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~Failure|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~PlannerRuntimeIntegrationTests|FullyQualifiedName~ChatViewModelTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~WorkerQueueApiTests|FullyQualifiedName~OrchestrationWorkerGenerationTests\""
     - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check -- docs AIOrchestrationWindowsApp"
     - "$ErrorActionPreference = 'Stop'\n[xml]$doc = Get-Content -Raw -Encoding utf8 src/AiOrchestration.Desktop/MainWindow.xaml\n$blocks = $doc.SelectNodes(\"//*[local-name()='TextBlock']\")\n$failure = @($blocks | Where-Object { $_.GetAttribute('Text') -eq '{x:Bind ViewModel.RunFailure, Mode=OneWay}' })\n$history = @($blocks | Where-Object { $_.GetAttribute('Text') -eq '{x:Bind Details}' })\nif ($failure.Count -ne 1 -or $failure[0].GetAttribute('Visibility') -notmatch 'HasRunFailure' -or $failure[0].GetAttribute('AutomationProperties.LiveSetting') -ne 'Polite' -or $history.Count -lt 1) {throw 'missing binding'}\nforeach ($b in @($failure[0], $history[0])) {\n    if ($b.GetAttribute('TextWrapping') -ne 'Wrap' -or $b.GetAttribute('IsTextSelectionEnabled') -ne 'True') {throw 'missing wrap or selection'}\n}\n'PASS: XAML binding, visibility, live region, wrapping, selectable text'"
+    - "dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q"
+    - "dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/HistoryNotice/"
+    - "dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/HistoryNotice/AiOrchestration.Desktop.Tests.dll \"--TestCaseFilter:FullyQualifiedName~Failure|FullyQualifiedName~ModelHistory\""
+    - "git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check"
   test_results:
+    - "083e63c + OBS-035-1 worktree SHA256(sorted file hashes) AD32B1AC98AFF2FFAF3D343A77374164B1B2521342DC0226DCAC8B8547491106"
+    - "T-FM-HISTORY locked restore, complete solution Debug x64 bin/HistoryNotice/ PASS 0 errors/warnings, focused tests 26 PASS, whitespace PASS. Two presentation classes, ChatViewModelTests, three docs and state only."
     - "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
     - "Locked restore, Debug x64 full build PASS 0 warnings and errors. No project or dependency lock drift. Git whitespace, trailing spaces and static XAML bindings PASS."
     - "FR-AGT-032 AC-FM-1..3 PASS 148 focused tests (Desktop 65, Integration 83), includes interrupted managed GGUF adviser, absent session, ambiguous old data, invalid filename, frozen agent, retry, replay and reopened SQLite."
   transition_matrix_refs:
+    - "T-FM-HISTORY: recompute per item. Actual usage or displayed failure filename -> no empty notice. Neither -> keep notice. Unknown role, invalid filename, verifier or nonfailed state never infer a failure model. No state mutation."
     - "Worker generation -> clear on new operation/call -> capture run, exact role, basename from resolved session before first event. No generation or mismatch -> explicit unknown. No side effect on cancellation or normal usage records."
     - "Host validates filename and lease; persists task metadata in terminal attempt response and hash, phase failure metadata in existing event + outbox transaction. Stale/invalid -> no mutation; replay cannot overwrite."
     - "Failed only -> exact final metadata; old absent -> same run and stable role unique usage only. Verifier never uses model. New run/chat clears, reopen reprojects. Unknown, multiple or unsafe -> no name."
-  known_limitations: ["Old records only support one matching role filename. No reproduction in live chat. Human WinUI verification pending."]
+  known_limitations: ["Old records only support one matching role filename. Live reproduction on previous candidate. Human accessibility check pending."]
 
 review_evidence:
-  reviewed_revision: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
+  reviewed_revision: "083e63c + OBS-035-1 worktree SHA256(sorted file hashes) AD32B1AC98AFF2FFAF3D343A77374164B1B2521342DC0226DCAC8B8547491106"
+  original_revision: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
   documentation_checked: *docs
   findings: []
   recommendation: pass
   checks:
+    - "REV-035-1 same-session separate review PASS. AC-FM-4 matches three revised docs. All history callers share filename validation with the displayed failure. Nonfailure, unknown, verifier, missing or invalid model keep previous behavior, ordering unchanged. Per-item formatting only; no write, schema, dependency or API change. No new findings."
     - "Separate review checklist in same session. Matched all six docs to source, contracts, failure tests, and mixed-version reading. No actionable findings."
     - "AC-FM-1 Both failed snapshot/context and history use the same formatted failure. Recovery and id changes clear old state. No model inferred from settings. Visual confirmation remains human."
     - "AC-FM-2 Single leased operation per Worker; capture after session resolution, reset each generation, require run and stable role. No reuse after failed load, no cancellation mutation. Only basename is propagated, independent of first-response usage."
     - "AC-FM-3 Host validates failure metadata before persistence. Existing atomic attempt and event/outbox writes, no DDL. Idempotent duplicate, stale and changed task replay verified. Failure joins exclude recovered attempts and use unique same-role old records."
 
 test_evidence:
-  build_identity: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
+  build_identity: "083e63c + OBS-035-1 worktree SHA256(sorted file hashes) AD32B1AC98AFF2FFAF3D343A77374164B1B2521342DC0226DCAC8B8547491106"
+  original_build_identity: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
   environment:
+    - "Correction run: same platform and SDK, Debug x64 bin/HistoryNotice/ on 2026-12-16. Live GUI test using unchanged FailureModel Host and Worker."
     - "Windows 11 x64 26300, .NET SDK 10.0.400 Debug x64 bin/FailureModel/, Windows App SDK 2.4.0, Windows.SDK.BuildTools 10.0.28000.2526, Microsoft.Data.Sqlite 10.0.11, schema 20."
     - "Temporary hosts and databases, local llama-server, Qwen2.5 0.5B and 1.5B Q4_K_M."
   commands:
     - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path\n$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path\n$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path\ndotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/FailureModel/ -- xUnit.ParallelizeTestCollections=false"
+    - "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path\n$env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path\n$env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path\ndotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/HistoryNotice/ -- xUnit.ParallelizeTestCollections=false"
   results:
+    - "2026-12-16 10:19 JST Test regression PASS 404, FAIL 0, skipped 3 (remote Hub, CDN and opt-in auth fixture). Application 19, CLI 12, Contract 1, Desktop 112, Domain 25, Integration 234, Security 1."
+    - "2026-12-16 JST Test T-FM-HISTORY AC-FM-4 PASS. Get current-run, Run and history on existing test chat: usage record count zero, failure metadata present. Opened separate HistoryNotice Desktop connected to existing local Host. Selected 失敗表示テスト 1216, opened モデル履歴, compared same Run with prior screenshot, visible text and accessibility tree. Agent, Gemma filename, rejection reason, code and skipped roles retained, empty message absent. Closed only temporary window. No new Run."
     - "2026-12-15 JST from 13:54 Test role FR-AGT-032 PASS 395, FAIL 0, skipped 3. Application 19, CLI 12, Contract 1, Desktop 103, Domain 25, Integration 234, Security 1."
     - "T-FM-UI AC-FM-1 PASS live snapshot and restored context show same model as history, model-free verifier, path and control character rejection, clear on nonfailure. XAML static check PASS, visual usability pending."
     - "T-FM-SESSION AC-FM-2 PASS interrupted actual local adviser generation with injected timeout, session filename retained, planner and critic generation failures, Judge rejection, task last retry and explicit unknown. Success and cancellation unaffected."
@@ -121,13 +143,20 @@ test_evidence:
   mandatory_not_run: ["Human check: long model filename wrapping and reading order in WinUI live chat, reopened chat and history, including scaling and high contrast."]
 
 human_evidence:
-  release_candidate: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
+  release_candidate: "083e63c + OBS-035-1 worktree SHA256(sorted file hashes) AD32B1AC98AFF2FFAF3D343A77374164B1B2521342DC0226DCAC8B8547491106"
+  original_release_candidate: "28adb73 plus worktree 035 SHA256(sorted file hashes) 83499A1DAC95CF3EE14B36BBF46D0767B1F6C5478ADDE7D8CAC3791F14E7A9AC"
   environments: ["Windows 11 x64, bin/FailureModel bundled Host, profiled Worker, visible Desktop, Gemma 4 E4B Q4_0."]
   launch_checks:
     - "2026-12-15 JST user-requested restart. Matched tested worktree hash, executable paths and child ownership. Checked idle current-run contexts. CloseMainWindow on old Desktop, Stop-Process old Worker, owned runtime and Host. Start-Process updated Host, Worker with launchSettings and visible Desktop."
     - "Confirmed one updated process per component and a responsive Desktop window. Local health ready, schema 20, integrity ok. Runtime loaded. Preserved settings version 9 and 22 chats."
     - "Read-only model-history and current-run API checks. All 17 prior failures had details. No unambiguous filename: 14 lacked model usage, 3 lacked a known failing role. No chat sent or retried. Visual check of a new failure remains pending."
-  measurements: []
+    - "2026-12-16 JST user-requested HistoryNotice restart. Verified worktree, executable and child paths, 24 idle chat contexts. Closed FailureModel Desktop, stopped matching Worker and its runtime and Host. Started HistoryNotice bundled Host, profiled Worker and visible Desktop. Verified one each, responsive window, ready, schema 20 integrity ok, unchanged 24 chats, settings version 9, Gemma 4 E4B Q4_0 loaded."
+    - "Opened existing test chat and left model history dialog open. GUI accessibility text confirmed agent, filename, rejection reason and absence of the empty notice. No new Run."
+  measurements:
+    - "2026-12-16 10:04 JST, FR-AGT-032 AC-FM-1/2, automated live WinUI check, FailureModel x64. Worktree 083e63c source fingerprint matches release candidate 035. Authenticated local API created one standalone test chat and chat-only custom agent. No global changes."
+    - "Desktop Send with 4600 space-separated dummy digits, Gemma 4 E4B Q4_0, context 4096. Expected failed first adviser attempt. Observed run.failed.v1 and MODEL_RUNTIME_REQUEST_REJECTED on attempt 1. No new run or retry."
+    - "PASS: Windows screenshot and accessibility text on chat and model history showed 自作・入力上限テスト担当, gemma-4-E4B_q4_0-it.gguf and モデルの実行環境が生成要求を拒否しました。 File name wraps fully. Matched local GET Run, current-run, model-history, chat settings and loaded runtime. Test chat left selected."
+    - "OBS-035-1: History additionally shows 使用モデルの記録なし because rejection preceded the first response and usage count was zero. Failure metadata still identified the model. Wording may confuse users. No product change or human approval. Screen reader, high contrast and scaling not tested."
   decision: null
   approver: null
   approved_at: null
@@ -138,9 +167,9 @@ handoff:
   to_role: human
   gate_result: pass
   evidence_refs: [implementation_evidence, documentation, review_evidence, test_evidence]
-  unresolved: ["Human owns actual WinUI verification and final approval. Updated application running."]
-  first_next_action: "Check failure model names and accessibility in the updated WinUI chat and history."
+  unresolved: ["Human acceptance pending. HistoryNotice Desktop, Host and Worker are running."]
+  first_next_action: "Human to confirm the corrected history wording and accessibility on HistoryNotice Desktop."
 
 progress_reporting:
-  current: "Automated checks passed. Updated Desktop, Host and Worker started and verified. Awaiting human verification."
+  current: "HistoryNotice restarted and original failure display verified. Awaiting human acceptance."
 

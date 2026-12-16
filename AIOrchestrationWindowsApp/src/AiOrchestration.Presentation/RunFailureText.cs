@@ -5,6 +5,10 @@ namespace AiOrchestration.Presentation;
 
 internal static class RunFailureText
 {
+    public static string? DisplayModelName(RunFailureV1? failure) =>
+        failure?.Role is "planner" or "worker" or "user_agent" or "critic" or "judge"
+        && GenerationModelV1.ValidFileName(failure.ModelName) ? failure.ModelName : null;
+
     public static string Format(RunFailureV1? failure)
     {
         var role = failure?.Role switch
@@ -45,13 +49,9 @@ internal static class RunFailureText
             _ => null
         };
         var detail = reason == null ? "詳しい理由は記録されていません。" : $"{reason}（{failure!.Code}）";
-        var model = failure?.Role switch
-        {
-            "verifier" => "モデル不使用",
-            "planner" or "worker" or "user_agent" or "critic" or "judge"
-                when GenerationModelV1.ValidFileName(failure.ModelName) => $"使用モデル　{failure.ModelName}",
-            _ => "モデル名不明"
-        };
+        var model = DisplayModelName(failure) is { } name
+            ? $"使用モデル　{name}"
+            : failure?.Role == "verifier" ? "モデル不使用" : "モデル名不明";
         return $"失敗箇所　{role}{attempt}　{model}{Environment.NewLine}{detail}";
     }
 }

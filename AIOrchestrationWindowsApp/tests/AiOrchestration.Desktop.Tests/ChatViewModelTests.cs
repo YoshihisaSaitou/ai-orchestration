@@ -92,10 +92,40 @@ public sealed class ChatViewModelTests
         Assert.Contains("制限時間", vm.RunFailure);
         var history = ModelHistoryItem.FromRun(new("old", DateTimeOffset.UtcNow, "failed", false, [], Failure: failure));
         Assert.StartsWith(vm.RunFailure, history.Details);
+        Assert.DoesNotContain("使用モデルの記録なし", history.Details);
         client.RunContext = new("next", "completed", 8);
         await vm.LoadChatCommand.ExecuteAsync();
         Assert.False(vm.HasRunFailure);
         Assert.Empty(vm.RunFailure);
+    }
+
+    [Theory]
+    [InlineData("user_agent", "MODEL_RUNTIME_REQUEST_REJECTED")]
+    [InlineData("worker", "MODEL_TIMEOUT")]
+    [InlineData("planner", "PLANNER_RUNTIME_FAILED")]
+    [InlineData("critic", "CRITIC_RUNTIME_FAILED")]
+    [InlineData("judge", "JUDGE_RUNTIME_FAILED")]
+    public void FailureBeforeFirstResponseShowsModelWithoutEmptyHistoryNotice(string role, string code)
+    {
+        var item = ModelHistoryItem.FromRun(new("run", DateTimeOffset.UnixEpoch, "failed", false, [], ["自作・休止"],
+            new(role, code, role == "user_agent" ? "入力上限テスト担当" : null, ModelName: "test.gguf")));
+        Assert.Contains("test.gguf", item.Details);
+        Assert.Contains(code, item.Details);
+        Assert.Contains("設定で省略", item.Details);
+        Assert.DoesNotContain("使用モデルの記録なし", item.Details);
+    }
+
+    [Theory]
+    [InlineData("failed", "unknown")]
+    [InlineData("failed", "verifier")]
+    [InlineData("completed", "worker")]
+    [InlineData("cancelled", "worker")]
+    public void HiddenFailureModelDoesNotSuppressEmptyHistoryNotice(string state, string role)
+    {
+        var item = ModelHistoryItem.FromRun(new("run", DateTimeOffset.UnixEpoch, state, false, [],
+            Failure: new(role, "MODEL_TIMEOUT", ModelName: "hidden.gguf")));
+        Assert.DoesNotContain("hidden.gguf", item.Details);
+        Assert.Contains("使用モデルの記録なし", item.Details);
     }
 
     [Theory]
@@ -109,6 +139,7 @@ public sealed class ChatViewModelTests
             Failure: new(role, code)));
         Assert.StartsWith($"失敗箇所　{label}", item.Details);
         Assert.Contains(role == "verifier" ? "モデル不使用" : "モデル名不明", item.Details);
+        Assert.Contains("使用モデルの記録なし", item.Details);
         Assert.Contains(reason, item.Details);
         Assert.Contains(code, item.Details);
     }
@@ -122,6 +153,7 @@ public sealed class ChatViewModelTests
         var item = ModelHistoryItem.FromRun(new("run", DateTimeOffset.UtcNow, "failed", false, [],
             Failure: new("worker", "MODEL_TIMEOUT", ModelName: file)));
         Assert.DoesNotContain("secret", item.Details);
+        Assert.Contains("使用モデルの記録なし", item.Details);
         Assert.Contains("モデル名不明", item.Details);
     }
 

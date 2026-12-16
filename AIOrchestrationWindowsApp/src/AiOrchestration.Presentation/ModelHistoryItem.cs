@@ -30,7 +30,8 @@ public sealed record ModelHistoryItem(string Heading, string Details, string Run
                 ? $" · {model.Repository} @ {revision[..8]}" : "";
             lines.Add($"{role} · {model.FileName}{source}");
         }
-        if (lines.Count == 0) lines.Add("使用モデルの記録なし");
+        if (lines.Count == 0 && (run.State != "failed" || RunFailureText.DisplayModelName(run.Failure) == null))
+            lines.Add("使用モデルの記録なし");
         if (run.Verified) lines.Insert(run.Models.TakeWhile(m => m.Role != "judge").Count(), "Verifier（検証） · モデル不使用");
         if (run.SkippedRoles is { Length: > 0 }) lines.Add($"設定で省略 · {string.Join("、", run.SkippedRoles)}");
         if (run.State == "failed") lines.Insert(0, RunFailureText.Format(run.Failure));
