@@ -35,7 +35,8 @@ public sealed class JudgeExecutor(ILocalModelRuntime runtime, string modelId)
         try
         {
             var req = new LocalModelGenerationRequest($"judge_{work.RunId}", modelId,
-                [new("system", prompt), new("user", FormatEvidence(context))],
+                [new("system", prompt), new("user", FormatEvidence(context) +
+                    (context.Rag == null ? "" : Rag.RagEvidence.Format(context.Rag)))],
                 LocalModelReasoningMode.ModelDefault, 256, null, DateTimeOffset.UtcNow.AddSeconds(120)) { RunId = work.RunId, OutputFormat = RoleOutputFormat.Judge };
             bool complete = false;
             await foreach (var item in runtime.GenerateAsync(req, ct))

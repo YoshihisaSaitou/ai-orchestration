@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 
@@ -13,6 +14,11 @@
     <ProjectReference Include="..\AiOrchestration.Infrastructure.Rag\AiOrchestration.Infrastructure.Rag.csproj" />
     <ProjectReference Include="..\AiOrchestration.Infrastructure.Telemetry\AiOrchestration.Infrastructure.Telemetry.csproj" />
     <ProjectReference Include="..\AiOrchestration.Infrastructure.Tools\AiOrchestration.Infrastructure.Tools.csproj" />
+  </ItemGroup>
+
+  <!-- Bundled Debug hosts do not inherit the Host launch profile. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' and Exists('../../../llama-b10715-bin-win-cpu-x64/llama-server.exe')">
+    <AssemblyMetadata Include="DevelopmentRagRuntime" Value="$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../llama-b10715-bin-win-cpu-x64/llama-server.exe'))" />
   </ItemGroup>
 
   <!-- Expose the complete standalone payload as deployment content for the desktop app. -->

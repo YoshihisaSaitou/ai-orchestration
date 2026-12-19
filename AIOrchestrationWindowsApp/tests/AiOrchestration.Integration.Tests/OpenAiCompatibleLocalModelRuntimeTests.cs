@@ -347,13 +347,20 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     [InlineData(true, true, 127, 63)]
     [InlineData(true, true, 1, 0)]
     [InlineData(false, true, 1024, null)]
-    public async Task UserAgentReservesTextBudgetWithoutForcingASchema(bool managed, bool writer, int limit, int? expected)
+    [InlineData(true, false, 16, 0, true)]
+    [InlineData(false, false, 16, null, true)]
+    [InlineData(true, true, 32, 0, true)]
+    [InlineData(true, true, 13, 0, true, false)]
+    [InlineData(false, true, 1024, null, true)]
+    public async Task OnlyManagedQuotationWriterUsesSupportSchema(bool managed, bool writer, int limit,
+        int? expected, bool singleQuote = false, bool advised = true)
     {
         var agent = CreateRequest() with
         {
             AgentId = writer ? null : $"agent_{Guid.CreateVersion7():N}",
             AgentName = writer ? null : "custom-adviser",
-            HasAgentAdvice = writer,
+            HasAgentAdvice = writer && advised,
+            IsSingleSentenceQuote = singleQuote,
             MaxOutputTokens = limit
         };
         using var handler = new StubHandler(async (request, ct) =>
@@ -364,9 +371,26 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
             Assert.Equal(expected.HasValue, root.TryGetProperty("reasoning_budget_tokens", out var budget));
             if (expected.HasValue) Assert.Equal(expected.Value, budget.GetInt32());
             Assert.Equal(limit, root.GetProperty("max_tokens").GetInt32());
-            Assert.False(root.TryGetProperty("response_format", out _));
-            Assert.False(root.TryGetProperty("temperature", out _));
+            bool constrained = managed && singleQuote && writer;
+            bool compact = managed && singleQuote && (!writer || advised);
+            Assert.Equal(compact, root.TryGetProperty("chat_template_kwargs", out var template));
+            if (compact) Assert.False(template.GetProperty("enable_thinking").GetBoolean());
+            Assert.Equal(constrained, root.TryGetProperty("response_format", out var format));
+            Assert.Equal(managed && singleQuote, root.TryGetProperty("temperature", out var temperature));
+            if (managed && singleQuote) Assert.Equal(0, temperature.GetInt32());
+            if (constrained)
+            {
+                var schema = format.GetProperty("json_schema").GetProperty("schema");
+                if (advised) Assert.Equal("boolean", schema.GetProperty("type").GetString());
+                else
+                {
+                    Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+                    Assert.Equal("supports", schema.GetProperty("required")[0].GetString());
+                    Assert.Equal("boolean", schema.GetProperty("properties").GetProperty("supports").GetProperty("type").GetString());
+                }
+            }
             Assert.DoesNotContain("HasAgentAdvice", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("IsSingleSentenceQuote", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("custom-adviser", json);
             if (agent.AgentId != null) Assert.DoesNotContain(agent.AgentId, json);
             return SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");

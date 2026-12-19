@@ -1094,3 +1094,40 @@ GET /api/v1/model-installations はローカル一覧を返し、POST /api/v1/mo
 GET /api/v1/chats の先頭ページに workspace（standaloneId と projects）を追加する。projects は空を含む active なユーザープロジェクトの id、name、createdAt を新しいID順で返す。通常チャットは standaloneId を既存のチャット・整理用フォルダーAPIで使う。旧Hostで workspace がない場合は既存履歴を維持し、新しい作成機能では更新を案内する。
 
 Desktop はプロジェクト管理を廃止し、POST /api/v1/projects を呼び出さない。既存の v1 API は互換性のために維持する。Desktop は projects の ID を旧フォルダー取得にのみ使用し、名前を検索・表示しない。
+
+## ローカル RAG（ao-rag-036）
+
+[ADR-006](adr/adr-006-local-rag.md) の初版は /api/v1 配下。projects/{projectId}/rag/sources の GET は chatId 付きで一覧と状態、POST は選択した1文書の登録。POST rag/sources/{sourceId}/ingestions は更新、DELETE rag/sources/{sourceId} は登録解除。GET rag/ingestions/{jobId} は進捗。POST projects/{projectId}/rag/search は診断検索、同 /rebuild は派生索引再作成。更新・削除は If-Match 必須。全て認証と会話所属を検査し、登録と更新には Idempotency-Key を使用する。メッセージ、編集、再生成に任意の rag（mode、sourceIds、profileId）を追加、省略時 OFF。
+
+### 初版の転送形式
+
+初版 GUI は §14 のフォルダー参照を Client で展開して、ファイル単位に次の JSON を送る。モデル一覧の id が profileId。chatId は認可対象を照合するために必要。Host にローカルパスを渡さない。
+
+| 操作 | 入出力 |
+|---|---|
+| 一覧 | GET のクエリ chatId。sources、models、degraded を返す |
+| 登録と更新 | 本文は chatId、name、text、profileId、jobId（ハイフンなし UUID）。処理完了時に id、name、version、hash、profileId、chunks を返す。進捗は別の GET で jobId、state、completed、total を返す。プロセス内の最大512件、再起動後は一覧から確認 |
+| 解除と再構築 | クエリ chatId。確定後 true |
+| 診断検索 | chatId、query、sourceIds、profileId、topK（1～20、既定5）。chunkId、sourceId、name、version、hash、chunkHash、locator、text、score、retrievedAt を持つ配列 |
+| 実行 | rag.mode は OFF、AUTO、STRICT。AUTO と STRICT は internal の依頼、同じモデルの資料を明示。Worker の taskAttempt、Critic と Judge の context に任意の rag（mode、hits）。OFF は旧形式 |
+| エラー | 所属不一致 403、競合 412、形式・上限・破損 422、モデル・索引利用不可 503。取得失敗を一般回答に切り替えない |
+
+## PDF・Office 文書の登録（ao-rag-documents-037）
+
+登録・更新の RagImportV1 に任意の document（JSON の Base64）を追加する。PDF、DOCX、XLSX、PPTX は text を空文字、document をデコード後 1～16,777,216 バイトにする。従来のテキスト入力は document を省略する。曖昧な併用、拡張子と形式の不一致、破損、抽出上限、本文なしを拒否する。形式エラーは 422 で安全な理由を返す。元データをログ、進捗、レスポンスに含めない。locator はファイル内位置を含む。
+
+## 画像 PDF の文字認識（ao-rag-ocr-038）
+
+RagImportV1 の PDF 登録形式は変更しない。RagJobV1.state が ocr の間、completed は処理済みページ数、total は文書の総ページ数。locator の例は「ページ 2（OCR） · L1–2」。認識器が使えない場合は RAG_OCR_UNAVAILABLE、描画・認識失敗は RAG_OCR_FAILED、全体が空なら RAG_DOCUMENT_EMPTY を 422 で返す。エラーに原文・画像・内部例外を含めない。
+
+## 画像ファイルの文字認識（ao-rag-images-039）
+
+RAG の登録・更新エンドポイントが画像検証も担当する。RagImportV1 の text は空文字とし、document に画像の Base64 を指定する。Host は拡張子とバイト列、デコード結果を照合する。進捗は ocr（対象は 1 枚）、位置は「画像（OCR） · L1–2」など。不正形式は RAG_IMAGE_INVALID、寸法超過は RAG_IMAGE_LIMIT、デコーダーなしは RAG_IMAGE_UNAVAILABLE、本文なしは RAG_DOCUMENT_EMPTY を 422 で返す。文字認識のエラーは PDF と共通。
+
+## 写真・図の AI 解析（ao-rag-vision-040）
+
+RagLibraryV1.visionModels は画像用の保存済み候補。RagImportV1.visionModelId は画像用の任意項目で、省略・null は OCR のみ。RagSourceV1.visionModelId は登録時の選択を返す。非画像への指定、不正 ID は拒否。進捗 vision は画像説明の処理中。モデル不在、メモリ不足、画像非対応、応答異常、期限超過は理由を区別した安全なエラーとし、OCR だけに切り替えて成功扱いにしない。旧 API の項目、画像上限、認証、版制御は維持する。検索テストは登録内容を確認するため全区間を対象とし、会話の STRICT では検索順位の決定前に説明区間を除外する。
+
+## 文書内の写真・図の AI 解析（ao-rag-document-vision-041）
+
+040 の visionModelId の対象を .pdf、.docx、.xlsx、.pptx に拡張する。従来のテキスト形式への指定は拒否する。未指定なら本文・従来の OCR のみ。vision の completed は処理済みの配置数、total は対象配置数。1 文書 64 配置超過は RAG_DOCUMENT_LIMIT、無効な内部部品は RAG_DOCUMENT_INVALID、対象画像の形式・寸法・モデルのエラーは 039～040 に準じる。エンドポイント、認証、版制御に変更はない。

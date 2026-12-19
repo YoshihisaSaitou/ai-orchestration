@@ -1,0 +1,99 @@
+work_item_id: ao-rag-images-039
+summary: "OCR image files directly into the local RAG library"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/rag-evidence-evaluation.md, .agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md, .agents/profiles/tool-mcp-security.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+requirements: [FR-RAG-010, FR-RAG-009, FR-RAG-008, FR-RAG-001, FR-RAG-002, FR-RAG-003, FR-RAG-004, FR-RAG-005, FR-RAG-006, FR-RAG-007]
+acceptance_criteria: [AC-IMG-01, AC-IMG-02, AC-IMG-03, AC-IMG-04]
+test_ids: [T-IMG-01, T-IMG-02, T-IMG-03, T-IMG-04]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+  reason: "Local Host validates static images in RAG ingestion and reuses PDF OCR. No new attachment or schema."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+decisions_needed: []
+risks: ["Windows WebP codec and OCR language availability, image orientation and alpha handling, recognition quality and memory limits."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [Image validation, Windows OCR, Desktop selection, automated coverage]
+  review: ["Separate checklist review after implementation handoff by same agent. No separate reviewer."]
+  test: ["T-IMG-01..04 automated and local runtime checks passed. See test_evidence."]
+  human_verification: ["Representative photos and screenshots, file picker and accessibility checks. Human release approval."]
+
+findings: []
+defects: ["IMG-039-01 resolved in Implementation. Palette PNG with black on transparent background falsely returned empty because Windows decoder metadata reported Ignore. Composite decoded premultiplied PNG/WebP pixels over white. Regression tests ImageOcrReadsJpegOrientationAndPngTransparency, ImageUpdateRetainsPreviousVersionOnCancellationAndBlankOcr and ImageFolderUsesDesktopHostAndRealEmbedding."]
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md",".agents/work-items/ao-rag-images-039/state.yaml","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagFiles.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentExtractor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsPdfOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsImageOcr.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagImageTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagImageRotated.jpg","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagImageAlpha.png","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagImage.webp"]
+  commands: ["From AIOrchestrationWindowsApp","dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q","dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag039/","$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag039/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagTests.Image|FullyQualifiedName~RagTests.InvalidImages\"","$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag039/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices\"","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check"]
+  test_results: ["2026-12-16 JST. Locked restore pass, no lock drift, solution Debug x64 build pass. Diff and changed-file checks pass.","T-IMG-01..04. Initial image tests 2 pass 3 fail IMG-039-01. PowerShell check of WinRT pixel buffer confirmed alpha=0 despite decoder Ignore. Corrected before review. Final focused suite 56/56 pass including Japanese OCR, rotation, alpha, WebP, desktop VM and real local Host."]
+  transition_matrix_refs: ["ADR-006 AC-IMG-01..04. Authorize and validate -> same version no-op or verify image -> OCR -> split -> embed -> Host SQLite atomic version switch. Failure and cancellation before commit preserve prior version. Retry using current version."]
+  known_limitations: ["Static JPEG, PNG, WebP only. Requires installed Windows OCR and matching decoder. OCR quality and manual picker usability require human verification."]
+
+review_evidence:
+  reviewed_revision: "9e783b0 + 036/037/038/039 worktree, bin/Rag039 x64 Debug. SHA256 prefixes Desktop 216FFB6B8F3B7E85 Host 7548F20BC2897B53 bundled Infrastructure.Rag 0A457107302339D1 Client 9AE06DC4B423DFF2 Presentation FB58D54C33759A12 Integration.Tests BFCC3DC73C623623 fixtures JPEG 77A79911443E87BB WebP 2E0E6D2D8002FC9C PNG 0DC057FCBEB8FD9F"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+  findings: []
+  recommendation: "Pass to test. AC-IMG-01..04 traced from picker extensions and client byte cap through scope, same-profile hash and version checks to Host format, animation, decoder and dimension checks, bounded rendering, shared OCR, cancellation, FTS and atomic SQLite writer. No VLM, external processing, schema or binary persistence. Checked locator and citation identity, 422 folder continuation, prior version, deletion and restart evidence. IMG-039-01 verified with three passing regressions plus original palette PNG via bundled Host assembly. 56/56 focused tests passed. Manual picture quality pending."
+
+test_evidence:
+  build_identity: "9e783b0 + 036/037/038/039 worktree, bin/Rag039 x64 Debug. SHA256 prefixes Desktop 216FFB6B8F3B7E85 Host 7548F20BC2897B53 bundled Infrastructure.Rag 0A457107302339D1 Client 9AE06DC4B423DFF2 Presentation FB58D54C33759A12 Integration.Tests BFCC3DC73C623623 fixtures JPEG 77A79911443E87BB WebP 2E0E6D2D8002FC9C PNG 0DC057FCBEB8FD9F"
+  environment: ["2026-12-16 13:48-13:51 JST Test. Windows x64 .NET SDK 10.0.400, Debug, target windows10.0.26100.0, Japanese Windows OCR, Windows JPEG/PNG/WebP codecs. SQLite schema 21 isolated DBs, CPU llama.cpp b10715 local Qwen2.5 0.5B and 1.5B fixtures."]
+  commands: ["$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag039/ -- xUnit.ParallelizeTestCollections=false","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag039Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets\" -v:q","$exe=(Resolve-Path src/AiOrchestration.Desktop/bin/Rag039Native/AiOrchestration.Desktop.exe).Path; & $exe | Out-String; exit $LASTEXITCODE"]
+  results:
+    - "T-IMG-01 / AC-IMG-01 PASS. RagImageTests direct JPEG, PNG and WebP recognition and verified citations after DB reopen. Desktop VM to actual local Host with CPU embeddings: invalid PNG reported, JPEG, PNG and text searchable. Additional PowerShell check on Rag039 assemblies: RagFileReader.Select and ReadImportAsync on three fixture images, RagService.ImportAsync with LocalRagEmbedding, isolated RagTests database and SearchAsync for 保存期間 returned 3/3 files with 画像（OCR） · L1–2. First manual invocation passed empty string instead of null id and correctly rejected conflict. Repeated via MethodInfo.Invoke with null id."
+    - "T-IMG-02 / AC-IMG-02 PASS. InvalidImagesAreRejectedBeforeEmbedding, ImageUpdateRetainsPreviousVersionOnCancellationAndBlankOcr: invalid signatures, truncated files, animated flags, oversized data, 8193 px width rejected. Additional PowerShell DocumentExtractor.ExtractAsync with generated white PNGs: 8192x4096 passed validation to RAG_DOCUMENT_EMPTY, 8192x4097 returned RAG_IMAGE_LIMIT."
+    - "T-IMG-03 / AC-IMG-03 PASS. Unauthorized rejection, version and unchanged hash replay, prior version after cancellation or unreadable image, retry to v2, per-file 422 continuation and no extra embedding on failure."
+    - "T-IMG-04 / AC-IMG-04 PASS. Rotated JPEG with EXIF 6, indexed alpha PNG, lossless WebP rendered by Desktop bundled Host assembly yielded both expected Japanese lines. IMG-039-01 resolved. Restart and removal checks pass. Prior PDF, Office, text, scope and citation regressions included."
+    - "WinUI Knowledge.targets build clean and Knowledge.cs fake client native smoke PASS for keyboard targets, binding, selection, search and empty validation. No new API shape, DB schema, or packaging policy."
+    - "Full solution PASS 436, FAIL 0, SKIP 3 optional live Hub, CDN and dedicated runtime authentication/CORS tests. Application 19, CLI 12, Contract 1, Desktop 112, Domain 25, Integration 266, Security 1. No OCR/RAG skips."
+  mandatory_not_run: ["Human only. Real picker, representative photos and screenshots, quality and reading order, progress UX, keyboard focus, high contrast and 200 percent, release decision."]
+
+human_evidence:
+  release_candidate: "Rag039 as identified by test_evidence.build_identity"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, docs/adr/adr-006-local-rag.md]
+  unresolved: ["Human verification and release decision pending. No changes to work items 036 through 038."]
+  first_next_action: "Select representative photos in Knowledge. Compare recognized lines and citation locations with source images and record the human decision."
+
+progress_reporting:
+  current: "T-IMG-01..04 passed. Full solution 436 passed, 3 optional skips. Native smoke passed. Awaiting human verification."

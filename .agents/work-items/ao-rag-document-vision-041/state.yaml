@@ -1,0 +1,130 @@
+work_item_id: ao-rag-document-vision-041
+summary: "Index AI descriptions of photos and diagrams embedded in PDF, Word, Excel and PowerPoint alongside document text"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/rag-evidence-evaluation.md, .agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md, .agents/profiles/tool-mcp-security.md, .agents/profiles/local-model-runtime.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-RAG-012, FR-RAG-008, FR-RAG-009, FR-RAG-010, FR-RAG-011, FR-RAG-001, FR-RAG-002, FR-RAG-003, FR-RAG-004, FR-RAG-005, FR-RAG-006, FR-RAG-007]
+acceptance_criteria: [AC-DV-01, AC-DV-02, AC-DV-03, AC-DV-04, AC-DV-05]
+test_ids: [T-DV-01, T-DV-02, T-DV-03, T-DV-04, T-DV-05]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md"]
+  reason: "Extend supported vision documents, location, progress, rendering, limits, operations and tests."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md"]
+
+decisions_needed: []
+risks: ["Embedded media can be linked, cropped or hidden. Model may misinterpret diagrams. Only embedded supported raster pictures in Office, not editable chart objects."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [PDF region rendering, internal Office picture relationships, bounded inference, desktop selection, regression tests]
+  review: ["AC-DV-01..05 checked against frozen source and evidence in separate review phase. No code edits in review."]
+  test: ["T-DV-01..05 pass, see test_evidence"]
+  human_verification: ["User: verify photo and diagram quality, perceived latency, manual picker, keyboard focus, scaling and contrast."]
+
+findings: []
+defects: [DEF-041-01]
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "First readiness probe timeout treated as fatal by RAG embedding and vision."
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-rag-document-vision-041/state.yaml","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentExtractor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentVisuals.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/OfficeDocument.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/OfficeDocument.Pictures.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsImageOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsPdfOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagDocumentVisionTests.cs"]
+  commands: ["From AIOrchestrationWindowsApp except git at root","dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q","dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041/","$env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag041/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~DocumentVision\" -- xUnit.ParallelizeTestCollections=false","$env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag041/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices|FullyQualifiedName~ModelCatalogTests|FullyQualifiedName~InstalledModelSwitchTests\" -- xUnit.ParallelizeTestCollections=false","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets\" -v:q","$exe=(Resolve-Path src/AiOrchestration.Desktop/bin/Rag041Native/AiOrchestration.Desktop.exe).Path; & $exe | Out-String; exit $LASTEXITCODE","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check","Additional PowerShell smoke using RagTests temporary DB, RagService.ImportAsync + SearchAsync with real models and Python generated files in tests/AiOrchestration.Integration.Tests/bin/Rag041/smoke041. Get-FileHash and Get-CimInstance for model and environment checks."]
+  test_results: ["2026-12-16 JST. Locked restore pass. First build had CS0618 on image.Bounds. Switched to BoundingBox, final Debug x64 build clean. Initial DocumentVision 5/5. Final serial focused run 96 pass, 1 opt-in unrelated CDN test skipped. WinUI harness pass, diff and whitespace checks pass.","T-DV-01..05 see RagDocumentVisionTests.cs. Includes mixed PDF, vector, multi-region failure, hidden and linked Office, 64 vs 65 placements, crop, duplicate and restart, strict exclusion and mixed folder real VLM plus embedding. No migration, lock or dependency changes.","Additional smoke (initial build). python-docx 1.2.0 with RagShapes.png showed diagram paragraph 2 after the package writer rejected the stock JPEG during fixture authoring. openpyxl 3.1.5 Inventory!C8, python-pptx 1.0.2 slide 1 and reportlab 4.4.9 page 1 with stock mountain photo img28.jpg successfully searched. Confirmed source body plus separate unverified caption for all four. No fixture uploads.","Manual smoke SHA256 prefixes XLSX 64340F5F427BEAF6 DOCX 912D86CF0073D556 PDF F84383DDC1C50573 PPTX ED4AF8848E74EC41. Real test fixtures RagShapes.png 09A8D852B9FA3587, landscape 27786BD11E231337, original source hash, version 1, owner project and test mean embedding, search top 5."]
+  transition_matrix_refs: ["ADR-006 AC-DV-01..05. Authorize, validate, check version and same hash/profiles, extract text and visible image placements, normalize and describe serially, split and embed, SQLite single transaction swaps version. Cancellation or failure before commit leaves prior version. Replay returns current only when both profiles match. No persistence of image bytes."]
+  known_limitations: ["Office embedded raster images only in body, sheets via drawings and visible slides. No editable SmartArt or chart rendering. PDF uses image rectangles, or page render for vector paths on pages without images. Model language and accuracy depend on selected VLM. Human quality, picker and accessibility verification required."]
+
+review_evidence:
+  reviewed_revision: "2026-12-16 main 9e783b0 + local 036..041 Debug x64 bin/Rag041 SHA256 prefixes Desktop E0066140D281D16F bundled Host 282B2D509353CD96 test Host D3F9F07CDE366365 Models BE63D922FDF5FDD2 Rag 6868FAA65F8AEADA Persistence 4C8B7F5B6A261675 Presentation 793163901304D21A integration 773261874D0E9C0C"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md"]
+  findings: []
+  recommendation: "Pass to full serial tests. AC01: mixed PDF image rectangles, vector-only page rendering, existing OCR priority. AC02: referenced media only through internal package paths with visibility, row and slide mapping and image validation. AC03: 64 limit, per-document cache, no image bytes in DB, deadline per inference, atomic version switch and rollback. AC04: explicit selection, authenticated scope before inference, optional field omission and profile-aware replay, AI label prefix preserved for SQL STRICT and publication filters. AC05: real image-capable paired runtime and Qwen. Same agent separately rechecked evidence and source. No blocking issues. See documented exclusions and manual UX/quality checks."
+
+test_evidence:
+  build_identity: "2026-12-16 main 9e783b0 + local 036..041 Debug x64 bin/Rag041 SHA256 prefixes Desktop E0066140D281D16F bundled Host 282B2D509353CD96 test Host D3F9F07CDE366365 Models BE63D922FDF5FDD2 Rag 6868FAA65F8AEADA Persistence 4C8B7F5B6A261675 Presentation 793163901304D21A integration 773261874D0E9C0C"
+  environment: ["Windows 11 10.0.26300 x64 Windows SDK target 10.0.26100.0 BuildTools 10.0.28000.2526, .NET SDK 10.0.400 WinAppSDK 2.4.0","Intel i7-1185G7 4 cores 8 logical, RAM 33362944 KiB visible, ~10.9 GiB free sample, integrated Iris Xe (adapter reports 2147479552 bytes, driver 32.0.101.7085). CPU only.","llama.cpp b10715, secured 127.0.0.1, single parallel, 4 threads, ctx4096, max image 1024, temperature 0, max output 384. /props vision true. ~2.64 GiB required by policy; new llama-server processes peak working sets sampled up to 1694756864 bytes during focused run including model switching tests (not a VLM-only or total memory measurement).","Reused explicitly installed verified pair in DefaultRoot from 040, rechecked hashes locally, no download. ggml-org/SmolVLM-500M-Instruct-GGUF@72e986006ef53e37cdd3f6d4241c90b0f01df376 apache-2.0, vision:SmolVLM-500M-Instruct-Q8_0.gguf 436806912 SHA256 9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4, mmproj-SmolVLM-500M-Instruct-Q8_0.gguf 108783360 SHA256 d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150. Verified, Qwen2.5 0.5B Q4_K_M mean embedding test fixture.","Temporary local test DB Microsoft.Data.Sqlite 10.0.11 migration 021, FTS5 normalized vectors; unchanged installer, schema and CLI."]
+  results: ["Test role 2026-12-16 JST on the frozen candidate. Command from AIOrchestrationWindowsApp: $env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag041/ -- xUnit.ParallelizeTestCollections=false","Full serial 453 pass 0 failed 3 skipped. Application 19 CLI 12 Contract 1 Desktop 112 Domain 25 Integration 283 pass 3 skipped Security 1. Optional external Hub metadata, CDN transfer, explicit standalone runtime authentication excluded. All six new tests executed. Native WinUI repeated pass. Rechecked original smoke files in isolated DB via PowerShell on final build. Text plus generated red circle (DOCX) or water (XLSX PDF PPTX) retrieved, correct original locations in all four. Sequential import samples incl. reused models XLSX 10.90s DOCX 4.54s PDF 12.91s PPTX 0.96s, one per file, not general performance claims.","T-DV-01 pass. Mixed text and image regions, multiple images, OCR fallback, vector page and blank/text exclusions (real Windows rendering and OCR regression plus deterministic stub).","T-DV-02 pass. Visible mixed and image-only DOCX, XLSX, PPTX. Locations, hidden or external/unreferenced exclusions and crop checked.","T-DV-03 pass. 64 references one inference, 65 rejected, stale version, duplicate, OCR-only reversion, malformed part, cancellation and error on later image prevent partial writes.","T-DV-04 pass. Scoped import, reopen, photo locator, auto reference unverified, strict excludes, legacy images, full authenticated Host mixed folder and WinUI harness.","T-DV-05 pass. Real SmolVLM and Qwen via VM and Host, four documents with diagram plus plain text, location and red/blue descriptions retrieved per file. Human approval of usability, latency and accuracy pending. No deployment or changes to tool execution, SSE, installer or schema; no install/upgrade testing."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "2026-12-19 JST main 9e783b0 plus local 036..041 DEF-041-01 Debug x64 bin/Rag041Fix. SHA256 prefixes Desktop 5AF86EF2D70A0AB3 Worker CB283B64E2F280B3 bundled Host DCC2C54C969ECC8A bundled Models 0359A958657BD51D standalone test project Models 9AA88392F804007F integration 92ACA271166F92FC."
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [registration_retest, implementation_evidence, review_evidence, test_evidence, docs/adr/adr-006-local-rag.md]
+  unresolved: ["Human owner: confirm quality, latency, picker and accessibility, final decision."]
+  first_next_action: "Assess default answer latency and review the live citation plus original quality and accessibility checks."
+
+progress_reporting:
+  current: "Live PDF retrieval verified. STRICT chat timed out twice at 120 s, correct answer and citation at diagnostic 300 s. Original configuration restored. Human review pending."
+
+registration_retest:
+  classification: human_rejection
+  issue: "DEF-041-01 implementation_defect. FR-RAG-001/008/009/011/012 AC-OCR-01/03/04 AC-VIS-04 AC-DV-04 T-OCR-01/03/04 T-VIS-04 T-DV-04. User reported scanned PDF missing from references. Host RAG_MODEL, no saved sources. PowerShell LoadAsync on original default got MODEL_TIMEOUT at first two-second check."
+  documentation: {action: none, update_required: false, status: not_required, affected_docs: [], reason: "Restore existing bounded model startup and registration. No change to inference deadlines, approved behavior, APIs, storage or UI choices."}
+  transitions: "Host owns session. Cold -> probe -> temporary connection error or probe timeout -> retry within existing startup budget. Healthy matching model -> reuse. Cancellation, exit, fatal failure or exhausted budget -> dispose, next attempt cold. Only RagService and its SQLite store publish complete versions after all inference. No inference replay or persisted intermediate state."
+
+  implementation:
+    files: [src/AiOrchestration.Infrastructure.Models/LocalRagEmbedding.cs, src/AiOrchestration.Infrastructure.Models/LocalRagVision.cs, src/AiOrchestration.Infrastructure.Models/RagRuntimeStartup.cs, tests/AiOrchestration.Integration.Tests/RagRuntimeTests.cs, tests/AiOrchestration.Integration.Tests/RagOcrTests.cs, tests/WinUI/Knowledge.cs, .agents/work-items/ao-rag-document-vision-041/state.yaml]
+    commands:
+      - "PowerShell direct LocalRagEmbedding.LoadAsync and EmbedAsync smoke on Rag041 and Rag041Fix. pypdf page metadata and text-layer counts. Get-FileHash, Get-CimInstance. git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check."
+      - "From AIOrchestrationWindowsApp. Existing test_evidence.results[0] AO_TEST variables plus AO_TEST_RAG_SCAN and AO_TEST_RAG_QUERY supplied locally only. Paths and text withheld."
+      - 'dotnet build src/AiOrchestration.Infrastructure.Models -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041Fix/'
+      - 'dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041Fix/'
+      - 'dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q'
+      - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041Fix/'
+      - 'dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag041Fix/AiOrchestration.Integration.Tests.dll "--TestCaseFilter:FullyQualifiedName~LocalScanIsSelected|FullyQualifiedName~Startup" -- xUnit.ParallelizeTestCollections=false'
+      - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag041FixNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets" -v:q; if($LASTEXITCODE){exit $LASTEXITCODE}; & (Resolve-Path src/AiOrchestration.Desktop/bin/Rag041FixNative/AiOrchestration.Desktop.exe).Path | Out-String;exit $LASTEXITCODE'
+    environment: "2026-12-19 JST. Same Windows, hardware and b10715 as test_evidence. Real ggml-org/tinygemma3-GGUF@c287502cd9e278dac8eed805c112cce5d0081e0b Q8_0, 47227552 bytes, CPU ctx2048, 4 threads, one slot, mean pooling, 128 dimensions. Default OCR only. Temporary SQLite and authenticated loopback, no external services."
+    results: "Original first probe expired at about 2.3s. Patched LoadAsync and embedding pass. Initial integration target 10/10 including a 22-page image-only PDF, selection on import and reopen, OCR hits. Native WinUI with fake client checked new PDF checkbox, preserving earlier deselection. git diff --check clean."
+    candidate: "2026-12-19 JST main 9e783b0 plus local 036..041 DEF-041-01 Debug x64 bin/Rag041Fix. SHA256 prefixes Desktop 5AF86EF2D70A0AB3 Worker CB283B64E2F280B3 bundled Host DCC2C54C969ECC8A bundled Models 0359A958657BD51D standalone test project Models 9AA88392F804007F integration 92ACA271166F92FC."
+    verification: "Locked restore and solution build clean. 10/10 repeated. Bundled WindowsPdfOcr via PowerShell read text on 22/22 pages and matched the query on 12. Final test-only improvement checks hit.Text directly in addition to Desktop rendering. Standalone test project rebuilt clean, reran vstest filter FullyQualifiedName~ColdStartup|FullyQualifiedName~Startup 9/9. Run strengthened assertion with full suite in test phase."
+
+  review:
+    revision: "2026-12-19 JST main 9e783b0 plus local 036..041 DEF-041-01 Debug x64 bin/Rag041Fix. SHA256 prefixes Desktop 5AF86EF2D70A0AB3 Worker CB283B64E2F280B3 bundled Host DCC2C54C969ECC8A bundled Models 0359A958657BD51D standalone test project Models 9AA88392F804007F integration 92ACA271166F92FC."
+    findings: []
+    decision: "Pass. Same agent reviewed frozen change separately. FR-RAG-009 AC-OCR-01/03/04, AC-VIS-04, AC-DV-04. Only readiness GET is retried. Both managed RAG launches check alias and health within original linked 60s or 180s. Transport exception vs process exit verified against supervisor and OpenAI adapter, fatal exception and cancellation exit and dispose, following request can reload. Worker switch already handles timeout. No additional inference, save, schema, endpoint, permission or contract changes. Host invokes atomic SQLite save only after all embeddings. ADR-003/006 and referenced docs remain consistent. Tests cover both aliases, timeout, exit, cancellation, temporary real default profile, reopening, search body and checkbox. Manual picker and quality remain human checks."
+
+  test:
+    build: "2026-12-19 JST main 9e783b0 plus local 036..041 DEF-041-01 Debug x64 bin/Rag041Fix. SHA256 prefixes Desktop 5AF86EF2D70A0AB3 Worker CB283B64E2F280B3 bundled Host DCC2C54C969ECC8A bundled Models 0359A958657BD51D standalone test project Models 9AA88392F804007F integration 92ACA271166F92FC."
+    command: 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag041Fix/ -- xUnit.ParallelizeTestCollections=false'
+    environment: "As registration_retest.implementation and original test_evidence. All AO_TEST settings from implementation commands. Compared portable PDB document hashes to the three current production source files, both bundled and project-test builds match. Standalone test rebuild differs by build configuration."
+    results: "2026-12-19 JST, Test role. PASS 460 failed 0 skipped 3. Application 19 CLI 12 Contract 1 Desktop 112 Domain 25 Integration 290 Security 1. Optional public Hub metadata, real CDN transfer and standalone managed auth explicitly skipped, as in original suite. No missing mandatory tests for this fix."
+    scenarios: "T-OCR-01/03/04, T-VIS-04, T-DV-04 and neighboring RAG tests PASS. Supplied image-only PDF with desktop defaults -> authenticated test Host -> temporary DB -> single selected row -> reopen selection -> OCR locator and query found in hit text. Model startup timeouts recovered for both aliases. Deadline cancellation, fatal and process exit cases passed. Real Windows OCR and paired vision fixtures run locally. No change to UI decisions or duplicate semantics."
+    rollout: "Confirmed idle with read-only SQLite run count, ReadRuntimeStatusAsync and empty input lengths. Normal Desktop close, isolated console Ctrl+C for old Worker and Host, Start-Process for Rag041Fix bundled Host with Rag__ExecutablePath, Worker with local launchSettings and Desktop. /health/ready ready, integrity ok, schema 21, Desktop responsive, previous Gemma loaded. No production import or external file transfer."
+    limitations: "Human confirmation of the actual picker, usability, AI interpretation quality and final release remains. User must add file to desired project. No migration, package release or installation."
+  live_desktop_check: "041 Fix / DEF-041-01, AC-OCR-01, AC-DV-04. User explicitly requested live registration. Windows Desktop Rag041Fix, new chat, real file picker and default OCR with tinygemma3-Q8_0. Registration success observed within 95 seconds. One checked source, version 1, 41 sections. STRICT applied. Reopened Knowledge retained selection. Search Test for a term absent from filename returned five candidates. Second candidate included the term in OCR text with page locator. Read-only SQLite check verified original SHA256 match, pages 1 through 22 and all 41 embedded and FTS-indexed. No chat generation tested. Agent observation only. Subjective approval remains with user."
+  live_chat_check: "2026-12-19 JST. 041 Fix Windows Desktop, AC-OCR-01 / T-OCR-01, same local 22-page PDF, STRICT. User requested live chat verification. Gemma-4-E4B q4_0, balanced, existing custom adviser, CPU, one query repeated unchanged without answer or page hint. Standard 120 s generation timeout FAIL twice with Worker MODEL_TIMEOUT (121.7 s and 120.5 s total). Diagnostic only, idle Worker restarted with OrchestrationWorker__Generation__TimeoutSeconds=300. PASS in 244.5 s. Candidate 2 of 5 cited, PDF page 12 OCR lines 37-44. Answer matches printed explanation, verified with pdftoppm and read-only SQLite query against the run, message, retrieval snapshot, rag_citations and rag_chunks. Source file SHA256, locator, chunk hash, verified supports and answer substring match. Worker restored to original launch profile (120 s), loaded same model, idle. No product or configuration file edits. Human assessment of latency and quality remains open. No change to release approval."

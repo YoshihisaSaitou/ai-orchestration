@@ -81,6 +81,7 @@ public sealed class ApiExceptionMiddleware(RequestDelegate next, IRedactedLogSto
 
     private static (int StatusCode, string Code, string Message, bool Retryable) Map(Exception exception) => exception switch
     {
+        Application.Rag.RagException rag => (rag.Status, rag.Code, rag.Message, false),
         ApiRequestException item => (item.StatusCode, item.Code, item.Message, item.Retryable),
         ResourceNotFoundException item => (StatusCodes.Status404NotFound, item.Code, item.Message, false),
         ResourceConflictException item => (StatusCodes.Status409Conflict, item.Code, item.Message, false),

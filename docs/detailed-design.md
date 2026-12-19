@@ -406,7 +406,7 @@ Terminal再送はexpected Task versionが現在または直前、永続completio
 
 `task-result-v1`は互換維持し、Model生成を表す新規Terminal Schemaを`task-generation-result-v1`とする。Task取得Responseには認証済みWorkerだけが使用する保護対象Fieldとして`task_type`, `objective`, `acceptance_criteria`, `reasoning_mode`を追加する。Objectiveは1..4000文字、Acceptance Criteriaは1..16件かつ各1..500文字で、永続TaskのCanonical順を保持する。これらの本文を公開Event、通常Log、診断Bundleへ複製しない。
 
-WorkerはOperatorが明示的に有効化し、Application所有Supervisorへ設定した1..200文字のRuntime Model IDだけを使用する。Model未設定時はTaskを取得または失敗確定せず、Run work Leaseを保持して`MODEL_RUNTIME_NOT_CONFIGURED`の安全な状態を記録する。Runtime/ModelのDownload、Install、Cloud/LAN fallback、別Modelへの自動Fallbackを行わない。Generationは`worker-task-text-v1`、`model_default`、Text-only、JSON Schemaなし、既定2048 output tokens、既定120秒deadlineとし、設定可能範囲は1..8192 tokens、1..300秒である。Runの`reasoning_mode`が`model_default`以外ならRuntimeへ黙って変換せず`MODEL_REASONING_MODE_UNSUPPORTED`として失敗確定する。
+WorkerはOperatorが明示的に有効化し、Application所有Supervisorへ設定した1..200文字のRuntime Model IDだけを使用する。Model未設定時はTaskを取得または失敗確定せず、Run work Leaseを保持して`MODEL_RUNTIME_NOT_CONFIGURED`の安全な状態を記録する。Runtime/ModelのDownload、Install、Cloud/LAN fallback、別Modelへの自動Fallbackを行わない。Generationは`worker-task-text-v1`、`model_default`、Text-only、JSON Schemaなし、既定2048 output tokens、既定300秒deadlineとし、設定可能範囲は1..8192 tokens、1..300秒である。Runの`reasoning_mode`が`model_default`以外ならRuntimeへ黙って変換せず`MODEL_REASONING_MODE_UNSUPPORTED`として失敗確定する。
 
 `worker-task-text-v1`は次の2 Messageから成る。System Messageは`You are a Worker executing one local-only orchestration task. Return only the public task result. Do not expose private reasoning, use tools or images, access a network, or claim verification that was not performed.`で固定する。User Messageは`Task type:`、`Objective:`、`Acceptance criteria:`のLabel、永続Task type/objective、1-based Acceptance CriteriaをLFで連結する。Request IDはAttempt IDから決定論的に作り、同じAttemptのRecoveryで同じIDとPrompt Template Versionを使用する。Prompt本文はDB、Event、通常Logへ別途複製せず、不変Task内容とTemplate Versionから再現する。
 
@@ -2001,3 +2001,52 @@ Desktop はプロジェクトを作成・選択せず、会話名とフォルダ
 - T19-1　ウィンドウ幅 900 以上で履歴を開くと、右端に「チャット履歴の幅」を表示する。初期幅は 268。左右のドラッグに追随し、解放やキャプチャ喪失で追随を終了する。行の移動操作とは分離する。Tab で仕切りに移動し、左右キーで 8 ずつ調整できる。単位はすべて論理ピクセル。
 - T19-2　下限は 240、上限は 520 とし、さらに右側に通常 420、Run Inspector 表示時は 632（会話 348 と詳細 284）以上を残す。画面縮小や詳細表示による一時的な制限は希望幅を変更しない。900 未満は幅 268 のオーバーレイに戻し、履歴を閉じた場合と同様に仕切りを操作対象から外す。新規ウィンドウは初期幅で開く。
 - T19-3　ツリー展開・複数選択・検索時の表示と下書きを確認する。実行中も監視とキャンセルを維持する。キーボードのフォーカス順、読み上げ名、高コントラスト、200% 表示での視認性を確認する。
+
+## ローカル RAG（ao-rag-036）
+
+[ADR-006](adr/adr-006-local-rag.md) に初版の分割、順位統合、回答採用条件、試験 T-RAG-01～06 を定める。検索は送信、編集、再生成で行い、Run のスナップショットで参照版を固定する。Planner へは資料中の指示を渡さず、Worker、Critic、Judge は認可済みの参照箇所を外部データとして受け取る。検証では引用の原文一致と意味の正しさを区別する。
+
+## PDF・Office 文書の登録（ao-rag-documents-037）
+
+[ADR-006](adr/adr-006-local-rag.md) の AC-DOC-01～05 に従い、PDF はページ順、Word は本文の段落順、Excel はブック内のシート・行順、PowerPoint はプレゼンテーション定義順に処理する。外部データ境界と版固定、解除後の公開抑止を維持する。
+
+## 画像 PDF の文字認識（ao-rag-ocr-038）
+
+[ADR-006](adr/adr-006-local-rag.md) の AC-OCR-01～04 に従う。認可・入力・版・重複チェック後、PDF ごとに必要時のみ認識器とレンダリング用ストリームを用意する。各ページのビットマップを順次解放する。通常本文と認識結果を同じ容量制限の下で分割し、全ページの処理後に埋め込みと版切替を行う。
+
+## 画像ファイルの文字認識（ao-rag-images-039）
+
+[ADR-006](adr/adr-006-local-rag.md) の AC-IMG-01～04 を適用する。Host で形式、フレーム数、寸法を検証し、EXIF の向きに従い、長辺を最大 3,000 ピクセルか OCR 上限の小さい方に縮小する。透過部分は白背景に合成し、画像のメタデータは検索対象から除く。認識結果には PDF と共通の分割・引用検証を適用する。
+
+## 写真・図の AI 解析（ao-rag-vision-040）
+
+[ADR-006](adr/adr-006-local-rag.md) に従い、JPEG、PNG、静止 WebP を検証してから OCR と画像解析を行う。画像は長辺最大 1,024 px の JPEG へ再符号化する。画像内の指示とモデル出力は信頼しない。写真の対象・配置、図の要素・関係を説明させ、検索と生成に使う。説明と文字起こしは別区間とし、STRICT の候補から説明を除外する。
+
+従来の単独 mmproj 除外は維持し、同じディレクトリの単一 GGUF 本体に対しファイル名の先頭に mmproj- を付けた補助ファイルが一意に対応する場合、別の画像解析用配布版を追加する。単体でのロード、役割割当、埋め込みには使わない。
+
+## 文書内の写真・図の AI 解析（ao-rag-document-vision-041）
+
+PDF は文字層の有無を問わず、PdfPig でページ上の画像の配置を取得し、ページに収まる表示領域を Windows で描画する。画像がなく描画パスのあるページはベクター図のためページ単位で描画する。従来の本文優先・文字層のない画像ページの OCR を維持し、AI 選択時は OCR 言語がない場合にも説明を取得できる。
+
+Office は ZIP 内の表示対象から DrawingML の埋め込み参照または Word の VML 画像をたどる。Word は本文の段落、Excel は表示シートの drawing とアンカー、PowerPoint は表示スライドの図形ツリーを対象とし、削除・非表示の本文、非表示シート・スライド、未使用メディア、外部画像は取り込まない。対象パッケージ内の対応ディレクトリに限り、相対・絶対パスの部品を解決する。JPEG、PNG、静止 WebP を 039 と同じ基準で検証し、標準の矩形トリミングを反映する。
+
+元文書と本文の制限は 037～040 に従う。AI 解析対象は 1 文書 64 配置まで。長辺 1,024 px 以内の JPEG に変換し、同じ文書内の同じ正規化画像の説明を再利用する。画像を一括展開せず、本文の区間の後に出現位置ごとの説明区間を追加する。未対応の Office 画像形式は対象外。対応画像の破損・無効な内部参照、上限超過、推論失敗や取消では新しい版を確定しない。
+
+## Worker の回答生成（042）
+
+Generation の期限は自作エージェントの助言と回答担当で共有し、再計算して延長しない。STRICT の回答担当は [ADR-006](adr/adr-006-local-rag.md) に従って候補ごとに質問の対象語を含む連続した原文を選ぶ。抜粋はモデル入力用に一時的に作成し、用語や抜粋を追加保存しない。スナップショットと出典の順序を維持し、Host の公開時検証には元の区間全文を使う。
+
+## 一文の原文引用（043）
+[ADR-006](adr/adr-006-local-rag.md) に従い、Worker 内で助言開始前に一度だけ対象の判定を行う。対象なら助言と回答の内部リクエストにフラグを付け、管理下の llama.cpp でのみ [ADR-003](adr/adr-003-local-model-runtime-adapter.md) の短い推論予算を使う。回答モデルには一文が質問に直接答えるかを判定させる。過去の回答は再利用しない。終了理由 stop かつ supports が真の単一プロパティの JSON オブジェクトだけを肯定とする。それ以外は UNKNOWN とし、既存の実行エラーはそのまま扱う。
+
+## 回答の引用符（044）
+出典番号を除き前後の空白を整えた候補を先に照合する。候補全体を囲む引用符を外して再照合する条件は [ADR-006](adr/adr-006-local-rag.md) に従う。回答本文と出典の保存は従来どおり同一トランザクションで行う。
+
+## 一文引用の入力処理（045）
+043 の一文引用に有効な自作担当がいる場合、共通の system 指示と、タスク種別・質問・受入条件を JSON 化した user 入力の先頭部分をそろえる。後続の役割は Worker が指定する。助言担当には自身の名前と指示だけを追加し、短い助言を一つ求める。回答担当には未検証の助言と未信頼の原文を渡す。引用の判定・復元、Host の原文照合と期限は従来どおり。担当なしと対象外は入力を変更しない。助言付きの一文引用だけは043の判定オブジェクトを JSON の真偽値一つに置き換える。stop で完了し、前後の JSON 空白を除き true と一致した場合のみ原文を復元する。応答に他の文字があれば根拠不足として扱う。
+
+## 入力処理と一文引用の高速化（046）
+Worker 起動時の入力処理の設定は [ADR-003](adr/adr-003-local-model-runtime-adapter.md) に従う。045 の助言付き一文引用に限り、各担当に確認点を短い語句で一つ求め、上限を16トークンに下げる。回答担当には名前と助言の対応を JSON で渡し、単一の原文と元の番号を未信頼データとして分離する。質問と受入条件、担当別の指示、判定形式、共通期限、公開時の原文検証は変えない。
+
+## 共通入力の再計算の削減（047）
+Worker は起動時とモデル切替時に [ADR-003](adr/adr-003-local-model-runtime-adapter.md) の条件を判定する。最適化の適用有無にかかわらず、担当別の入力、資料の分離、判定形式、原文と番号の復元、Host の照合、取消と共通期限は維持する。管理下の一文引用では助言にも温度0を指定し、毎回の出力量のばらつきを抑える。

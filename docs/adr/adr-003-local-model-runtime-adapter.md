@@ -74,3 +74,25 @@ On managed llama.cpp, private reasoning can exhaust the adviser's 256-token allo
 - Treating an arbitrary localhost service as trusted: loopback location does not prove capability, identity, or safe behavior.
 - Passing the API key directly through `--api-key` or an environment variable: exposes the secret through process inspection, inherited environments, or diagnostics more readily than a protected lifecycle-owned file.
 - Relying on CORS without authentication: non-browser local processes are not constrained by CORS.
+
+## 写真・図の AI 解析（ao-rag-vision-040）
+
+2026-12-16　RAG の画像登録に限り、管理下の llama.cpp の画像対応を検査する。保存済み GGUF 本体と対応する mmproj をハッシュ検証し、既存の認証・ループバック制限付きプロセスで使用する。CPU、同時 1 件、コンテキスト 4096、画像上限 1024 トークン、公開出力最大 384 トークン、温度 0、処理期限 180 秒。空き RAM は重み合計の 1.25 倍に 2 GiB を加えた量以上が必要。稼働確認後に /props の modalities.vision を検査する。非対応なら画像を送信しない。入力はメモリ上の正規化済み JPEG 1 枚と固定の説明依頼に限定し、公開本文だけを採用する。推論プロセスは短時間の連続処理で再利用し、遊休時、異常時、取消時、Host 終了時に解放する。外部 URL、ツール実行、外部サーバーへのフォールバックは認めない。
+
+## 文書内の写真・図の AI 解析（ao-rag-document-vision-041）
+
+2026-12-16　040 のローカル限定・画像能力の確認・メモリ制約を文書から切り出した各画像にも適用する。同時 1 件、処理期限は推論 1 回ごとに 180 秒。説明の再利用は同一の文書登録中に限定し、原本・外部リンク・ファイル名をモデルへ送らない。
+
+## STRICT の短い一文引用（043）
+[ADR-006](adr-006-local-rag.md) の一意な候補に限り、対象時は出力上限を助言48、判定32トークンとし、設定上限が小さければそちらを優先する。管理下の llama.cpp では両方の reasoning_budget_tokens を0とし、判定だけ temperature 0、supports 真偽値一つの固定 JSON スキーマを指定する。model_default、既存の構造化ロールは維持し、外部互換接続には専用パラメーターを追加しない。判定フラグはモデルに送信しない。
+
+## 一文引用の入力処理（045）
+043 の一文引用では助言の生成上限を48から24トークンに変更する。担当数から求める割当と設定上限を優先し、判定の上限は32のままとする。同じローカル推論先の標準のプロンプトキャッシュを活用する。キャッシュが無効でも各要求だけで完結させる。接続設定、保存先、外部互換接続の通信形式を変更しない。助言付き一文引用の判定スキーマは JSON の boolean とする。管理下の llama.cpp に限り、既に内部推論の予算が0であるこの助言・判定ではテンプレートの enable_thinking も false とする。助言は引き続き自由文とし、担当なしの判定では従来のオブジェクトを使う。
+
+## 入力処理と一文引用の高速化（046）
+OrchestrationWorker:Runtime:DisableBatchPolling の既定は true。管理下のテキスト生成 Worker の起動引数に --poll-batch 0 を追加する。false ならこの引数を省略して従来のランタイム設定を使う。出力側の --poll は指定しない。既存の Threads と BatchThreads の指定を保持し、埋め込み、画像解析と外部互換接続には適用しない。045 の助言上限24は16トークンに更新し、設定上限が小さければそちらを優先する。
+
+## 共通入力の再計算の削減（047）
+管理下の Worker では OrchestrationWorker:Runtime:EnableFullSwaCache を既定で true とする。テキスト生成の起動ごとに、設定が有効、単一スロット、コンテキスト長4096以下、利用可能な物理メモリがモデルファイルのバイト数とその4分の1（端数切り捨て）と2 GiBの合計以上のときだけ --swa-full を追加する。既存の起動可否判定に対し1 GiBの余裕を持たせる目安であり、消費上限の保証ではない。メモリ情報が不明な場合は引数を省略する。既存の起動制限、異常時の処理、スレッド数は変えない。埋め込み・画像解析・外部互換接続は対象外。
+
+管理下の一文引用では、判定に加えて自由文の助言にも temperature 0 を指定する。助言上限16、判定上限32、推論予算、真偽値とオブジェクトの使い分けは従来どおり。

@@ -116,6 +116,7 @@ public sealed class IdempotencyExecutor(IIdempotencyStore store, IClock clock)
         or PreconditionFailedException
         or RunTerminalException
         or ConcurrencyConflictException
+        or Application.Rag.RagException
         or DomainException
         or ArgumentException
         or SqlitePersistenceException;

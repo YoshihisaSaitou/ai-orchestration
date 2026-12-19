@@ -53,6 +53,7 @@ public static class LocalHostApplication
             services.GetRequiredService<SqliteConversationRepository>());
         builder.Services.AddSingleton<IClock, SystemClock>();
         builder.Services.AddSingleton<IEntityIdGenerator, VersionSevenEntityIdGenerator>();
+        RagEndpoints.Register(builder);
         builder.Services.AddSingleton<ConversationService>();
         builder.Services.AddSingleton<IdempotencyExecutor>();
         builder.Services.AddSingleton<RunService>();
@@ -96,6 +97,7 @@ public static class LocalHostApplication
                 },
             });
         });
+        RagEndpoints.Map(app);
         ConversationEndpoints.Map(app);
         RunEndpoints.Map(app);
         WorkerEndpoints.Map(app);

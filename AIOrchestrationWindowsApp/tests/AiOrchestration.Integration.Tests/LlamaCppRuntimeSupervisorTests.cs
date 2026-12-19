@@ -65,6 +65,56 @@ public sealed class LlamaCppRuntimeSupervisorTests
         }
     }
 
+    [Theory]
+    [InlineData(true, null, null, true)]
+    [InlineData(false, null, null, false)]
+    [InlineData(true, "mean", null, false)]
+    [InlineData(true, null, "projector.gguf", false)]
+    public void BatchPollingControlLeavesDecodingAndOtherRuntimesAlone(
+        bool disable, string? pooling, string? projector, bool expected)
+    {
+        var options = new LlamaCppRuntimeLaunchOptions(Path.GetFullPath("llama-server.exe"), "model.gguf",
+            "test", "runtime", 18080, Threads: 3, BatchThreads: 5, EmbeddingPooling: pooling,
+            VisionProjectorPath: projector, DisableBatchPolling: disable);
+        var args = LlamaCppRuntimeSession.BuildStartInfo(options, "key-file").ArgumentList.ToArray();
+        Assert.Equal("3", ValueAfter(args, "--threads"));
+        Assert.Equal("5", ValueAfter(args, "--threads-batch"));
+        Assert.DoesNotContain("--poll", args);
+        if (expected) Assert.Equal("0", ValueAfter(args, "--poll-batch"));
+        else Assert.DoesNotContain("--poll-batch", args);
+    }
+
+    [Fact]
+    public void FullSwaRechecksHeadroomForEachLaunchAndOnlyAppliesToSmallTextSessions()
+    {
+        var model = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(model, new byte[103]);
+            const long minimum = (2L << 30) + 103 + 25;
+            var options = new LlamaCppRuntimeLaunchOptions(Path.GetFullPath("llama-server.exe"), model,
+                "test", "runtime", 18080, ContextSize: 4096, EnableFullSwaCache: true);
+            static bool UsesFullSwa(LlamaCppRuntimeLaunchOptions launch, long available) =>
+                LlamaCppRuntimeSession.BuildStartInfo(launch, "key-file", available).ArgumentList.Contains("--swa-full");
+
+            Assert.True(UsesFullSwa(options, minimum));
+            Assert.False(UsesFullSwa(options, minimum - 1));
+            Assert.False(UsesFullSwa(options, 0));
+            Assert.False(UsesFullSwa(options with { EnableFullSwaCache = false }, minimum));
+            Assert.False(UsesFullSwa(options with { ContextSize = 4097 }, minimum));
+            Assert.False(UsesFullSwa(options with { ParallelSlots = 2 }, minimum));
+            Assert.False(UsesFullSwa(options with { EmbeddingPooling = "mean" }, minimum));
+            Assert.False(UsesFullSwa(options with { VisionProjectorPath = "vision.gguf" }, minimum));
+            File.WriteAllBytes(model, new byte[104]);
+            Assert.False(UsesFullSwa(options, minimum));
+            Assert.True(UsesFullSwa(options with { DisableBatchPolling = true }, minimum + 2));
+        }
+        finally
+        {
+            File.Delete(model);
+        }
+    }
+
     [Fact]
     public async Task SupervisorUsesSafeArgumentsAndStopsOnlyItsOwnedProcessBeforeCredentialCleanup()
     {

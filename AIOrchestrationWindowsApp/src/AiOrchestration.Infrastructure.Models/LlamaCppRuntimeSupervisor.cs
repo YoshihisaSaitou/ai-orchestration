@@ -17,7 +17,11 @@ public sealed record LlamaCppRuntimeLaunchOptions(
     int BatchThreads = 4,
     int ParallelSlots = 1,
     TimeSpan? ShutdownGracePeriod = null,
-    InstalledModelV1? Installation = null);
+    InstalledModelV1? Installation = null,
+    string? EmbeddingPooling = null,
+    string? VisionProjectorPath = null,
+    bool DisableBatchPolling = false,
+    bool EnableFullSwaCache = false);
 
 public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRuntimeProbe, IAsyncDisposable
 {
@@ -160,6 +164,20 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
         }
     }
 
+    internal Task<string> DescribeAsync(byte[] jpeg, CancellationToken token)
+    {
+        ThrowIfDisposed();
+        if (_process.HasExited || State != "running") throw Application.Rag.RagException.VisionModel();
+        return _runtime.DescribeAsync(jpeg, token);
+    }
+
+    internal Task<float[]> EmbedAsync(string text, CancellationToken token)
+    {
+        ThrowIfDisposed();
+        if (_process.HasExited || State != "running") throw Application.Rag.RagException.Model();
+        return _runtime.EmbedAsync(text, token);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -189,7 +207,8 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
 
     internal static ProcessStartInfo BuildStartInfo(
         LlamaCppRuntimeLaunchOptions options,
-        string credentialFilePath)
+        string credentialFilePath,
+        long? availablePhysicalMemory = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -200,6 +219,21 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (options.EmbeddingPooling != null)
+        {
+            startInfo.ArgumentList.Add("--embedding");
+            AddArgument(startInfo, "--pooling", options.EmbeddingPooling);
+            AddArgument(startInfo, "--ubatch-size", 2048);
+            AddArgument(startInfo, "--n-gpu-layers", 0);
+        }
+        if (options.VisionProjectorPath != null)
+        {
+            AddArgument(startInfo, "--mmproj", options.VisionProjectorPath);
+            startInfo.ArgumentList.Add("--no-mmproj-offload");
+            AddArgument(startInfo, "--n-gpu-layers", 0);
+            AddArgument(startInfo, "--image-max-tokens", 1024);
+            startInfo.ArgumentList.Add("--log-disable");
+        }
         AddArgument(startInfo, "--model", options.ModelPath);
         AddArgument(startInfo, "--alias", options.ModelId);
         AddArgument(startInfo, "--host", "127.0.0.1");
@@ -207,6 +241,19 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
         AddArgument(startInfo, "--ctx-size", options.ContextSize);
         AddArgument(startInfo, "--threads", options.Threads);
         AddArgument(startInfo, "--threads-batch", options.BatchThreads);
+        if (options.EmbeddingPooling == null && options.VisionProjectorPath == null)
+        {
+            if (options.DisableBatchPolling) AddArgument(startInfo, "--poll-batch", 0);
+            // Retain shared prefixes across role changes only for small, single-slot contexts.
+            if (options.EnableFullSwaCache && options.ParallelSlots == 1 && options.ContextSize <= 4096)
+            {
+                var bytes = new FileInfo(options.ModelPath).Length;
+                var available = availablePhysicalMemory ?? HubCatalog.AvailablePhysicalMemory();
+                // Reserve an extra GiB beyond the normal model-switch admission threshold.
+                if (available >= bytes + bytes / 4 + (2L << 30))
+                    startInfo.ArgumentList.Add("--swa-full");
+            }
+        }
         AddArgument(startInfo, "--parallel", options.ParallelSlots);
         AddArgument(startInfo, "--api-key-file", credentialFilePath);
         AddArgument(startInfo, "--cors-origins", DeniedBrowserOrigin);
@@ -223,6 +270,8 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
         ArgumentNullException.ThrowIfNull(options);
         var executable = ValidateExistingFile(options.ExecutablePath, nameof(options.ExecutablePath));
         var model = ValidateExistingFile(options.ModelPath, nameof(options.ModelPath));
+        if (options.EmbeddingPooling != null && options.VisionProjectorPath != null)
+            throw new ArgumentException("Image and embedding sessions are separate.", nameof(options));
         var credentialDirectory = ValidateDirectoryPath(
             options.CredentialDirectoryPath,
             nameof(options.CredentialDirectoryPath));
@@ -251,6 +300,8 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
         {
             ExecutablePath = executable,
             ModelPath = model,
+            VisionProjectorPath = options.VisionProjectorPath == null ? null :
+                ValidateExistingFile(options.VisionProjectorPath, nameof(options.VisionProjectorPath)),
             CredentialDirectoryPath = credentialDirectory,
             ModelId = options.ModelId.Trim(),
             ShutdownGracePeriod = grace,

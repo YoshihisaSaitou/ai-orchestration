@@ -11,7 +11,7 @@ using Microsoft.Data.Sqlite;
 
 namespace AiOrchestration.Infrastructure.Persistence;
 
-public sealed partial class SqliteConversationRepository(string connectionString) : IConversationRepository, IIdempotencyStore, IRunRepository, IRoutingDecisionRepository, IPlanRepository, ITaskAttemptRepository, IRunTaskOutcomeRepository, ICriticReviewRepository, IVerificationRepository, IJudgeRepository, IOutboxRepository, IDisposable
+public sealed partial class SqliteConversationRepository(string connectionString) : Application.Rag.IRagStorage, IConversationRepository, IIdempotencyStore, IRunRepository, IRoutingDecisionRepository, IPlanRepository, ITaskAttemptRepository, IRunTaskOutcomeRepository, ICriticReviewRepository, IVerificationRepository, IJudgeRepository, IOutboxRepository, IDisposable
 {
     private const string AttemptSelectSql = """
         select id, work_item_id, task_id, run_id, project_id, attempt_number,
@@ -2942,8 +2942,10 @@ public sealed partial class SqliteConversationRepository(string connectionString
             {
                 await using var publish = CreateCommand(connection, transaction, PublishAnswerSql);
                 Add(publish, "@run", commit.Run.Id);
-                Add(publish, "@message", $"msg_{Guid.CreateVersion7():N}");
-                Add(publish, "@body", commit.Claims.Single().Text);
+                var messageId = $"msg_{Guid.CreateVersion7():N}";
+                Add(publish, "@message", messageId);
+                Add(publish, "@body", await PreparePublicationAsync(connection, transaction, commit.Run.Id,
+                    messageId, commit.Claims.Single().Text, cancellationToken));
                 Add(publish, "@now", FormatDate(commit.Run.UpdatedAt));
                 await publish.ExecuteNonQueryAsync(cancellationToken);
             }

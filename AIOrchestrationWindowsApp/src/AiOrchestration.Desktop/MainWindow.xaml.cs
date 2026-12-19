@@ -154,6 +154,17 @@ public sealed partial class MainWindow : Window
         await RoleSummary.RefreshAsync(ViewModel.ChatId);
     }
 
+    private async void OpenKnowledge(object sender, RoutedEventArgs args)
+    {
+        if (!ViewModel.HasChat) return;
+        var chat = ViewModel.ChatId;
+        using var editor = new KnowledgeViewModel(async token => (IRagClient)await _catalogConnection(token),
+            ViewModel.ProjectId, chat, ViewModel.Knowledge);
+        var dialog = new KnowledgeDialog(editor, this) { XamlRoot = Workspace.XamlRoot };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            ViewModel.SetKnowledge(chat, dialog.Selection);
+    }
+
     private void OpenModelSearch(object sender, RoutedEventArgs args)
     {
         if (_modelSearch == null)

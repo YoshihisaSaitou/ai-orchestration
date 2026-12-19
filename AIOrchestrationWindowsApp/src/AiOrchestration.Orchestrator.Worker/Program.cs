@@ -12,7 +12,8 @@ var generationOptions = new WorkerGenerationOptions(
     generationEnabled,
     configuration["OrchestrationWorker:Generation:ModelId"]?.Trim(),
     ReadInt(configuration, "OrchestrationWorker:Generation:MaxOutputTokens", 2048),
-    TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Generation:TimeoutSeconds", 120)));
+    TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Generation:TimeoutSeconds",
+        WorkerGenerationOptions.DefaultTimeoutSeconds)));
 var plannerEnabled = ReadBool(configuration, "OrchestrationWorker:Planner:Enabled", false);
 var plannerOptions = new PlannerGenerationOptions(
     plannerEnabled,
@@ -77,7 +78,9 @@ if (runtimeEnabled)
                 ReadInt(configuration, "OrchestrationWorker:Runtime:Threads", 4),
                 ReadInt(configuration, "OrchestrationWorker:Runtime:BatchThreads", 4),
                 1,
-                TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:ShutdownGraceSeconds", 2))),
+                TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:ShutdownGraceSeconds", 2)),
+                DisableBatchPolling: ReadBool(configuration, "OrchestrationWorker:Runtime:DisableBatchPolling", true),
+                EnableFullSwaCache: ReadBool(configuration, "OrchestrationWorker:Runtime:EnableFullSwaCache", true)),
             new InstalledModelLibrary(InstalledModelLibrary.DefaultRoot),
             TimeSpan.FromSeconds(startupSeconds),
             models);

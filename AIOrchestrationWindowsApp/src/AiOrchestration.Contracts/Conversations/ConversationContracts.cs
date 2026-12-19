@@ -64,6 +64,9 @@ public sealed record AppendMessageRequestV1(
     [JsonPropertyName("reasoning_mode")]
     public string ReasoningMode { get; init; } = "model_default";
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagSelectionV1? Rag { get; init; }
+
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";
 
@@ -90,6 +93,9 @@ public sealed record EditMessageRequestV1(
     [JsonPropertyName("reasoning_mode")]
     public string ReasoningMode { get; init; } = "model_default";
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagSelectionV1? Rag { get; init; }
+
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";
 }
@@ -107,6 +113,9 @@ public sealed record RegenerateMessageRequestV1
 
     [JsonPropertyName("reasoning_mode")]
     public string ReasoningMode { get; init; } = "model_default";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagSelectionV1? Rag { get; init; }
 
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";

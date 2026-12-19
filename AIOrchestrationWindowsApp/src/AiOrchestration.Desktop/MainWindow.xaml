@@ -215,6 +215,8 @@
                     <TextBlock x:Name="SidebarHint" Grid.Row="5" Margin="8,6" VerticalAlignment="Top" TextWrapping="Wrap" IsHitTestVisible="False"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Row="6" Spacing="4">
+                        <Button Content="ナレッジ" HorizontalAlignment="Stretch" Click="OpenKnowledge" IsEnabled="{x:Bind ViewModel.HasChat, Mode=OneWay}"
+                                ToolTipService.ToolTip="チャットを開いて参照資料を管理"/>
                         <Button Content="モデル検索" HorizontalAlignment="Stretch" Click="OpenModelSearch"/>
                         <Button Content="役割別モデル" HorizontalAlignment="Stretch" Click="OpenRoleModels" IsEnabled="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}"
                                 AutomationProperties.Name="共通の役割別モデルの設定" ToolTipService.ToolTip="共通設定を使うチャットの役割とモデルを変更"/>
@@ -365,6 +367,8 @@
                                 <TextBox Grid.ColumnSpan="2" AcceptsReturn="True" MaxHeight="120" TextWrapping="Wrap" PlaceholderText="メッセージを入力…" AutomationProperties.Name="メッセージ"
                                          Text="{x:Bind ViewModel.Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
+                                    <Button Content="{x:Bind ViewModel.KnowledgeLabel, Mode=OneWay}" Click="OpenKnowledge"
+                                            IsEnabled="{x:Bind ViewModel.HasChat, Mode=OneWay}" AutomationProperties.Name="この会話で参照する資料"/>
                                     <TextBlock Text="{x:Bind ViewModel.RunStateLabel, Mode=OneWay}" VerticalAlignment="Center"/>
                                     <Button Visibility="{x:Bind ViewModel.IsRunActive, Mode=OneWay}" Command="{x:Bind ViewModel.CancelRunCommand}" Content="キャンセル"/>
                                 </StackPanel>

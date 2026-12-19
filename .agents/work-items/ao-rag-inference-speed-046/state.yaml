@@ -1,0 +1,92 @@
+work_item_id: ao-rag-inference-speed-046
+summary: "Further shorten first and repeated RAG generation while retaining live local inference, correct source and quotation."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+
+requirements: ["FR-AGT-030","FR-AGT-012","FR-MDL-025","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-009","NFR-PER-006"]
+acceptance_criteria: ["AC-INFER-01","AC-INFER-02","AC-INFER-03"]
+test_ids: ["T-INFER-01","T-INFER-02","T-INFER-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+  reason: "Record Worker batch polling control and smaller advised quote request without changing publication rules."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["CPU throughput varies with load; alternate server versions may require opt-out. Short advice may be truncated."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Set batch-only polling opt-out for managed Worker, compact one-sentence evidence and advice; regression tests."]
+  review: ["Verify configuration, mode isolation, evidence, denial, deadline and rollback."]
+  test: ["Check launch options, compatibility and two live runs."]
+  human_verification: ["Review timings and exact citation."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LlamaCppRuntimeSupervisorTests.cs","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md",".agents/work-items/ao-rag-inference-speed-046/state.yaml"]
+  commands: ["Bundled b10715 llama-bench --help; llama-server --help","llama-bench -m <current local GGUF> --load-mode mmap -p 48 -n 6 -t 4,2,1 --poll 50,0 -r 1 --no-warmup -o md","llama-bench -m <current local GGUF> --load-mode mmap -p 144 -n 0 -t 4,6,8 --poll 0,50 -r 2 --no-warmup -o md","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag046/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag046/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag046/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~LlamaCppRuntimeSupervisorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check; git rev-parse --short HEAD"]
+  test_results: ["9e783b0 + local through Rag046 Debug x64 SHA256 prefixes Worker F4C1001F5049CD37 Application A912D944579CA4DB Models 6537E8AA1810FFA5 Integration.Tests 027B29B1E9461686","Locked restore, both builds pass, 0 warnings/errors; matching DLLs and diff check clean. Focus 127 passed 0 failed 1 opt-in skipped.","Bundled CPU t4 polling 50 vs 0: pp48 33.61 vs 40.79, tg6 9.70 vs 8.17, pp144 38.88 vs 40.28 tokens/s. Preserved decode settings and thread counts."]
+  transition_matrix_refs: ["Start managed text session -> acquire -> adviser(s) in order -> verify support -> Host exact match -> publish or unknown. No new stored state, retries, transport or authorization. Existing cancellation and failure semantics retained."]
+  known_limitations: ["Only one pair of live measurements per revision. Subject to CPU load. Optional live auth/CORS test disabled by test source, no auth change. Older servers may need DisableBatchPolling=false."]
+
+review_evidence:
+  reviewed_revision: "9e783b0 + local through Rag046 Debug x64 SHA256 prefixes Worker F4C1001F5049CD37 Application A912D944579CA4DB Models 6537E8AA1810FFA5 Integration.Tests 027B29B1E9461686"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+  findings: []
+  recommendation: "Pass. Frozen review found managed Worker opt-out only, explicit thread options untouched, no change to image/embedding or API transport. Unique names validated before advice map. Number and untrusted sentence unchanged with existing false/stop gate, source authority and cancellation. Six documents synchronized. Live launch and timing remain."
+
+test_evidence:
+  build_identity: "9e783b0 + local through Rag046 Debug x64 SHA256 prefixes Worker F4C1001F5049CD37 Application A912D944579CA4DB Models 6537E8AA1810FFA5 Integration.Tests 027B29B1E9461686"
+  environment: ["Windows x64 i7-1185G7, local CPU llama.cpp b10715 Gemma-4-E4B_q4_0-it.gguf revision 4b4a2c1d. Desktop and Host Rag044, Worker Rag046 300s. Verified loaded model, ctx 4096 threads 4 batch threads 4 parallel 1 poll-batch 0 on owned process. Same active adviser and STRICT chat."]
+  results: ["Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag046/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~LlamaCppRuntimeSupervisorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Publication|FullyQualifiedName~QuotesMustMatch|FullyQualifiedName~NumericFragments|FullyQualifiedName~UpdateReplayScopeCancellationDeletionAndRecovery|FullyQualifiedName~ConcurrentUpdatesKeepOneCompleteVersion|FullyQualifiedName~ScannedJapanesePdfCanBeSearchedAndCitedAfterReopening|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests\" -- xUnit.ParallelizeTestCollections=false","T-INFER-01/02 pass. 162 passed, 0 failed. One optional explicit live auth/CORS supervisor test marked Skip in source was not run. Real launch and RAG checked separately. Changed only idle Worker via graceful console stop and same launch profile.","T-INFER-03 pass. Real Desktop repeated identical question. First 33.3 to 29.7s (generation 32.6 to 28.5s, input 199 to 170); repeat 25.2 to 25.8s (generation 24.8 to 24.6s, input 198 to 158). Mean end-to-end 29.25 to 27.75s. Repeat end-to-end was 0.6s slower. Both displayed and verified saved quote exactly including U+300C and citation 2 page 12 OCR L37-44. Original file, chunk hashes, locator, same five ordered chunks and profile confirmed read-only."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "9e783b0 + local through Rag046 Debug x64 SHA256 prefixes Worker F4C1001F5049CD37 Application A912D944579CA4DB Models 6537E8AA1810FFA5 Integration.Tests 027B29B1E9461686"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human judgement of latency and answer quality pending."]
+  first_next_action: "Inspect latest displayed quote and first/repeat latency and decide acceptance."
+
+progress_reporting:
+  current: "All three acceptance criteria verified. Revised Worker remains active. Awaiting human verification."

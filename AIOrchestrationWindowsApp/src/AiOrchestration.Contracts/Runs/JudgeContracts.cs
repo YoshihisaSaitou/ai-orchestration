@@ -14,7 +14,11 @@ public static class JudgeJson
     };
 }
 
-public sealed record JudgeContextV1(string Request, string Candidate, string Requirements, string Findings, string Verification, string? Observed);
+public sealed record JudgeContextV1(string Request, string Candidate, string Requirements, string Findings, string Verification, string? Observed)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagContextV1? Rag { get; init; }
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record JudgeScoresV1(

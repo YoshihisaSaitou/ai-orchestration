@@ -1,0 +1,99 @@
+work_item_id: ao-rag-ocr-038
+summary: "Automatically recognize image-only PDF pages during local RAG import"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/rag-evidence-evaluation.md, .agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md, .agents/profiles/tool-mcp-security.md, .agents/profiles/windows-msix-operations.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+requirements: [FR-RAG-009, FR-RAG-008, FR-RAG-001, FR-RAG-002, FR-RAG-003, FR-RAG-004, FR-RAG-005, FR-RAG-006, FR-RAG-007]
+acceptance_criteria: [AC-OCR-01, AC-OCR-02, AC-OCR-03, AC-OCR-04]
+test_ids: [T-OCR-01, T-OCR-02, T-OCR-03, T-OCR-04]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+  reason: "Local Windows OCR adds PDF fallback, page progress, locator and error semantics without new schema."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+decisions_needed: []
+risks: ["OCR language availability, recognition fidelity, page rendering costs, Windows SDK bundling. Same hash and profile remain a no-op for previous mixed documents."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [Windows OCR adapter, PDF fallback, Desktop progress, regression tests]
+  review: ["Checklist after implementation handoff by same agent. No separate reviewer."]
+  test: ["T-OCR-01..04 automated and local runtime checks passed. See test_evidence."]
+  human_verification: ["Representative real Japanese documents, picker, progress and accessibility checks. Human release approval."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md",".agents/work-items/ao-rag-ocr-038/state.yaml","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/AiOrchestration.Infrastructure.Rag.csproj","AIOrchestrationWindowsApp/src/AiOrchestration.Host/AiOrchestration.Host.csproj","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentExtractor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsPdfOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagOcrTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagOcrJa.png"]
+  commands: ["From AIOrchestrationWindowsApp","dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q","dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag038/","$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag038/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagTests\"","dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag038/ --no-dependencies","$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag038/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices\"","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check"]
+  test_results: ["2026-12-16 JST, locked restore pass, no lock drift, full solution x64 Debug build 0 warnings and 0 errors. Diff and file checks clean.","First sandbox test 22 pass, 1 blocked by current-user endpoint ACL. Optional --no-dependencies build had CS0006 due to project platform mapping. Rerun outside sandbox with solution output passed 23/23. Final full build and targeted tests 51/51 pass, incl real Japanese OCR, desktop VM + Host and embedding.","T-OCR-01..04. Synthetic Japanese bitmap Meiryo 70 px 1200x340 in PdfPig image-only document. Mixed native and raster pages, cancellation, failures, limits, prior version, no-op, auth and restart tested."]
+  transition_matrix_refs: ["ADR-006 AC-OCR-01..04. Authorize and validate -> unchanged or extract -> optional page OCR -> all chunks ready -> embed -> version-checked Host SQLite transaction. Error and cancel before commit retain prior version. Retry using current source version."]
+  known_limitations: ["OCR depends on installed Windows recognition languages. No image recognition on pages with extractable text. Complex layouts, recognition accuracy and real picker usability require human checks. Previous mixed documents with identical hashes retain their original text."]
+
+review_evidence:
+  reviewed_revision: "9e783b0 + 036/037/038 worktree, bin/Rag038 x64 Debug, SHA256 prefixes Desktop 0009F8E3A29CEDAB Host EC616A8A202134E0 bundled Infrastructure.Rag 835CB2B9BCA339E7 Presentation CAAA54F1D5404F45 Integration.Tests 07D7BF4CCA8A827D fixture 3ED79BC154505711"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+  findings: []
+  recommendation: "Pass to test. Traced AC-OCR-01..04 from chat scope and version/hash checks to image-only branch, bounded local page rendering with cancellation, lazy resource disposal and safe errors. Existing byte budget precedes embedding and atomic save. Verified OCR labels through SQLite locator, search and quote verification. No image persistence, external service, schema or API structure change. Desktop Host includes WinRT.Runtime and Microsoft.Windows.SDK.NET. Reviewed 51 passing tests including real OCR and failure simulations. Representative layouts, language quality and manual UX pending."
+
+test_evidence:
+  build_identity: "9e783b0 + 036/037/038 worktree, bin/Rag038 x64 Debug, SHA256 prefixes Desktop 0009F8E3A29CEDAB Host EC616A8A202134E0 bundled Infrastructure.Rag 835CB2B9BCA339E7 Presentation CAAA54F1D5404F45 Integration.Tests 07D7BF4CCA8A827D fixture 3ED79BC154505711"
+  environment: ["2026-12-16 12:56-12:59 JST Test. Windows x64 .NET SDK 10.0.400, target windows10.0.26100.0 min 22000, WindowsAppSDK 2.4.0, PdfPig 0.1.16, Windows ja-JP OCR, SQLite schema 21 isolated DBs, CPU llama.cpp b10715 local Qwen2.5 0.5B and 1.5B fixtures."]
+  commands: ["$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag038/ -- xUnit.ParallelizeTestCollections=false","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag038Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets\" -v:q","$exe=(Resolve-Path src/AiOrchestration.Desktop/bin/Rag038Native/AiOrchestration.Desktop.exe).Path; & $exe | Out-String; exit $LASTEXITCODE"]
+  results:
+    - "T-OCR-01 / AC-OCR-01 PASS. RagTests.ScannedJapanesePdfCanBeSearchedAndCitedAfterReopening real Windows Japanese OCR on raster PDF without letters, fake embedding and reopened SQLite store. Hit contained 保存期間 and STRICT verified citation ページ 1（OCR）. ScannedFolderGoesThroughDesktopHostAndLocalEmbedding exercised desktop VM, Host, CPU llama.cpp embeddings and search with blank PDF sibling and real OCR."
+    - "T-OCR-02 / AC-OCR-02 PASS. MixedPdfUsesOneSessionOnlyForImagePagesAndPreservesOrdinals. Additional PowerShell check on Rag038 assemblies calling DocumentExtractor.ExtractAsync with RagTests.Scan(true) and Windows OCR. Blank page 1 omitted, text page 2 unchanged, pages 3 and 4 progress 2/4 and 3/4, both raster pages yielded expected 社内資料の保存期間 and 業務記録は三年間保存します with OCR labels."
+    - "T-OCR-03 / AC-OCR-03 PASS. Injected unavailable, error, no text, over UTF8 limit and blocked cancellable recognition. No partial save, safe 422 reasons, prior version retained, retry accepted. PowerShell PdfDocumentBuilder blank page boundary with DocumentExtractor.ExtractAsync: 1000 RAG_DOCUMENT_EMPTY, 1001 RAG_DOCUMENT_LIMIT."
+    - "T-OCR-04 / AC-OCR-04 PASS. Unauthorized caller and replay avoided OCR, successful result persisted, normal PDF, Office and text controls retained, duplicate and version conflict tests passed. No schema, new network service, CLI, packaging policy, or ranking change."
+    - "WinUI Knowledge.targets build pass with 0 warnings/errors. Native fake-client dialog smoke PASS for keyboard targets, binding, selection, search and empty validation. Actual picker and subjective OCR quality reserved for Human."
+    - "Full solution PASS 431, FAIL 0, SKIP 3 (optional live Hub metadata, CDN model download, dedicated authenticated runtime/CORS). Application 19, CLI 12, Contract 1, Desktop 112, Domain 25, Integration 261, Security 1. No RAG or OCR skips."
+  mandatory_not_run: ["Human only. Real file picker, representative scans and error tolerance, reading order, progress and cancellation usability, focus/high contrast/screen reader/200 percent, release decision. No signed MSIX installation tested."]
+
+human_evidence:
+  release_candidate: "Rag038 as identified by test_evidence.build_identity"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, docs/adr/adr-006-local-rag.md]
+  unresolved: ["Human verification and release approval pending. No changes to the status of 036 or 037."]
+  first_next_action: "Use Knowledge to import a representative Japanese scan and compare the search text and OCR citation to the original page. Record human decision."
+
+progress_reporting:
+  current: "T-OCR-01..04 passed. 431 passed, 3 optional skips and native smoke passed. Human verification pending."

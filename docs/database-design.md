@@ -1098,3 +1098,27 @@ Judge 判定は `app_judge_results` に Run ごとに1件保存する。採用�
 ### 通常チャットの保存先
 
 015 で app_standalone_scope の唯一の行が通常チャットの内部 app_projects 行を参照する。初期化と同じトランザクションで作成し、既存行は再分類しない。app_chats.project_id と Run の外部キーは維持し、未分類は chat_folder_id が null。Desktop のプロジェクト機能削除に伴うデータ移行や削除は行わない。旧行の ID、所属、版、フォルダー階層を維持する。
+
+## ローカル RAG（ao-rag-036）
+
+Migration 021。rag_sources は所属、自己専用の範囲、internal 分類、相対名、版、削除状態を管理する。rag_documents は版と SHA-256、rag_chunks は原文、位置、見出し、ハッシュ、rag_embeddings はプロファイル別の正規化済み float32 LE とハッシュを保持する。rag_embedding_profiles は変更不可。rag_fts は再構築可能。検索候補 ID と取得時刻は Run 設定、実際の引用は rag_citations に公開と同一トランザクションで記録。初版の制約は [ADR-006](adr/adr-006-local-rag.md) を参照。
+
+## PDF・Office 文書の登録（ao-rag-documents-037）
+
+Migration 021 の項目を引き続き使う。PDF と Office では rag_documents.content_hash に入力バイト列の SHA-256、rag_chunks.content_hash に抽出区間の UTF-8 本文の SHA-256 を保持する。rag_chunks.locator と rag_citations.locator は形式別の位置を含む。バイナリ原本の列や新規テーブルは追加しない。
+
+## 画像 PDF の文字認識（ao-rag-ocr-038）
+
+Migration 021 を維持する。OCR の結果は既存の区間本文として保存し、検索・引用の locator に OCR を明記する。PDF 原本と区間の SHA-256 は従来どおり別々に計算する。ページ画像、追加の一時ファイル、OCR 専用テーブルは作らない。
+
+## 画像ファイルの文字認識（ao-rag-images-039）
+
+画像は既存の資料として Migration 021 に保存する。原本の SHA-256、認識本文とその区間ハッシュ、画像の OCR と分かる位置を保持する。画像データや EXIF の保存、添付用 Artifact の生成、スキーマ変更は行わない。
+
+## 写真・図の AI 解析（ao-rag-vision-040）
+
+Migration 021 を維持。現在版の rag_sources.source_type は通常 file、画像説明付きは file:vision: に続けて検証済みモデルのインストール ID を記録する。原本ハッシュ・埋め込みプロファイル・画像解析モデルの組で重複判定し、モデル変更または OCR のみに戻す再登録も版更新する。説明区間の locator は「画像（AI解析・未確認）」で始まり、登録モデルを識別する。原本画像は保存しない。説明の引用は context_only / unknown とする。
+
+## 文書内の写真・図の AI 解析（ao-rag-document-vision-041）
+
+Migration 021 と 040 の file:vision: 記録を文書でも使用する。本文・OCR の位置は維持する。説明の locator は「画像（AI解析・未確認）」から始まり、モデル ID の先頭、ページ・段落・シート（行があれば開始行）・スライド、文書内の図番号を記録する。選択モデルは解析対象がなかった文書でも登録条件として保持する。画像バイトや中間描画を DB に保存しない。

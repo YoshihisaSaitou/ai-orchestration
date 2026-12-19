@@ -100,7 +100,8 @@ public sealed partial class SqliteConversationRepository
             Add(cmd, "@work", work);
             Add(cmd, "@state", state);
             Add(cmd, "@message", message);
-            Add(cmd, "@body", context.Candidate);
+            Add(cmd, "@body", message == null ? context.Candidate :
+                await PreparePublicationAsync(connection, tx, result.RunId, message, context.Candidate, ct));
             Add(cmd, "@result", requestJson);
             Add(cmd, "@reason", accepted ? "judge_accepted" : result.ErrorCode ?? "judge_rejected");
             Add(cmd, "@now", FormatDate(now));

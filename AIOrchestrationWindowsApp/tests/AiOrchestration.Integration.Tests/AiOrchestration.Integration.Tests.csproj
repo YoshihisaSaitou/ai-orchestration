@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
@@ -24,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="RagOcrJa.png" />
+    <EmbeddedResource Include="RagShapes.png" />
+    <EmbeddedResource Include="RagImageRotated.jpg" />
+    <EmbeddedResource Include="RagImage.webp" />
+    <EmbeddedResource Include="RagImageAlpha.png" />
     <Using Include="Xunit" />
   </ItemGroup>
 

@@ -3,6 +3,7 @@ using AiOrchestration.Application.Ports;
 using AiOrchestration.Application.Runs;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Contracts.Rag;
 using AiOrchestration.Contracts.Models;
 using AiOrchestration.Contracts.Runs;
 using AiOrchestration.Host;
@@ -332,11 +333,23 @@ public sealed class OrchestrationWorkerGenerationTests
     [InlineData(false, true, false, "9 / 0 = 4", "failed")]
     [InlineData(false, false, false, "ordinary answer", "completed")]
     [InlineData(true, false, false, "ordinary answer", "cancelled")]
-    public async Task OptionalAgentsFollowTheFrozenRunChoices(bool planner, bool critic, bool judge, string answer, string expected)
+    public Task OptionalAgentsFollowTheFrozenRunChoices(bool planner, bool critic, bool judge, string answer, string expected) =>
+        CheckRunAsync(planner, critic, judge, answer, expected);
+
+    [RagLocalFact]
+    public async Task RagRealRetrievalAndBothPublicationPaths()
+    {
+        await CheckRunAsync(false, false, false, "日次保存は7世代です。 [1]", "completed", true);
+        await CheckRunAsync(true, true, true, "日次保存は7世代です。 [1]", "completed", true);
+        await CheckRunAsync(false, false, false, "日次保存は7世代です。 [1]", "completed", true, remove: true);
+    }
+
+    private static async Task CheckRunAsync(bool planner, bool critic, bool judge, string answer, string expected, bool rag = false, bool remove = false)
     {
         using var files = new TemporaryHostFiles();
         var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
-        await using var host = await LocalHostApplication.BuildAsync(options);
+        await using var host = await LocalHostApplication.BuildAsync(options, rag ?
+            ["--Rag:ExecutablePath", Environment.GetEnvironmentVariable("AO_TEST_STATUS_SERVER")!] : null);
         await host.StartAsync();
         await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
         using var http = new HttpClient();
@@ -346,7 +359,22 @@ public sealed class OrchestrationWorkerGenerationTests
         var project = (await api.CreateProjectAsync(new("Roles"), "roles-project")).Value;
         var chat = (await api.CreateChatAsync(project.Id, new("Roles"), "roles-chat")).Value;
         var prompt = "Original request " + new string('x', 4040);
-        var id = (await api.AppendMessageAsync(chat.Id, 0, new("user", prompt, "internal", []), "roles-request")).Value.RunId;
+        RagSelectionV1? selection = null;
+        RagSourceV1? selected = null;
+        if (rag)
+        {
+            prompt = "日次保存は何世代ですか？";
+            var model = (await api.LibraryAsync(project.Id, chat.Id, default)).Models.Single(x => x.Name.Contains("接続試験"));
+            var upload = new RagImportV1(chat.Id, "backup.md", "日次保存は7世代です。", model.Id, Guid.NewGuid().ToString("N"));
+            var source = await api.ImportAsync(project.Id, upload, null, default);
+            Assert.Equal(source, await api.ImportAsync(project.Id, upload, null, default));
+            Assert.Equal("completed", (await api.ProgressAsync(upload.JobId, default)).State);
+            var result = await api.SearchAsync(project.Id, new(chat.Id, prompt, [source.Id], model.Id), default);
+            Assert.Equal("backup.md", Assert.Single(result).Name);
+            selected = source;
+            selection = new("STRICT", [source.Id], model.Id);
+        }
+        var id = (await api.AppendMessageAsync(chat.Id, 0, new("user", prompt, "internal", []) { Rag = selection }, "roles-request")).Value.RunId;
         await api.SaveRoleModelsAsync(1, RoleModelsV1.Defaults, default);
         if (!planner || !critic || !judge)
             Assert.Null((await api.AcquireWorkerWorkAsync(new("legacy", 30, SupportsRoleModels: true))).Value.WorkItem);
@@ -362,6 +390,8 @@ public sealed class OrchestrationWorkerGenerationTests
             "task-plan-v1", [new("answer", "general", "Answer", "Planned task", [], [], ["Return text"], "low", 1)]))).Value;
         var task = (await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, id, plan.RunVersion))).Value.TaskAttempt!;
         Assert.Equal(planner ? "Planned task" : prompt, task.Objective);
+        if (rag) Assert.Equal("backup.md", Assert.Single(task.Rag!.Hits).Name);
+        else Assert.Null(task.Rag);
         await api.CompleteWorkerTaskAsync(work.WorkItemId, task.AttemptId, new(owner, id, task.TaskId, plan.RunVersion,
             task.TaskVersion, "task-generation-result-v1", "succeeded", "MODEL_GENERATION_COMPLETED", null,
             "local-model", "worker-task-text-v1", answer, "stop", new(3, 3, 6)));
@@ -370,10 +400,17 @@ public sealed class OrchestrationWorkerGenerationTests
         if (critic)
         {
             var review = await Acquire("run.review.v1");
+            if (rag)
+            {
+                var data = (await api.GetWorkerCriticContextAsync(review.WorkItemId,
+                    new(owner, id, review.RunVersion, "critic-context-v1"))).Value;
+                Assert.Equal(task.Rag!.Hits.Single().ChunkId, Assert.Single(data.Rag!.Hits).ChunkId);
+            }
             await api.CommitWorkerCriticResultAsync(review.WorkItemId, new(owner, id, review.RunVersion,
                 outcome.AnswerCandidateId!, outcome.AnswerCandidateOutputHash!, "critic-result-v1", "accepted",
                 [new("verify", "factual", "warning", "VERIFY", true)]));
         }
+        if (remove) await api.RemoveAsync(chat.Id, selected!, default);
         var verify = await Acquire("run.verify.v1");
         var context = (await api.GetWorkerVerifierContextAsync(verify.WorkItemId,
             new(owner, id, verify.RunVersion, "verification-context-v1"), default)).Value;
@@ -400,16 +437,17 @@ public sealed class OrchestrationWorkerGenerationTests
                 var final = await Acquire("run.judge.v1");
                 var input = (await api.ReadJudgeContextAsync(final.WorkItemId, new(owner, id, final.RunVersion), default)).Value;
                 Assert.Equal(!critic, input.Findings.Contains("skipped", StringComparison.Ordinal));
+                if (rag) Assert.Equal(task.Rag!.Hits.Single().ChunkId, Assert.Single(input.Rag!.Hits).ChunkId);
                 await api.CommitJudgeAsync(final.WorkItemId, new(owner, id, final.RunVersion, new(1, 1, 1, true, true), null), default);
             }
         }
-        if (planner && critic && judge)
+        if (planner && critic && judge && !rag)
         {
             // Reapply the upgrade to a populated batch with both links and a dependent claim.
             await using var connection = new SqliteConnection(files.ConnectionString);
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = """
+            command.CommandText = SqliteConversationRepositoryTests.RemoveRagMigration + """
                 drop index ix_role_settings_scope_version;
                 alter table app_role_model_settings drop column inherit_global;
                 alter table app_role_model_settings drop column chat_id;
@@ -417,7 +455,7 @@ public sealed class OrchestrationWorkerGenerationTests
                 pragma user_version = 17;
                 """;
             await command.ExecuteNonQueryAsync();
-            Assert.Equal(20, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+            Assert.Equal(21, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
             command.CommandText = """
                 select count(*) from app_verification_batches b
                 join app_critic_reviews cr on cr.id = b.source_critic_review_id
@@ -435,8 +473,22 @@ public sealed class OrchestrationWorkerGenerationTests
         Assert.Equal(!critic, run.SkippedRoles?.Contains("Critic") == true);
         Assert.Equal(!judge, run.SkippedRoles?.Contains("Judge") == true);
         var replies = (await api.GetChatAsync(chat.Id)).Value.ActiveConversation.Where(m => m.Role == "assistant");
-        if (expected == "completed") Assert.Equal(answer, Assert.Single(replies).Content);
+        if (remove)
+            Assert.Equal(Application.Rag.RagEvidence.Unknown, Assert.Single(replies).Content);
+        else if (rag)
+        {
+            var body = Assert.Single(replies).Content;
+            Assert.Contains("原文一致", body);
+            Assert.Contains("backup.md", body);
+            using var db = new SqliteConnection(files.ConnectionString);
+            await db.OpenAsync();
+            using var query = db.CreateCommand();
+            query.CommandText = "select count(*) from rag_citations where verification='verified' and relation='supports'";
+            Assert.Equal(1L, await query.ExecuteScalarAsync());
+        }
+        else if (expected == "completed") Assert.Equal(answer, Assert.Single(replies).Content);
         else Assert.Empty(replies);
+        await host.StopAsync();
     }
 
     [Fact]
@@ -497,13 +549,13 @@ public sealed class OrchestrationWorkerGenerationTests
         await using var connection = new SqliteConnection(files.ConnectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = """
+        command.CommandText = SqliteConversationRepositoryTests.RemoveRagMigration + """
             delete from app_run_model_usage where role <> 'worker';
             delete from app_schema_migrations where migration_id = '020_user_agents';
             pragma user_version = 19;
             """;
         await command.ExecuteNonQueryAsync();
-        Assert.Equal(20, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+        Assert.Equal(21, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
         Assert.Equal("worker", Assert.Single(Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default)).Models).Role);
     }
 

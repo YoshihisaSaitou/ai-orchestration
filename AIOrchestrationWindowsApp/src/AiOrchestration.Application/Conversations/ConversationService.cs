@@ -16,7 +16,8 @@ namespace AiOrchestration.Application.Conversations;
 public sealed class ConversationService(
     IConversationRepository repository,
     IClock clock,
-    IEntityIdGenerator idGenerator)
+    IEntityIdGenerator idGenerator,
+    Rag.IRagSearch? ragSearch = null)
 {
     private const int DefaultMaxRevisions = 2;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -278,7 +279,7 @@ public sealed class ConversationService(
             request.Classification,
             [.. request.Attachments.Select(Map)],
             now);
-        var runStart = CreateRunStart(
+        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
             chat,
             message.Id,
             message.BranchId,
@@ -333,7 +334,7 @@ public sealed class ConversationService(
             request.ReplacementContent,
             [.. request.Attachments.Select(Map)],
             now);
-        var runStart = CreateRunStart(
+        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
             chat,
             result.ReplacementMessageId,
             result.BranchId,
@@ -375,7 +376,7 @@ public sealed class ConversationService(
         ValidateSystemPrompt(chat, request.SystemPromptVersionId);
         var now = clock.UtcNow;
         var branchId = chat.RegenerateFrom(messageId, idGenerator.NewId("cbr"), now);
-        var runStart = CreateRunStart(
+        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
             chat,
             messageId,
             branchId,
@@ -438,7 +439,8 @@ public sealed class ConversationService(
         }
     }
 
-    private RunStartTransaction CreateRunStart(
+    private async Task<RunStartTransaction> CreateRunStartAsync(Contracts.Rag.RagSelectionV1? selection,
+        CancellationToken token,
         ChatConversation chat,
         string messageId,
         string branchId,
@@ -452,6 +454,13 @@ public sealed class ConversationService(
         DateTimeOffset now)
     {
         var systemPromptVersionId = requestedSystemPromptVersionId ?? chat.CurrentSystemPromptVersionId;
+        Rag.RagSnapshot? rag = null;
+        if (selection != null && selection.Mode != "OFF")
+        {
+            var source = RequireMessage(chat, messageId);
+            if (ragSearch == null || source.Classification != "internal") throw Rag.RagException.Scope();
+            rag = await ragSearch.SnapshotAsync(chat.ProjectId, chat.Id, source.PublicContent, selection, token);
+        }
         var configId = idGenerator.NewId("cfg");
         var configJson = JsonSerializer.Serialize(
             new RunConfigSnapshotV1(
@@ -463,7 +472,7 @@ public sealed class ConversationService(
                 roleOverrides,
                 clientRequestId,
                 sourceOperation,
-                DefaultMaxRevisions),
+                DefaultMaxRevisions, rag),
             JsonOptions);
         var config = new ConfigSnapshot(
             configId,
@@ -579,7 +588,8 @@ public sealed class ConversationService(
         IReadOnlyDictionary<string, string> RoleOverrides,
         string? ClientRequestId,
         string SourceOperation,
-        int MaxRevisions);
+        int MaxRevisions,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Rag.RagSnapshot? Rag);
 
     private sealed record RunAcceptedEventV1(
         [property: JsonPropertyName("run_id")] string RunId,

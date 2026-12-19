@@ -1,0 +1,163 @@
+work_item_id: ao-rag-036
+summary: "Implement proposed local RAG with knowledge management, hybrid retrieval, chat modes and evidence"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles:
+  - .agents/profiles/rag-evidence-evaluation.md
+  - .agents/profiles/dotnet-winui.md
+  - .agents/profiles/local-api.md
+  - .agents/profiles/sqlite-local-storage.md
+  - .agents/profiles/local-model-runtime.md
+  - .agents/profiles/agent-orchestration.md
+  - .agents/profiles/tool-mcp-security.md
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+requirements: [FR-RAG-001, FR-RAG-002, FR-RAG-003, FR-RAG-004, FR-RAG-005, FR-RAG-006, FR-RAG-007, FR-CHT-016]
+acceptance_criteria: [AC-015, AC-031, "ADR-006 T-RAG-01..06 respectively cover FR-RAG-001+007, 002+006, 003+AC-031, 004+005+AC-015, 001+003, FR-CHT-016"]
+test_ids: [T-RAG-01, T-RAG-02, T-RAG-03, T-RAG-04, T-RAG-05, T-RAG-06]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+  reason: "Local RAG affects API, storage, operations, WinUI and run evidence. New ADR-006."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+
+decisions_needed: []
+risks: [Real model quality and accessible UI require human evaluation. Large corpus and later expansion formats are separate roadmap items.]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [RAG ingestion, retrieval, chat, verification, UI and regression tests]
+  review: [Review source selection and authorization, replay, deletion during run, citation correctness and API compatibility]
+  test: [T-RAG-01, T-RAG-02, T-RAG-03, T-RAG-04, T-RAG-05, T-RAG-06]
+  human_verification: [T-RAG-05, T-RAG-06, release approval]
+
+findings:
+  - "RV-036-1 High. Application/Rag/RagEvidence.cs Verify. FR-RAG-005. A suffix of 17 can support 7. Enforce numeric boundaries for both paths and regress."
+  - "RV-036-2 Medium. Client/LocalApiClient.Rag.cs CheckPath. ADR-006 excludes hidden files. Directly choosing hidden file bypasses directory filter. Apply same exclusion before reading and test."
+defects: []
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: review_finding
+
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/CriticGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/JudgeExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/JudgeContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Runs/RunContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/AiOrchestration.Host.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/IdempotencyExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalApiPipeline.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/Properties/launchSettings.json
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/WorkerEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Judge.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - docs/api-and-external-integration-specification.md
+    - docs/basic-design.md
+    - docs/database-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/requirements-specification.md
+    - .agents/work-items/ao-rag-036/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagPorts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.Rag.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagFiles.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/RagEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LocalRagEmbedding.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/021_local_rag.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRuntimeTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/Knowledge.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/Knowledge.targets
+    - docs/adr/adr-006-local-rag.md
+  commands: ["dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q","dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag036/","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag036Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets\" -v:q","$exe=(Resolve-Path src/AiOrchestration.Desktop/bin/Rag036Native/AiOrchestration.Desktop.exe).Path; & $exe | Out-String; exit $LASTEXITCODE","$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag036/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices\"","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check"]
+  test_results:
+    - "2026-12-16 Implementation. 9e783b0 + ao-rag-036 worktree, x64 Debug Rag036, schema 21, DLL SHA256 prefixes Desktop DE8EBF9FF4D3B361 Host 59C85A2206F77E3D Worker D14005778BFA4E62. Locked restore and build passed (zero warnings and errors), diff check passed. No dependency changes."
+    - "T-RAG-01..05 focused suite 32 passed, 0 skipped. Real CPU llama.cpp b10715 Qwen2.5 0.5B Q4_K_M produced distinct vectors and one matching Japanese quote in writer smoke run. Host integration used real retrieval and controlled candidate, critic and judge results. Test credential directory required normal user permissions."
+    - "T-RAG-06 isolated WinUI fixture passed mode, tab targets, selection, query and empty guard. Fixed invalid Grid.IsEnabled, obsolete schema fixtures, ambiguous fixture input and Loaded event ordering during development."
+    - "RV-036-1 and RV-036-2 corrected. 9e783b0 + ao-rag-036 worktree x64 Debug Rag036 schema 21 SHA256 DLL prefixes Desktop DE8EBF9FF4D3B361 Host 11B1E99748C953A6 Orchestrator.Worker 4F7EE64FE2D93DB8 Application 1B7499B823583DD9 Client 43F7D4E3FD4C4F9C 2026-12-16 12:04. Repeated solution and native builds clean. Same focused command passed 38/38, including 5 numeric fragment cases, repeated valid quotes and hidden attribute checks before read. WinUI rerun passed."
+  transition_matrix_refs: ["ADR-006. Absent -> active on import, active -> unchanged or v+1 on matching revision, active -> deleted on remove, stale -> conflict. Host writer atomic per file with FTS. Cancellation/restart retains last commit. Missing index -> degraded -> rebuild. Run pins IDs and publication rechecks inside existing transaction."]
+  known_limitations: ["No BGE-M3/e5/Qwen3 comparison or quality approval. Later expansion formats, automation and reranking not part of initial release. Evidence checks source identity and exact text, not entailment."]
+
+review_evidence:
+  reviewed_revision: "9e783b0 + ao-rag-036 worktree x64 Debug Rag036 schema 21 SHA256 DLL prefixes Desktop DE8EBF9FF4D3B361 Host 11B1E99748C953A6 Orchestrator.Worker 4F7EE64FE2D93DB8 Application 1B7499B823583DD9 Client 43F7D4E3FD4C4F9C 2026-12-16 12:04"
+  documentation_checked: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md]
+  findings:
+    - "RV-036-1 closed. Shared MatchesPassage in both publication flows checks boundaries and continues to later matches. Five cases passed in both modes."
+    - "RV-036-2 closed. Selection, traversal and read use CheckPath. Hidden-file regression passed."
+  recommendation: "Pass to test after separate checklist review by same agent. Scoped parameterized queries, current chat and source checks, additive nullable contracts, run snapshot, atomic citations and both publication gates traced. No new package or dependency edges. Human usability and retrieval quality pending."
+
+test_evidence:
+  build_identity: "9e783b0 + ao-rag-036 worktree x64 Debug Rag036 schema 21 SHA256 DLL prefixes Desktop DE8EBF9FF4D3B361 Host 11B1E99748C953A6 Orchestrator.Worker 4F7EE64FE2D93DB8 Application 1B7499B823583DD9 Client 43F7D4E3FD4C4F9C 2026-12-16 12:04"
+  environment: ["2026-12-16 12:06-12:08 JST Test, Windows x64, .NET SDK 10.0.400, WindowsAppSDK 2.4.0, SDK BuildTools 10.0.28000.2526, Microsoft.Data.Sqlite 10.0.11 schema 21, isolated temporary DBs, CPU llama.cpp b10715, local Qwen2.5 0.5B/1.5B Q4_K_M"]
+  command: "$env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag036/ -- xUnit.ParallelizeTestCollections=false"
+  results:
+    - "Full suite PASS 418, FAIL 0, SKIP 3. Application 19, CLI 12, Contract 1, Desktop 112, Domain 25, Integration 248, Security 1. No RAG skips."
+    - "T-RAG-01 FR-RAG-001/007 PASS. RagTests update/replay, competing writers, stale rejection, cancellation, delete and repository recreation. Migration regressions passed."
+    - "T-RAG-02 FR-RAG-002/006 PASS. Cross-scope, profile, dimension, hidden files and injection boundary. Owner and internal enforced by SQL. Other classifications unsupported."
+    - "T-RAG-03 FR-RAG-003 AC-031 PASS. Japanese keyword fusion, stable order, corrupt hash, 10001 rejection, missing FTS degraded then rebuild."
+    - "T-RAG-04 FR-RAG-004/005 AC-015 PASS. OFF workflow, AUTO marking, STRICT exact and fabricated quotes, changed numeric values, worker/critic/judge context identity, both publication paths, replay and in-flight deletion."
+    - "T-RAG-05 PASS local compatibility smoke only. Real embeddings and writer, controlled orchestration fixtures. No claim of comparative quality or full real-model multi-agent accuracy."
+    - "T-RAG-06 FR-CHT-016 PASS automated subset. Repeated isolated WinUI Knowledge.targets and executable from implementation commands. Human checks outstanding."
+  skipped: ["Existing opt-in live Hub metadata and CDN transfer disabled", "Existing explicitly skipped standalone authentication/CORS real-runtime fixture"]
+  mandatory_not_run: ["Human T-RAG-05/06: Japanese quality on representative data, latency and resource acceptability, high contrast, screen reader, 200 percent, cancellation UX, offline end-to-end, release decision. No comparative BGE-M3/e5/Qwen3 models available."]
+
+human_evidence:
+  release_candidate: "9e783b0 + ao-rag-036 worktree x64 Debug Rag036 schema 21 SHA256 DLL prefixes Desktop DE8EBF9FF4D3B361 Host 11B1E99748C953A6 Orchestrator.Worker 4F7EE64FE2D93DB8 Application 1B7499B823583DD9 Client 43F7D4E3FD4C4F9C 2026-12-16 12:04"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, docs/adr/adr-006-local-rag.md]
+  unresolved: ["Human approval and representative Japanese retrieval quality"]
+  first_next_action: "Open a chat with matching Host and Worker, register a sample document, compare OFF/AUTO/STRICT and citations, then review quality and accessibility"
+
+progress_reporting:
+  current: "418 automated tests passed, 3 opt-in skips, WinUI fixture passed. Human verification pending."

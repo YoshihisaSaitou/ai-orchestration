@@ -204,8 +204,8 @@ public sealed class CriticGenerationExecutor(
     {
         var result = new List<LocalModelMessage>
         {
-            new("system", SystemPrompt),
-            new("user", context.RequestText),
+            new("system", context.Rag == null ? SystemPrompt : SystemPrompt + " " + Rag.RagEvidence.Boundary),
+            new("user", context.RequestText + (context.Rag == null ? "" : Rag.RagEvidence.Format(context.Rag))),
             new("assistant", context.CandidateText),
         };
         foreach (var requirement in context.Requirements)

@@ -13,8 +13,9 @@ public sealed record ModelResult(CatalogEntryV1 Entry)
 public sealed record ModelOption(CatalogVariantV1 Variant)
 {
     private static string GiB(long bytes) => $"{bytes / 1073741824d:0.##} GiB";
-    public string Label => $"{Variant.Quantization}  ·  {GiB(Variant.Bytes)}  ·  {Variant.Id}";
-    public string Summary => $"{Variant.Files.Count} ファイル  ·  保存容量 {GiB(Variant.Bytes)}  ·  推定RAM {GiB(Variant.EstimatedRam)}\n" +
+    private string Purpose => Variant.Id.StartsWith("vision:", StringComparison.Ordinal) ? "画像解析用  " : "";
+    public string Label => Purpose + $"{Variant.Quantization}  ·  {GiB(Variant.Bytes)}  ·  {Variant.Id}";
+    public string Summary => Purpose + $"{Variant.Files.Count} ファイル  ·  保存容量 {GiB(Variant.Bytes)}  ·  推定RAM {GiB(Variant.EstimatedRam)}\n" +
         (Variant.Fit switch { "fits" => "利用可能RAMの目安内", "large" => "利用可能RAMの目安を超過", _ => "利用可能RAMは不明" }) +
         (Variant.Verifiable ? "" : "  ·  検証情報なし");
 }

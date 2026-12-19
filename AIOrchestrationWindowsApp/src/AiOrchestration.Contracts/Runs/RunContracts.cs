@@ -167,7 +167,11 @@ public sealed record WorkerTaskAttemptV1(
     [property: JsonPropertyName("task_type")] string? TaskType = null,
     [property: JsonPropertyName("objective")] string? Objective = null,
     [property: JsonPropertyName("acceptance_criteria")] IReadOnlyList<string>? AcceptanceCriteria = null,
-    [property: JsonPropertyName("reasoning_mode")] string? ReasoningMode = null);
+    [property: JsonPropertyName("reasoning_mode")] string? ReasoningMode = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagContextV1? Rag { get; init; }
+}
 
 public sealed record WorkerTaskAcquireResponseV1(
     [property: JsonPropertyName("run_state")] string RunState,
@@ -245,7 +249,11 @@ public sealed record WorkerCriticContextResponseV1(
     [property: JsonPropertyName("candidate_text")] string CandidateText,
     [property: JsonPropertyName("requirements")] IReadOnlyList<WorkerCriticRequirementV1> Requirements,
     [property: JsonPropertyName("revision_count")] int RevisionCount,
-    [property: JsonPropertyName("max_revisions")] int MaxRevisions);
+    [property: JsonPropertyName("max_revisions")] int MaxRevisions)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Rag.RagContextV1? Rag { get; init; }
+}
 
 public sealed record WorkerCriticFindingV1(
     [property: JsonPropertyName("finding_key")] string FindingKey,

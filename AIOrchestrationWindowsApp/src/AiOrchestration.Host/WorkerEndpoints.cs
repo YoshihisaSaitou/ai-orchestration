@@ -1,4 +1,5 @@
 using AiOrchestration.Application.Ports;
+using AiOrchestration.Application.Rag;
 using AiOrchestration.Application.Routing;
 using AiOrchestration.Application.Runs;
 using AiOrchestration.Contracts.Runs;
@@ -23,8 +24,12 @@ public static class WorkerEndpoints
         app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/result", CommitCriticResultAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/critic/failure", CommitCriticFailureAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/judge/context",
-            (string workItemId, WorkerRoutingRequestV1 request, IJudgeRepository repo, CancellationToken ct) =>
-                repo.ReadJudgeContextAsync(workItemId, request, ct));
+            async (string workItemId, WorkerRoutingRequestV1 request, IJudgeRepository repo, IRagStorage store, CancellationToken ct) =>
+            {
+                var context = await repo.ReadJudgeContextAsync(workItemId, request, ct);
+                var rag = await store.ContextAsync(request.RunId, ct);
+                return rag == null ? context : context with { Rag = rag };
+            });
         app.MapPost("/api/v1/worker/work-items/{workItemId}/judge/result",
             CommitJudgeResultAsync);
         app.MapPost("/api/v1/worker/work-items/{workItemId}/verifier/context", GetVerifierContextAsync);
@@ -101,9 +106,14 @@ public static class WorkerEndpoints
     private static async Task<IResult> AcquireTaskAsync(
         string workItemId,
         WorkerTaskAcquireRequestV1 request,
-        TaskAttemptService service,
-        CancellationToken cancellationToken) =>
-        Results.Ok(await service.AcquireAsync(workItemId, request, cancellationToken));
+        TaskAttemptService service, IRagStorage storage,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.AcquireAsync(workItemId, request, cancellationToken);
+        if (result.TaskAttempt is not { } attempt) return Results.Ok(result);
+        var rag = await storage.ContextAsync(request.RunId, cancellationToken);
+        return Results.Ok(result with { TaskAttempt = attempt with { Rag = rag } });
+    }
 
     private static async Task<IResult> CompleteTaskAsync(
         string workItemId,
@@ -123,9 +133,13 @@ public static class WorkerEndpoints
     private static async Task<IResult> GetCriticContextAsync(
         string workItemId,
         WorkerCriticContextRequestV1 request,
-        CriticReviewService service,
-        CancellationToken cancellationToken) =>
-        Results.Ok(await service.GetContextAsync(workItemId, request, cancellationToken));
+        CriticReviewService service, IRagStorage storage,
+        CancellationToken cancellationToken)
+    {
+        var context = await service.GetContextAsync(workItemId, request, cancellationToken);
+        var rag = await storage.ContextAsync(context.RunId, cancellationToken);
+        return Results.Ok(rag == null ? context : context with { Rag = rag });
+    }
 
     private static async Task<IResult> CommitCriticResultAsync(
         string workItemId,

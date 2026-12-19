@@ -97,6 +97,46 @@ public sealed class ModelCatalogTests
     }
 
     [Fact]
+    public async Task VisionPairIsSeparateVerifiedAndNeverAnEmbeddingOrChatInstallation()
+    {
+        const string model = "sub/demo-Q8_0.gguf", projector = "sub/mmproj-demo-Q8_0.gguf";
+        string[] paths = [model, projector, "mmproj-other.gguf"];
+        using var http = new HttpClient(new Handler(r => r.RequestUri!.AbsolutePath.StartsWith("/api/")
+            ? Model(paths, Digest) : Binary(Weights)));
+        using var hub = new HubTransport(http);
+        var catalog = new HubCatalog(hub, () => 1L << 32);
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var variants = (await catalog.GetAsync(Repo, Commit, false, default)).Variants;
+            var pair = Assert.Single(variants, v => v.Id == "vision:" + model);
+            Assert.Equal(2 * Weights.Length, pair.Bytes);
+            Assert.Equal(2, variants.Count);
+            var saved = await new HubDownload(catalog, hub, root).DownloadAsync(Repo, new(Commit, pair.Id, "mit"), default);
+            var library = new InstalledModelLibrary(root);
+            var item = Assert.Single(library.List());
+            Assert.True(item.IsVision);
+            Assert.False(item.CanLoad);
+            await Assert.ThrowsAsync<InvalidDataException>(() => library.ResolveAsync(item.Id, default));
+            var resolved = await library.ResolveVisionAsync(item.Id, default);
+            Assert.Equal(Path.Combine(saved.Directory, projector), resolved.Projector);
+            await using var limited = new LocalRagVision(library, null) { AvailableMemory = () => 0 };
+            var memory = await Assert.ThrowsAsync<AiOrchestration.Application.Rag.RagException>(() =>
+                limited.DescribeAsync(item.Id, [1], default));
+            Assert.Equal("RAG_VISION_MEMORY", memory.Code);
+            await using var expired = new LocalRagVision(library, null) { Timeout = TimeSpan.Zero };
+            var timeout = await Assert.ThrowsAsync<AiOrchestration.Application.Rag.RagException>(() =>
+                expired.DescribeAsync(item.Id, [1], default));
+            Assert.Equal("RAG_VISION_TIMEOUT", timeout.Code);
+            await File.WriteAllBytesAsync(resolved.Projector, [1, 2, 3, 4]);
+            await Assert.ThrowsAsync<InvalidDataException>(() => library.ResolveVisionAsync(item.Id, default));
+            paths = [model, projector, projector];
+            Assert.Single((await catalog.GetAsync(Repo, Commit, false, default)).Variants);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task CompleteGroupsOnlyHaveDeclaredQuantSizeAndAdvisoryFit()
     {
         string[] paths = [.. Paths, "../bad.gguf", "NUL.gguf", "absent-Q6_K-00002-of-00002.gguf", "mmproj-F16.gguf", "gemma-4-E4B-it-mmproj.gguf", "mmproj/vision.gguf"];

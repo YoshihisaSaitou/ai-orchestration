@@ -11,8 +11,9 @@ public sealed record RuntimeStatusV1(string State, IReadOnlyList<LoadedModelV1> 
 
 public sealed record InstalledModelV1(string Id, string Repository, string Revision, string FileName, string Quantization, long Bytes, bool CanLoad = true)
 {
+    public bool IsVision { get; init; }
     public string Label => Id == "default" ? "起動設定のモデル" : $"{Repository} · {FileName} · {Revision[..8]}" +
-        (CanLoad ? "" : "（画像用補助ファイル。本体GGUFが必要です）");
+        (IsVision ? "（ナレッジ画像解析用）" : CanLoad ? "" : "（画像用補助ファイル。本体GGUFが必要です）");
 }
 public sealed record ModelSwitchV1(Guid RequestId, string InstallationId, string State, string Message);
 public sealed record ModelSwitchPollV1(ModelSwitchV1? Request);

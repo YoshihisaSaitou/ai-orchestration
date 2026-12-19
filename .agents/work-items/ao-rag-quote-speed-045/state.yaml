@@ -1,0 +1,92 @@
+work_item_id: ao-rag-quote-speed-045
+summary: "Further reduce real RAG answer time for the same PDF question and verify quoted result and attribution in Desktop."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+
+requirements: ["FR-AGT-030","FR-AGT-012","FR-MDL-025","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-009","NFR-PER-006"]
+acceptance_criteria: ["AC-FAST-01","AC-FAST-02","AC-FAST-03"]
+test_ids: ["T-FAST-01","T-FAST-02","T-FAST-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+  reason: "D045-1 reduce first-run cost with JSON boolean and no extra managed thinking template on budget-zero advised quotes. All six documents updated."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["Runtime may not reuse tokens across slots or models. Shorter advice can truncate output. Timing varies with system load."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["D045-1 shorten prompt and constrained decision for advised quote only; add regression scenarios."]
+  review: ["Verify role separation, prompt integrity and compatibility."]
+  test: ["Regress and compare live Desktop run against 044."]
+  human_verification: ["Check displayed answer and performance."]
+
+findings: []
+defects: ["D045-1 resolved by reduced role prompt and constrained boolean. Both live tests passed."]
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: specification_ambiguity
+
+implementation_evidence:
+  changed_files: ["AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OpenAiCompatibleLocalModelRuntimeTests.cs","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md",".agents/work-items/ao-rag-quote-speed-045/state.yaml"]
+  commands: ["Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag045/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag045/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag045/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag045/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Publication|FullyQualifiedName~QuotesMustMatch|FullyQualifiedName~NumericFragments|FullyQualifiedName~UpdateReplayScopeCancellationDeletionAndRecovery|FullyQualifiedName~ConcurrentUpdatesKeepOneCompleteVersion|FullyQualifiedName~ScannedJapanesePdfCanBeSearchedAndCitedAfterReopening|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests\" -- xUnit.ParallelizeTestCollections=false","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag045B/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag045B/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag045B/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check; git rev-parse --short HEAD"]
+  test_results: ["9e783b0 with local 036..045, Debug x64 Rag045 SHA256 prefixes Worker 66C3273271BD739E Application B9300F941A3724F4 Models 27BD544BF5EB4354 Integration.Tests EDCA7220B8BED6F2","First 109/109, expanded 144/144; D045-1 returned for performance.","9e783b0 with local 036..045, Debug x64 Rag045B SHA256 prefixes Worker 6B5202294FB8B9C3 Application 3008D6FA4881D61E Models 6A8DA7E5178FC116 Integration.Tests 6FFC1931C6BB4CA0","Locked restore and revised builds pass 0 warnings/errors, assemblies match; 118/118 focused passed; diff check clean."]
+  transition_matrix_refs: ["Acquired -> eligible quote with enabled advisers -> sequential isolated model requests -> bounded support decision -> unchanged Host validation. All calls retain shared deadline and cancellation. No authoritative cache or extra persistence."]
+  known_limitations: ["Two measurements on one eligible request. System load and cache availability vary. No performance guarantee outside advised single-sentence quotes. No changes to dependencies, Host publication, UI or timeout."]
+
+review_evidence:
+  reviewed_revision: "9e783b0 with local 036..045, Debug x64 Rag045B SHA256 prefixes Worker 6B5202294FB8B9C3 Application 3008D6FA4881D61E Models 6A8DA7E5178FC116 Integration.Tests 6FFC1931C6BB4CA0"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+  findings: []
+  recommendation: "Pass, frozen review of D045-1. Advised quote requires exact JSON true plus stop, reconstructs only from authorized source. Managed transport constrains only corresponding decision. Unadvised object validation, independent advisers, shared deadline, error and Host gates unchanged. Six docs synchronized. Verify real runtime compatibility and cold/repeat timings."
+
+test_evidence:
+  build_identity: "9e783b0 with local 036..045, Debug x64 Rag045B SHA256 prefixes Worker 6B5202294FB8B9C3 Application 3008D6FA4881D61E Models 6A8DA7E5178FC116 Integration.Tests 6FFC1931C6BB4CA0"
+  environment: ["Windows x64, local b10715 CPU, Gemma-4-E4B_q4_0-it.gguf revision 4b4a2c1d, Desktop/Host Rag044 unchanged, Worker Rag045B 300s. Same STRICT chat, active adviser, ordered five OCR chunks, embedding profile and PDF v1."]
+  results: ["Initial variant 144/144 tests, first 56.6s (55.3s generation) T-FAST-03 missed, second 48.9s (48.0s), correct original on both. Returned for D045-1.","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag045B/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Publication|FullyQualifiedName~QuotesMustMatch|FullyQualifiedName~NumericFragments|FullyQualifiedName~UpdateReplayScopeCancellationDeletionAndRecovery|FullyQualifiedName~ConcurrentUpdatesKeepOneCompleteVersion|FullyQualifiedName~ScannedJapanesePdfCanBeSearchedAndCitedAfterReopening|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests\" -- xUnit.ParallelizeTestCollections=false","Revised pass 153/153 incl. T-FAST-01 and 02. No skips. Checked shared prefix, role isolation and output constraints, malformed decision, no-advice behavior, cancellation, recovery, OCR and publication.","T-FAST-03 passed. Graceful idle Worker switch, same model loaded, first and repeat questions submitted in real Desktop. 044 57.4s total and 49.6s task. Revised first 33.3s total and 32.6s task (199 in 8 out), repeat 25.2s and 24.8s (198 in 8 out). Both visually and in read-only saved output exact sentence U+300C through punctuation, citation rank 2 OCR page 12 L37-44 verified supports, matching original filename, source and chunk hashes. No stored answers used for inference."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "9e783b0 with local 036..045, Debug x64 Rag045B SHA256 prefixes Worker 6B5202294FB8B9C3 Application 3008D6FA4881D61E Models 6A8DA7E5178FC116 Integration.Tests 6FFC1931C6BB4CA0"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human approval of answer quality and latency pending."]
+  first_next_action: "Inspect latest displayed citation and first/repeat latency and decide acceptance."
+
+progress_reporting:
+  current: "AC-FAST-01 through 03 verified, updated Worker active. Human verification pending."

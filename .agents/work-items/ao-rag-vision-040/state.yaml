@@ -1,0 +1,92 @@
+work_item_id: ao-rag-vision-040
+summary: "Analyze photos and diagrams with local AI alongside OCR for RAG ingestion"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [.agents/profiles/rag-evidence-evaluation.md, .agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md, .agents/profiles/tool-mcp-security.md, .agents/profiles/local-model-runtime.md]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+requirements: [FR-RAG-011, FR-RAG-010, FR-RAG-001, FR-RAG-002, FR-RAG-003, FR-RAG-004, FR-RAG-005, FR-RAG-006, FR-RAG-007]
+acceptance_criteria: [AC-VIS-01, AC-VIS-02, AC-VIS-03, AC-VIS-04, AC-VIS-05]
+test_ids: [T-VIS-01, T-VIS-02, T-VIS-03, T-VIS-04, T-VIS-05]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+  reason: "Optional local image description changes retrieval, source metadata, catalog, operator setup and managed runtime."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/database-design.md, docs/api-and-external-integration-specification.md, docs/operations-and-maintenance-guide.md, docs/adr/adr-006-local-rag.md, docs/adr/adr-003-local-model-runtime-adapter.md]
+
+decisions_needed: []
+risks: ["Image capability and available memory, model pairing, generated claims are unverified, large models not safe to load without available RAM."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [Paired catalog variant, verified managed VLM, image normalization, separate chunks, UI, tests]
+  review: ["AC-VIS-01..05 independent evidence pass on frozen worktree; no code edits during review."]
+  test: ["T-VIS-01..05 pass, see test_evidence"]
+  human_verification: ["User to verify accuracy, acceptable delay, manual picker UX, keyboard focus, scaling and contrast on real materials."]
+
+findings: []
+defects: ["VIS-040-01 resolved before review. Long instruction produced truncated response and forced Japanese misidentified shapes in SmolVLM. Kept completion checks, concise instruction, regressions VisionRealLocalDiagramThroughDesktopHostAndEmbedding and VisionRealLocalLandscapeIsSearchable.", "VIS-040-02 test-only. Initial mixed-folder assertions used bare file names. Verified RagFileReader includes parent; assert images/ relative names. Rerun passed."]
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 1
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "VIS-040-01 output rejection recurred on landscape after initial prompt adjustment. Final retest passed."
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-rag-vision-040/state.yaml","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagPorts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RuntimeStatus.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagContracts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Host/RagEndpoints.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/GgufVariants.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/InstalledModelLibrary.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LocalRagVision.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentExtractor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/WindowsImageOcr.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ModelSearchViewModel.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/AiOrchestration.Integration.Tests.csproj","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/ModelCatalogTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagVisionTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagShapes.png","AIOrchestrationWindowsApp/tests/WinUI/Knowledge.cs"]
+  commands: ["From AIOrchestrationWindowsApp, except git at root","dotnet build src/AiOrchestration.Infrastructure.Models -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/VisionCheck040/","dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q","dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -v:q -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag040/","$env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag040/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices|FullyQualifiedName~ModelCatalogTests|FullyQualifiedName~InstalledModelSwitchTests\"","$env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag040/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.Rag|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~OptionalAgentsFollowTheFrozenRunChoices|FullyQualifiedName~ModelCatalogTests|FullyQualifiedName~InstalledModelSwitchTests\" -- xUnit.ParallelizeTestCollections=false","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag040Native/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/Knowledge.targets\" -v:q","$exe=(Resolve-Path src/AiOrchestration.Desktop/bin/Rag040Native/AiOrchestration.Desktop.exe).Path; & $exe | Out-String; exit $LASTEXITCODE","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check","Manual PowerShell checks: HubDownload.DownloadAsync at pinned commit + Get-FileHash, synthetic diagram inference with LocalRagVision, isolated RagTests temporary database ImportAsync + SearchAsync on Windows stock JPEGs, Get-CimInstance hardware and Get-Process peak sample."]
+  test_results: ["2026-12-16 JST. Locked restore pass, no lock changes. Debug x64 build pass 0 warnings. Native WinUI knowledge harness pass OCR default, vision selection, keyboard targets, search, validation. git diff and affected text file checks clean.","T-VIS-01..05 first related set 87 pass, 2 opt-in skips, 1 fixture failure VIS-040-02. Second run 89 pass. Next parallel run 89 pass, 1 optional skip, 1 RAG_MODEL from existing RagRealRetrievalAndBothPublicationPaths text fixture during concurrent real model tests. Both vision scenarios passed. Root cause not confirmed. Final related set serial 90 pass, 1 unrelated external download opt-in skip, 0 fail. Real diagram registration, search, model capability and hash checks pass. Instructions shortened after VIS-040-01. Clarified generated language and search test vs strict in docs.","Manual smoke with isolated test DB and real b10715. Stock abstract JPEGs img101 and img103 returned searchable generated chunks on preliminary instruction. First PowerShell caller sent empty source id; corrected to null for new sources. Stock landscape img28 SHA256 27786BD11E2313373246A42C7173BB953D3982665267744766E6A6649B20F3E0 triggered output rejection before final prompt tuning. Retested via VisionRealLocalLandscapeIsSearchable.","Regression inputs: generated red circle/blue square RagShapes.png 09A8D852B9FA3587E705C69826F4409947BA1783A66A579C3815BB085AA6593F and pinned stock landscape path only (external to repository). Query red circle or water, TopK=5, local active owner project, version 1, image locator with installation prefix, AI context_only/unknown."]
+  transition_matrix_refs: ["ADR-006 AC-VIS-01..05. Authorize and validate -> same content and profiles no-op or verify image -> OCR and optional VLM -> split -> embed -> version checked SQLite atomic switch. Failure or cancel before commit preserve prior. AI output never exact."]
+  known_limitations: ["Standalone static JPEG, PNG, WebP. Description language and accuracy depend on installed VLM. Manual photo/diagram quality and UX approval pending. No PDF/Office vision extraction."]
+
+review_evidence:
+  reviewed_revision: "2026-12-16 main 9e783b0 + local 036..040 Debug x64 bin/Rag040 SHA256 prefixes Desktop 32170F8277F23009 bundled Host 808503A5331BA540 test Host F841DED4474B9B28 Models BE63D922FDF5FDD2 Rag 58FB60BCBA0C6EF0 Persistence 4C8B7F5B6A261675 Presentation 4203F5353C565441 integration AFF95179C7B1B14A"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/database-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md"]
+  findings: []
+  recommendation: "Pass to serial full suite. AC01/05: paired catalog and additive DTO, OCR default, photo/diagram normalization and separated caption. AC02: SQL filtering after owner/version checks before keyword and vector limits; publication exact=false, context_only and unknown. AC03: idempotency hash includes optional selection, stale version and duplicate guard, atomic SQLite switch, cancel/failed caption before commit. AC04: pair integrity, resource gate, managed auth, loopback, caps, public text, disposal and cancellation. Reviewed separately by same agent against source, documentation, and evidence. No open findings. Residual parallel fixture contention and human quality checks remain."
+
+test_evidence:
+  build_identity: "2026-12-16 main 9e783b0 + local 036..040 Debug x64 bin/Rag040 SHA256 prefixes Desktop 32170F8277F23009 bundled Host 808503A5331BA540 test Host F841DED4474B9B28 Models BE63D922FDF5FDD2 Rag 58FB60BCBA0C6EF0 Persistence 4C8B7F5B6A261675 Presentation 4203F5353C565441 integration AFF95179C7B1B14A"
+  environment: ["Windows 11 10.0.26300 x64 Windows SDK target 10.0.26100.0 BuildTools 10.0.28000.2526, .NET SDK 10.0.400 WinAppSDK 2.4.0","Intel i7-1185G7 4 cores 8 logical, RAM 33362944 KiB visible, ~5.6 GiB free sample, integrated Iris Xe (adapter reports 2147479552 bytes, driver 32.0.101.7085). CPU only.","llama.cpp b10715, secured 127.0.0.1, single parallel, 4 threads, ctx4096, max image 1024, temperature 0, max output 384. /props vision true. ~2.64 GiB required by policy; new llama-server processes peak working sets sampled up to 749023232 bytes during first focused run (not total system usage).","Explicit user opt-in. HubDownload via pwsh at installed library DefaultRoot ggml-org/SmolVLM-500M-Instruct-GGUF@72e986006ef53e37cdd3f6d4241c90b0f01df376 apache-2.0, vision:SmolVLM-500M-Instruct-Q8_0.gguf 436806912 SHA256 9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4, mmproj-SmolVLM-500M-Instruct-Q8_0.gguf 108783360 SHA256 d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150. Verified, Qwen2.5 0.5B Q4_K_M mean embedding test fixture.","Temporary local test DB Microsoft.Data.Sqlite 10.0.11 migration 021, FTS5 and normalized vectors. No installer, schema, CLI, SSE or tool changes."]
+  results: ["Test role 2026-12-16 JST on the frozen candidate. Commands from AIOrchestrationWindowsApp: $env:AO_TEST_VISION_LANDSCAPE='C:/Windows/Web/Wallpaper/ThemeC/img28.jpg'; $env:AO_TEST_SMOLVLM_ID='7cb3ca45a1a04b61343fc5b1c40b5d637f54d396f4d74dee9228d4b26fd9df3c'; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; $env:AO_TEST_STATUS_GGUF=(Resolve-Path ../llama*/*0.5b*.gguf).Path; $env:AO_TEST_SWITCH_GGUF=(Resolve-Path ../llama*/*1.5b*.gguf).Path; dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:Platform=x64 -p:OutputPath=bin/Rag040/ -- xUnit.ParallelizeTestCollections=false","Full serial pass 447, failed 0, skipped 3 (explicit-only managed runtime auth, live Hub metadata and pinned CDN download). Application 19, CLI 12, Contracts 1, Desktop 112, Domain 25, Integration 277 pass + 3 skipped, Security 1. No skipped vision tests. Native WinUI harness separate pass.","T-VIS-01 / 05 pass. Actual local SmolVLM + Qwen retrieval on fixed JPEG mountain and water, mixed folder diagram PNG red circle/blue and UTF-8 file via Desktop VM + authenticated Host. JA OCR on JPEG, PNG and WebP coverage. Native harness PASS twice with commands in implementation_evidence.","T-VIS-02 pass. Fake vision diagram only AUTO, no STRICT hits, exact false, mixed STRICT includes OCR only. Existing publication and retrieval pass serially.","T-VIS-03 pass. Fake VLM normalized bytes, rejected scope and invalid files, no duplicate work, 1->2->3->4 OCR/first/second/OCR, stale rejection, cancellation, invalid output, reopening previous state. No schema migration.","T-VIS-04 pass. Mock transport verifies capability before image, no provider reasoning, stop-only, memory and deadline rejection, tampered pair blocked. Real b10715 and Hub pair verified. Parallel model test intermittent error absent on serial reruns, cause unknown.","Not run: release packaging and clean user install (unmodified), other runtimes/GPUs not targeted. Real world accuracy, latency acceptance and UI accessibility are human decisions."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "2026-12-16 main 9e783b0 + local 036..040 Debug x64 bin/Rag040 SHA256 prefixes Desktop 32170F8277F23009 bundled Host 808503A5331BA540 test Host F841DED4474B9B28 Models BE63D922FDF5FDD2 Rag 58FB60BCBA0C6EF0 Persistence 4C8B7F5B6A261675 Presentation 4203F5353C565441 integration AFF95179C7B1B14A"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [implementation_evidence, review_evidence, test_evidence, docs/adr/adr-006-local-rag.md]
+  unresolved: ["Human owner: verify quality, latency, keyboard and picker UX, final decision."]
+  first_next_action: "Open Knowledge in Rag040 Desktop, select OCR plus AI and check a known photograph and diagram in AUTO and STRICT."
+
+progress_reporting:
+  current: "Test gate passed. Awaiting human verification on recorded worktree, no release approval yet."

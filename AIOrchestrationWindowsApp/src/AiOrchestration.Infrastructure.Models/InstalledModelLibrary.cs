@@ -28,6 +28,15 @@ public sealed class InstalledModelLibrary(string root)
         return (Path.Combine(dir, entry.Files[0].Path), entry.Item);
     }
 
+    internal async Task<(string Model, string Projector, InstalledModelV1 Item)> ResolveVisionAsync(string id, CancellationToken token)
+    {
+        var entry = Read(id) ?? throw new InvalidDataException();
+        var dir = Path.Combine(root, id);
+        if (!entry.Item.IsVision || !await HubDownload.VerifyExistingAsync(dir, entry.Files, token))
+            throw new InvalidDataException();
+        return (Path.Combine(dir, entry.Files[0].Path), Path.Combine(dir, entry.Files[1].Path), entry.Item);
+    }
+
     private (InstalledModelV1 Item, IReadOnlyList<CatalogFileV1> Files)? Read(string? id)
     {
         if (!HubCatalog.Hex(id, 64)) return null;
@@ -53,7 +62,12 @@ public sealed class InstalledModelLibrary(string root)
             }
             var bytes = v.Files.Sum(f => f.Bytes);
             return (new(id!, m.Repository, m.Commit, v.Files[0].Path, v.Quantization, bytes,
-                !v.Files.Any(part => GgufVariants.IsProjector(part.Path))), v.Files);
+                !v.Files.Any(part => GgufVariants.IsProjector(part.Path)))
+            {
+                IsVision = v.Files.Count == 2 && v.Id == "vision:" + v.Files[0].Path &&
+                    !GgufVariants.IsProjector(v.Files[0].Path) &&
+                    GgufVariants.ProjectorFor(v.Files[0].Path).Equals(v.Files[1].Path, StringComparison.OrdinalIgnoreCase)
+            }, v.Files);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or OverflowException) { return null; }
     }

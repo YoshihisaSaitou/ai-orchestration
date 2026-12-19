@@ -6,6 +6,7 @@ using System.Text.Json;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Conversations;
 using AiOrchestration.Contracts.Runs;
+using AiOrchestration.Contracts.Rag;
 
 namespace AiOrchestration.Presentation;
 
@@ -197,9 +198,21 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             if (SetProperty(ref _chatId, value))
             {
                 OnPropertyChanged(nameof(HasChat));
+                OnPropertyChanged(nameof(KnowledgeLabel));
                 RefreshCommands();
             }
         }
+    }
+
+    private readonly Dictionary<string, RagSelectionV1> _knowledge = new();
+    public RagSelectionV1? Knowledge => _knowledge.GetValueOrDefault(ChatId);
+    public string KnowledgeLabel => Knowledge is { } k ? $"資料 {k.SourceIds.Length}件 · {k.Mode}" : "ナレッジ";
+
+    public void SetKnowledge(string chatId, RagSelectionV1? selection)
+    {
+        if (selection == null) _knowledge.Remove(chatId);
+        else _knowledge[chatId] = selection;
+        OnPropertyChanged(nameof(KnowledgeLabel));
     }
 
     public bool HasChat => ChatId.Length > 0;
@@ -658,6 +671,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             var request = new AppendMessageRequestV1("user", content, "internal", [])
             {
+                Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
                 ExecutionProfile = ExecutionProfile,
@@ -902,6 +916,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 TargetBranchId = target.BranchId,
                 ExpectedMessageId = target.Id,
+                Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
                 ExecutionProfile = ExecutionProfile,
@@ -976,6 +991,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 TargetBranchId = target.BranchId,
                 ExpectedMessageId = target.Id,
+                Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
                 ExecutionProfile = ExecutionProfile,
