@@ -29,6 +29,8 @@ public interface IRagEmbedding
 {
     RagModelV1[] Models();
     Task<float[]> EmbedAsync(string profile, string text, CancellationToken token);
+    Task<float[]> EmbedQueryAsync(string profile, string query, CancellationToken token) =>
+        EmbedAsync(profile, query, token);
 }
 
 public interface IRagSearch

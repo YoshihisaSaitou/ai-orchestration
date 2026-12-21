@@ -1,0 +1,92 @@
+work_item_id: ao-rag-rerank-049
+summary: "Introduce reranking to improve retrieval precision. Compare the same question and verify on Desktop."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["RANK-049 fixed local checks v1. Only registered Qwen index of the same PDF. 11 distinct quoted Japanese terms, 4-20 kanji or kana, in existing source order. Query asks to cite location of each term in corner quotes. Exact bracket match in first 1/5 results, no semantic grading. Baseline ranks 1,1,1,1,1,1,1,1,miss,1,miss. Original full question correct passage rank 3 at p12 L35-44.","Preserve all existing 048 worktree edits."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md"]
+
+requirements: ["FR-RAG-002","FR-RAG-003","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-009"]
+acceptance_criteria: ["AC-RANK-01","AC-RANK-02","AC-RANK-03"]
+test_ids: ["T-RANK-01","T-RANK-02","T-RANK-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+  reason: "Rerank existing authorized retrieval results. Score semantics change. Same schema, runtime, model and connections."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+
+decisions_needed: []
+risks: ["Exact phrase retrieval cannot guarantee semantic accuracy. Additional lexical analysis of scoped matches."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Candidate retrieval, local sentence reranking and tests"]
+  review: ["Check score, scope filtering, tie and snapshot semantics"]
+  test: ["T-RANK-01 to 03 including comparison with baseline."]
+  human_verification: ["Inspect resulting citation and ranking."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagReranker.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRerankerTests.cs","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md",".agents/work-items/ao-rag-rerank-049/state.yaml"]
+  commands: ["Baseline: LocalApiClient.SearchAsync for original + 11 fixed quote-lookup queries using same project/source/profile","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Desktop -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag049/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag049/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag049/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagTests.Rerank|FullyQualifiedName~RagTests.FusionTieBreakBoundsAndCorruption|FullyQualifiedName~UpdateReplayScopeCancellationDeletionAndRecovery|FullyQualifiedName~JapaneseQuery\" -- xUnit.ParallelizeTestCollections=false","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check;if($LASTEXITCODE){exit 1};git rev-parse --short HEAD;@('AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs','AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs','AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagReranker.cs','AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRerankerTests.cs')|Get-FileHash|ForEach-Object {\"$([IO.Path]::GetFileName($_.Path)) $($_.Hash.Substring(0,10))\"};Get-ChildItem 'AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/Rag049/Host','AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/bin/Rag049' -Filter 'AiOrchestration.*.dll' | Where-Object Name -Match 'Models|Application.dll|Host.dll|Rag.dll|Integration.Tests'|Get-FileHash | ForEach-Object {\"$([IO.Path]::GetFileName($_.Path)) $($_.Hash.Substring(0,10))\"}"]
+  test_results: ["b9da794 + 048 + 049 Debug x64. Source SHA256 prefixes FEB423D769 F4B8DA0ACF ACA120312E DB401FDEC4. Desktop bundled Host 14B8EF3D1F Application 4C05BBFD09 Rag BE2BA7EACB. Integration 88B5B149CC Application CAB0FD2D6E Rag 60DE6FF969. Projects built separately.","Pass zero warnings/errors, git diff --check. Initial focused 5 pass 1 fail (test fixture expectation RANK-T1: assumed literal always wins against 21 identical phrase matches). Split into reversed term order and true duplicates with exact score checks; scoring unchanged. Rerun 7/7 passed."]
+  transition_matrix_refs: ["Authorized active candidates after embedding -> rank fusion -> local reranker -> TopK -> frozen ordered IDs -> Host publication. No write on failure."]
+  known_limitations: ["Literal match is a weighted signal, not an absolute override when many hits also contain the requested phrase. Desktop build targets self-contained win-x64, tests target standard .NET. Verify shipped Host live."]
+
+review_evidence:
+  reviewed_revision: "b9da794 + 048 + 049 Debug x64. Source SHA256 prefixes FEB423D769 F4B8DA0ACF ACA120312E DB401FDEC4. Desktop bundled Host 14B8EF3D1F Application 4C05BBFD09 Rag BE2BA7EACB. Integration 88B5B149CC Application CAB0FD2D6E Rag 60DE6FF969. Projects built separately."
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+  findings: []
+  recommendation: "Pass. Reviewed candidate source, strict filter before ranking, unchanged scope and vector validation, terms and IDF formula, zero-signal behavior, ordering by score/ID and frozen citation numbers. New code has no endpoint, prompt, log or data changes. RANK-T1 disposition reflects weighted ranking, not hard literal precedence."
+
+test_evidence:
+  build_identity: "b9da794 + 048 + 049 Debug x64. Source SHA256 prefixes FEB423D769 F4B8DA0ACF ACA120312E DB401FDEC4. Desktop bundled Host 14B8EF3D1F Application 4C05BBFD09 Rag BE2BA7EACB. Integration 88B5B149CC Application CAB0FD2D6E Rag 60DE6FF969. Projects built separately."
+  environment: ["Test agent, Windows x64 2026-12-19 21:56-22:00 JST. i7-1185G7 4C/8T 32 GiB, Intel Iris Xe reported 2 GiB driver 32.0.101.7085. CPU llama.cpp b10715. Existing Qwen3-Embedding-0.6B Q8_0 370f27d, last pooling, 1024 dimensions. Gemma-4-E4B Q4_0 4b4a2c1d threads 4 context 4096 parallel 1. Same chat and selected first-version Japanese PDF index (41 chunks) as 048. No reimport, model download or external requests."]
+  results: ["Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag049/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagTests|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests\" -- xUnit.ParallelizeTestCollections=false","T-RANK-01/02 Pass. 173 integration passed 0 failed. 4 optional data-dependent vision and scan fixture tests skipped, verified registered scan separately. git diff --check and final build hashes unchanged.","T-RANK-03 Pass. Old Desktop and idle Host closed normally. Launched reviewed bundled Host then Desktop and selected same Qwen index in STRICT. Same request returned exact p12 OCR L35-44 at 1 vs 3 via LocalApiClient.SearchAsync. Diagnostic top five followed by two identical Desktop requests. Read-only comparison confirmed the old third chunk became first, both new ordered sets of five match. Same source, profile, question, chat, two roles and same writer model. Exact opening bracket to final punctuation, citation 1 verified supports in both displayed and saved answers, PDF and chunk hashes matched.","Diagnostic fixed 11-term literal search top-1 9/11 before, 11/11 after and repeat. 11 searches 2.26s before vs 7.19 and 3.99s after. Run creation to completion 5.7s in 048 vs 14.0s and 8.5s after, task attempts 4.8s vs 11.4 and 7.3s. Excludes pre-run retrieval. Load uncontrolled. No general claims of performance or semantic quality."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Desktop + Host Rag049 running with unchanged Worker Rag047."
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human review of cited text and tradeoff in observed times."]
+  first_next_action: "Inspect the latest two answers and decide acceptance of ranking and latency."
+
+progress_reporting:
+  current: "AC-RANK-01 through 03 passed. Same cited chunk moved from third to first. Awaiting human verification."

@@ -2,12 +2,17 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using AiOrchestration.Application.Rag;
+using AiOrchestration.Contracts.Models;
 using AiOrchestration.Contracts.Rag;
 
 namespace AiOrchestration.Infrastructure.Models;
 
 public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? executable) : IRagEmbedding, IAsyncDisposable
 {
+    internal const string QwenRepository = "Qwen/Qwen3-Embedding-0.6B-GGUF";
+    private static bool IsQwenEmbedding(string? repository) =>
+        string.Equals(repository, QwenRepository, StringComparison.OrdinalIgnoreCase);
+
     private const string TestModel = "qwen2.5-0.5b-instruct-q4_k_m.gguf";
     private const string TestHash = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db";
     private const string TestProfile = "mean-" + TestHash;
@@ -20,18 +25,34 @@ public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? exe
     public RagModelV1[] Models()
     {
         if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable)) return [];
-        var models = library.List().Where(m => m.CanLoad)
-            .OrderByDescending(m => m.Repository.Contains("bge-m3", StringComparison.OrdinalIgnoreCase))
-            .Select(m => new RagModelV1(Pooling(m.Repository) + "-" + m.Id, m.FileName)).ToList();
+        var models = Profiles(library.List()).ToList();
         if (File.Exists(Fixture)) models.Add(new(TestProfile, "Qwen2.5 0.5B（接続試験用）"));
         return models.ToArray();
     }
+
+    internal static IEnumerable<RagModelV1> Profiles(IEnumerable<InstalledModelV1> installed) =>
+        installed.Where(m => m.CanLoad)
+            .OrderByDescending(m => IsQwenEmbedding(m.Repository))
+            .ThenByDescending(m => m.Repository.Contains("bge-m3", StringComparison.OrdinalIgnoreCase))
+            .Select(m => new RagModelV1(Pooling(m.Repository) + "-" + m.Id,
+                IsQwenEmbedding(m.Repository) ? $"日本語対応・検索専用 · {m.FileName}" : m.FileName));
 
     private static string Pooling(string name) =>
         name.Contains("bge", StringComparison.OrdinalIgnoreCase) ? "cls" :
         name.Contains("Qwen3-Embedding", StringComparison.OrdinalIgnoreCase) ? "last" : "mean";
 
-    public async Task<float[]> EmbedAsync(string profile, string text, CancellationToken token)
+    public Task<float[]> EmbedAsync(string profile, string text, CancellationToken token) =>
+        EmbedCoreAsync(profile, text, false, token);
+
+    public Task<float[]> EmbedQueryAsync(string profile, string query, CancellationToken token) =>
+        EmbedCoreAsync(profile, query, true, token);
+
+    internal static string FormatInput(string? repository, string text, bool query) =>
+        query && IsQwenEmbedding(repository)
+            ? "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: " + text
+            : text;
+
+    private async Task<float[]> EmbedCoreAsync(string profile, string text, bool query, CancellationToken token)
     {
         await _gate.WaitAsync(token);
         try
@@ -45,7 +66,11 @@ public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? exe
                 await LoadAsync(profile, deadline.Token);
                 _current = profile;
             }
-            return await _session!.EmbedAsync(text, deadline.Token);
+            // Use the verified session identity, never a filename or a caller-supplied repository.
+            var repository = _session!.Identity.Repository;
+            var vector = await _session.EmbedAsync(FormatInput(repository, text, query), deadline.Token);
+            if (IsQwenEmbedding(repository) && vector.Length != 1024) throw RagException.Model();
+            return vector;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -59,6 +84,7 @@ public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? exe
     private async Task LoadAsync(string profile, CancellationToken token)
     {
         var split = profile.IndexOf('-');
+        InstalledModelV1? installation = null;
         string path;
         long bytes;
         if (profile == TestProfile)
@@ -72,6 +98,7 @@ public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? exe
         {
             var resolved = await library.ResolveAsync(profile[(split + 1)..], token);
             path = resolved.File;
+            installation = resolved.Item;
             bytes = resolved.Item.Bytes;
         }
         if (HubCatalog.AvailablePhysicalMemory() < bytes + 2L * 1024 * 1024 * 1024) throw RagException.Model();
@@ -84,7 +111,7 @@ public sealed class LocalRagEmbedding(InstalledModelLibrary library, string? exe
         var credentials = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "AiOrchestration", "runtime");
         _session = await LlamaCppRuntimeSession.StartAsync(new(executable!, path, "rag-embedding", credentials, port,
-            EmbeddingPooling: profile[..split]), token);
+            Installation: installation, EmbeddingPooling: profile[..split]), token);
         await RagRuntimeStartup.WaitAsync(_session, "rag-embedding", token);
     }
 

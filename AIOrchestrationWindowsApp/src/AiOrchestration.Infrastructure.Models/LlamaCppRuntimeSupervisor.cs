@@ -21,11 +21,13 @@ public sealed record LlamaCppRuntimeLaunchOptions(
     string? EmbeddingPooling = null,
     string? VisionProjectorPath = null,
     bool DisableBatchPolling = false,
-    bool EnableFullSwaCache = false);
+    bool EnableFullSwaCache = false,
+    bool EnableMultiPromptCache = false);
 
 public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRuntimeProbe, IAsyncDisposable
 {
     private const string DeniedBrowserOrigin = "https://ai-orchestration.invalid";
+    private const int PromptCacheMiB = 256;
     private readonly OpenAiCompatibleLocalModelRuntime _runtime;
     private readonly IRuntimeChildProcess _process;
     private readonly RuntimeApiKeyFileLease _credential;
@@ -51,6 +53,7 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
 
     public Uri Endpoint { get; }
     public LoadedModelV1 Identity { get; }
+    public bool MultiPromptCacheEnabled { get; private init; }
 
     public int ProcessId => _process.Id;
 
@@ -78,7 +81,7 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
         OpenAiCompatibleLocalModelRuntime? runtime = null;
         try
         {
-            var startInfo = BuildStartInfo(validated, credential.FilePath);
+            var startInfo = BuildStartInfo(validated, credential.FilePath, null, out var multiPromptCache);
             process = processFactory.Start(startInfo);
             var endpoint = new Uri(
                 $"http://127.0.0.1:{validated.Port.ToString(CultureInfo.InvariantCulture)}/v1/",
@@ -94,7 +97,7 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
                 runtime,
                 process,
                 credential,
-                validated.ShutdownGracePeriod!.Value);
+                validated.ShutdownGracePeriod!.Value) { MultiPromptCacheEnabled = multiPromptCache };
         }
         catch
         {
@@ -208,8 +211,13 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
     internal static ProcessStartInfo BuildStartInfo(
         LlamaCppRuntimeLaunchOptions options,
         string credentialFilePath,
-        long? availablePhysicalMemory = null)
+        long? availablePhysicalMemory = null) =>
+        BuildStartInfo(options, credentialFilePath, availablePhysicalMemory, out _);
+
+    private static ProcessStartInfo BuildStartInfo(LlamaCppRuntimeLaunchOptions options,
+        string credentialFilePath, long? availablePhysicalMemory, out bool multiPromptCache)
     {
+        multiPromptCache = false;
         var startInfo = new ProcessStartInfo
         {
             FileName = options.ExecutablePath,
@@ -250,8 +258,18 @@ public sealed class LlamaCppRuntimeSession : ILocalModelRuntime, ILocalModelRunt
                 var bytes = new FileInfo(options.ModelPath).Length;
                 var available = availablePhysicalMemory ?? HubCatalog.AvailablePhysicalMemory();
                 // Reserve an extra GiB beyond the normal model-switch admission threshold.
-                if (available >= bytes + bytes / 4 + (2L << 30))
+                var fullSwaMinimum = bytes + bytes / 4 + (2L << 30);
+                if (available >= fullSwaMinimum)
+                {
                     startInfo.ArgumentList.Add("--swa-full");
+                    // Let llama.cpp look up older prompts when alternating roles share only a prefix.
+                    if (options.EnableMultiPromptCache && available - fullSwaMinimum >= ((long)PromptCacheMiB << 20))
+                    {
+                        AddArgument(startInfo, "--slot-prompt-similarity", 1);
+                        AddArgument(startInfo, "--cache-ram", PromptCacheMiB);
+                        multiPromptCache = true;
+                    }
+                }
             }
         }
         AddArgument(startInfo, "--parallel", options.ParallelSlots);

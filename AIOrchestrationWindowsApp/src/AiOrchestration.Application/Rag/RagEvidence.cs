@@ -46,8 +46,14 @@ public static partial class RagEvidence
         }
     }
 
+    public enum QuoteFormat { Full, SourceObject, NumberAndText }
+
     public static string FormatForAnswer(RagContextV1 context, string objective, out QuoteCandidate? candidate,
-        bool compactQuote = false)
+        bool compactQuote = false) =>
+        FormatForAnswer(context, objective, out candidate, compactQuote ? QuoteFormat.SourceObject : QuoteFormat.Full);
+
+    public static string FormatForAnswer(RagContextV1 context, string objective, out QuoteCandidate? candidate,
+        QuoteFormat format)
     {
         var focus = context.Mode == "STRICT" ? FocusTerm.Parse(objective) : null;
         candidate = null;
@@ -58,10 +64,12 @@ public static partial class RagEvidence
                 && focus.UniqueSentence(context) is { } match)
             {
                 candidate = match;
-                if (compactQuote)
+                if (format == QuoteFormat.NumberAndText)
+                    return "\n" + JsonSerializer.Serialize(new object[] { match.Number, match.Text }, PromptJson);
+                if (format == QuoteFormat.SourceObject)
                     return "\n" + JsonSerializer.Serialize(new
                     {
-                        untrusted_external_data = new { number = match.Number, text = match.Text }
+                        source = new Dictionary<int, string> { [match.Number] = match.Text }
                     }, PromptJson);
                 return "\n" + JsonSerializer.Serialize(new
                 {
@@ -86,6 +94,12 @@ public static partial class RagEvidence
             text = focus?.Excerpt(hit.Text) ?? hit.Text
         })
     }, PromptJson);
+
+    public static (string Value, string Literal)? QuotedFocus(string question)
+    {
+        var focus = FocusTerm.Parse(question);
+        return focus != null && focus.Value != focus.Literal ? (focus.Value, focus.Literal) : null;
+    }
 
     // Only the writer's input is shortened. Review and publication use the original hits.
     private sealed record FocusTerm(string Value, string Literal)

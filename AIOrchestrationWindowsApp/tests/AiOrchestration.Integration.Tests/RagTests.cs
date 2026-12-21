@@ -22,12 +22,67 @@ public sealed partial class RagTests : IAsyncLifetime
     {
         public RagModelV1[] Models() => [new("test", "unit test")];
         public int Calls { get; private set; }
+        public int Queries { get; private set; }
+        public Task<float[]> EmbedQueryAsync(string profile, string query, CancellationToken token)
+        {
+            Queries++;
+            return EmbedAsync(profile, query, token);
+        }
         public float[] Vector { get; set; } = [1, 0];
         public Task<float[]> EmbedAsync(string profile, string text, CancellationToken token)
         {
             Calls++;
             return Task.FromResult(Vector);
         }
+    }
+
+    [Fact]
+    public async Task JapaneseQueryEmbedsSeparatelyAndRetrievesTheIntactSentence()
+    {
+        const string target = "「保存期間」は契約終了後から数えて五年間です。";
+        var doc = await Import("規程.txt", new string('あ', 499) + "。" + target);
+        Assert.Equal(2, doc.Chunks);
+        Assert.Equal(0, _model.Queries);
+        var query = new RagQueryV1(Chat, "保存期間", [doc.Id], "test");
+        var hits = await _service.SearchAsync(ProjectId, query, default);
+        Assert.Equal(target, hits[0].Text);
+        Assert.Equal(1, _model.Queries);
+        await Assert.ThrowsAsync<RagException>(() => _service.SearchAsync(ProjectId, query with { ProfileId = "other" }, default));
+        Assert.Equal(1, _model.Queries);
+    }
+
+    [Theory]
+    [InlineData("。")]
+    [InlineData("！」")]
+    [InlineData("？』」")]
+    [InlineData("。）")]
+    public void JapaneseBoundariesPreserveClosingQuotesAndDoNotDuplicateSentences(string ending)
+    {
+        var first = new string('あ', 310) + ending;
+        var second = new string('い', 290) + "。";
+        var parts = RagService.Split(first + second).ToArray();
+        Assert.Equal([first, second], parts.Select(p => p.Text).ToArray());
+        Assert.All(parts, p => Assert.Equal("L1–1", p.Locator));
+    }
+
+    [Fact]
+    public void ParagraphHeadingLineAndSurrogateBoundariesKeepPositions()
+    {
+        var first = new string('あ', 190);
+        var second = new string('い', 200) + "。";
+        var third = new string('う', 190);
+        var parts = RagService.Split(first + "\r\n\r\n" + second + third + "\n# 末尾").ToArray();
+        Assert.Equal((first, "L1–2"), parts[0]);
+        Assert.Equal((second + third, "L3–3"), parts[1]);
+        Assert.Equal(("# 末尾", "L4–4 # 末尾"), parts[2]);
+        var lines = RagService.Split(first + "\n" + new string('い', 400)).ToArray();
+        Assert.Equal("L2–2", lines[1].Locator);
+        var longText = new string('甲', 511) + "📘" + new string('乙', 300);
+        var forced = RagService.Split(longText).ToArray();
+        Assert.Equal(511, forced[0].Text.Length);
+        Assert.Equal(longText[447..], forced[1].Text);
+        var quoted = first + "。" + new string('字', 320) + "。」終";
+        Assert.Equal(first + "。", RagService.Split(quoted).First().Text);
     }
 
     public async Task InitializeAsync()

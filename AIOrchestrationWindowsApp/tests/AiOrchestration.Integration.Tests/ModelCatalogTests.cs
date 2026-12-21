@@ -37,6 +37,14 @@ public sealed class ModelCatalogTests
     }
 
     [Fact]
+    public async Task JapaneseEmbeddingIsListedWithoutDownloadingOrQueryingHub()
+    {
+        using var http = new HttpClient(new Handler(_ => throw new InvalidOperationException()));
+        var picks = await new HubCatalog(new(http), () => 0).SearchAsync(new(), default);
+        Assert.Contains(picks.Items, item => item.RepositoryId == "Qwen/Qwen3-Embedding-0.6B-GGUF");
+    }
+
+    [Fact]
     public async Task SearchEncodesParametersUsesHubOrderAndReadsOnlyNextCursor()
     {
         using var http = new HttpClient(new Handler(req =>

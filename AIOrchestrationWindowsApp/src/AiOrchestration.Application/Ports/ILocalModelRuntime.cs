@@ -46,6 +46,7 @@ public sealed record LocalModelGenerationRequest(
     // Set only on the final free-text request after successful consultations.
     public bool HasAgentAdvice { get; init; }
     public bool IsSingleSentenceQuote { get; init; }
+    public bool IsPromptWarmup { get; init; }
     public RoleOutputFormat? OutputFormat { get; init; }
 }
 

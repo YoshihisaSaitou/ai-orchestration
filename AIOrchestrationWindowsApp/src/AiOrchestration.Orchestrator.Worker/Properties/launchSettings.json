@@ -20,7 +20,6 @@
         "OrchestrationWorker__Runtime__ModelPath": "C:\\Users\\yoshihisa\\Desktop\\www\\ai-orchestration\\llama-b10715-bin-win-cpu-x64\\qwen2.5-3b-instruct-q4_k_m.gguf",
         "OrchestrationWorker__Runtime__ContextSize": "4096",
         "OrchestrationWorker__Runtime__Threads": "4",
-        "OrchestrationWorker__Runtime__BatchThreads": "4",
         "OrchestrationWorker__Runtime__StartupTimeoutSeconds": "60",
         "OrchestrationWorker__Generation__ModelId": "human-planner-model",
         "OrchestrationWorker__Generation__MaxOutputTokens": "1024"

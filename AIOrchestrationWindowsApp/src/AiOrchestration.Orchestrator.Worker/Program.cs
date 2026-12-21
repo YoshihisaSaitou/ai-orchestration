@@ -8,12 +8,16 @@ using AiOrchestration.Orchestrator.Worker;
 var builder = Host.CreateApplicationBuilder(args);
 var configuration = builder.Configuration;
 var generationEnabled = ReadBool(configuration, "OrchestrationWorker:Generation:Enabled", false);
+var fastQueuePolling = ReadBool(configuration, "OrchestrationWorker:Generation:FastQueuePolling", true);
 var generationOptions = new WorkerGenerationOptions(
     generationEnabled,
     configuration["OrchestrationWorker:Generation:ModelId"]?.Trim(),
     ReadInt(configuration, "OrchestrationWorker:Generation:MaxOutputTokens", 2048),
     TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Generation:TimeoutSeconds",
-        WorkerGenerationOptions.DefaultTimeoutSeconds)));
+        WorkerGenerationOptions.DefaultTimeoutSeconds)))
+{
+    EnableQuoteWarmup = ReadBool(configuration, "OrchestrationWorker:Generation:EnableQuoteWarmup", true)
+};
 var plannerEnabled = ReadBool(configuration, "OrchestrationWorker:Planner:Enabled", false);
 var plannerOptions = new PlannerGenerationOptions(
     plannerEnabled,
@@ -76,11 +80,13 @@ if (runtimeEnabled)
                 ReadInt(configuration, "OrchestrationWorker:Runtime:Port", 18080),
                 ReadInt(configuration, "OrchestrationWorker:Runtime:ContextSize", 2048),
                 ReadInt(configuration, "OrchestrationWorker:Runtime:Threads", 4),
-                ReadInt(configuration, "OrchestrationWorker:Runtime:BatchThreads", 4),
+                ReadInt(configuration, "OrchestrationWorker:Runtime:BatchThreads",
+                    SwitchableRuntime.DefaultBatchThreads(Environment.ProcessorCount)),
                 1,
                 TimeSpan.FromSeconds(ReadInt(configuration, "OrchestrationWorker:Runtime:ShutdownGraceSeconds", 2)),
                 DisableBatchPolling: ReadBool(configuration, "OrchestrationWorker:Runtime:DisableBatchPolling", true),
-                EnableFullSwaCache: ReadBool(configuration, "OrchestrationWorker:Runtime:EnableFullSwaCache", true)),
+                EnableFullSwaCache: ReadBool(configuration, "OrchestrationWorker:Runtime:EnableFullSwaCache", true),
+                EnableMultiPromptCache: ReadBool(configuration, "OrchestrationWorker:Runtime:EnableMultiPromptCache", true)),
             new InstalledModelLibrary(InstalledModelLibrary.DefaultRoot),
             TimeSpan.FromSeconds(startupSeconds),
             models);
@@ -112,7 +118,10 @@ builder.Services.AddSingleton(new OrchestrationWorkerOptions(
     Planner: plannerOptions,
     Critic: criticOptions,
     Verifier: verifierOptions,
-    JudgeEnabled: judgeEnabled));
+    JudgeEnabled: judgeEnabled)
+{
+    FastQueuePolling = fastQueuePolling
+});
 builder.Services.AddSingleton(generationOptions);
 builder.Services.AddSingleton(plannerOptions);
 builder.Services.AddSingleton(criticOptions);

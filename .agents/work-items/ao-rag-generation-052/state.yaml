@@ -1,0 +1,92 @@
+work_item_id: ao-rag-generation-052
+summary: "Reduce first answer generation latency after Worker start while preserving retrieval and verify the same question."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["D-052-01 revise ADR-006 and detailed design to preserve 051 real input order. Earlier eligibility rules apply. No changes to question, model or search."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+
+requirements: ["FR-AGT-030","FR-AGT-012","FR-MDL-025","FR-RAG-003","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-009","NFR-PER-006"]
+acceptance_criteria: ["AC-FIRST-01","AC-FIRST-02","AC-FIRST-03"]
+test_ids: ["T-FIRST-01","T-FIRST-02","T-FIRST-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+  reason: "Define idle-only fixed prompt preparation, internal request flag, lifecycle, opt-out and measurement."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+
+decisions_needed: []
+risks: ["CPU load varies. Preparation uses idle CPU, benefit requires an idle interval and cache retention."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Prepare shared fixed prefix in first idle period, cancel on work, preserve full requests. Add tests."]
+  review: ["Check lifecycle, input boundaries, config, deadlines, errors and unaffected retrieval."]
+  test: ["Verify prompt preparation costs and same real first question, repeat, rankings and citation."]
+  human_verification: ["User verifies live answer and initial responsiveness."]
+
+findings: []
+defects: ["D-052-01 closed. 051 real input restored. Exact-input test and both final live requests confirmed 155 tokens vs interim 167. Repeat task 0.7s vs 1.7s interim and 0.6s baseline."]
+
+loop_control:
+  phase_return_count: 1
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: specification_ambiguity
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-rag-generation-052/state.yaml","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ILocalModelRuntime.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LlamaCppRuntimeSupervisor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/OrchestrationWorker.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/QuotePromptWarmup.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/AiOrchestration.Orchestrator.Worker.csproj","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OpenAiCompatibleLocalModelRuntimeTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/QuotePromptWarmupTests.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Runs/PlanCommitService.cs"]
+  commands: ["Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag052/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag052/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag052/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~LlamaCppRuntimeSupervisorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check; Get-FileHash on output DLLs","Temporary authenticated loopback b10715 with 051 flags, reordered full prompt, default direct task empty question at max_tokens=1, followed by synthetic adviser and writer and negative control.","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag052b/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag052b/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag052b/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~LlamaCppRuntimeSupervisorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false"]
+  test_results: ["b9da794+048..052 Debug x64 Rag052 SHA256 prefixes Worker 557C7A46DC36 Application 473797BBD509 Models E5CFCCABEAC4 Tests B2CA923AEE42","Both builds clean, T-FIRST-01/02 147 passed, zero failed, 2 optional real runtime tests skipped. Diff check clean. New eligibility, current call priority, cancellation, disabled, template and error tests.","Selected synthetic probe consumed 3.878s upfront (78 input, one discarded token, no user data), first adviser 64 fresh tokens vs 134 without preparation, writer 47 fresh, yes and same-term no controls correct. Different template did not reuse prefix. CPU load variable.","b9da794+048..052 Debug x64 Rag052b SHA256 prefixes Worker E01C283EDB56 Application 473797BBD509 Models E5CFCCABEAC4 Tests DED261F5358F","D-052-01 restored original order, added exact serialized input assertion, repeated focus 147 passed, 2 optional skipped. Builds clean. Local fixed synthetic probe 2.544s upfront (76 input one output). Reused 62 of 134, supported and same term negative correct."]
+  transition_matrix_refs: ["ADR-003/006 052. First successful poll busy or ineligible -> skipped. Idle and eligible -> preparing -> completed/timeout/failed. Work/switch/dispose -> cancel and drain. Terminal until process restart. Worker loop sole writer. No Host transaction or state change."]
+  known_limitations: ["Uses idle CPU. Warm cache not guaranteed. No change to tool access, installation, retrieval, persistence or lease protocol. Exclude unrelated platform, crash and GPU cases. Real Desktop pending."]
+
+review_evidence:
+  reviewed_revision: "b9da794+048..052 Debug x64 Rag052b SHA256 prefixes Worker E01C283EDB56 Application 473797BBD509 Models E5CFCCABEAC4 Tests DED261F5358F"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+  findings: []
+  recommendation: "Pass. Frozen 052b review compared task,question,criteria order using same encoder, system, full questions and unchanged tips and evidence as 051. Empty question matches until the variable input. Reviewed updated exact assertion and revised detailed design/ADR-006. No other changes vs reviewed 052. Eligibility, bounded failure, model and source isolation unchanged. D-052-01 awaits real retest."
+
+test_evidence:
+  build_identity: "b9da794+048..052 Debug x64 Rag052b SHA256 prefixes Worker E01C283EDB56 Application 473797BBD509 Models E5CFCCABEAC4 Tests DED261F5358F"
+  environment: ["Windows x64 2026-12-20 21:03-21:11 JST. Same i7-1185G7 4C/8T 32 GiB Intel Iris Xe reported 2 GiB driver 32.0.101.7085 as 051. CPU llama.cpp b10715, threads 4 ctx4096 parallel 1, full SWA, batch polling off, slot prompt similarity 1 cache 256. 7356 MiB free before launch and 5235 MiB server peak working set. Gemma-4-E4B Q4_0 4b4a2c1d and Qwen3-Embedding-0.6B Q8_0 370f27d, Japanese index v1 41 chunks last 1024, same selected PDF and chat as 051."]
+  results: ["Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag052/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagRerankerTests|FullyQualifiedName~RagTests|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests\" -- xUnit.ParallelizeTestCollections=false","T-FIRST-01..02 189 passed 5 optional skips. T-FIRST-03 original 052, same live PDF and question. Generation 5.6 and 1.7 s, Run 6.9 and 2.6. Writer input increased 155 to 167 in both. Top 5, verified answer OCR p12 and 11/11 unchanged. CPU load variable.","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag052b/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagRerankerTests|FullyQualifiedName~RagTests|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests\" -- xUnit.ParallelizeTestCollections=false","Final T-FIRST-01/02 pass. Focused 147 passed 2 skipped, integration 189 passed 5 skipped. Suites overlap. Optional alternate real supervisor, switch and vision/scan fixtures not counted as passes. Diff check clean, hashes stable.","T-FIRST-03 Pass. Idle guard, graceful restart Worker only, new model process. Prior to first question CPU activity settled at about 22s after Worker launch including model startup. Fixed-input preparation alone 2.54s in isolated probe, not included in generation. LocalApiClient.SearchAsync same top p12 and fixed 11 terms 11/11 top1 retained (2.22s). Actual Desktop first and repeat. SQLite read-only verified identical five ordered chunks and profile vs 051, STRICT, two roles one model, 155 input and 2 output, same exact quote with opening bracket and [1], verified supports OCR p12 L35-44. PDF and chunk hashes, locator and UI matched.","051 vs final 052b task first 5.8 to 3.9 s and repeat 0.6 to 0.7 s. Run creation to completion excl pre-run retrieval 7.1 to 5.3 s and 1.5 to 1.0 s. Uncontrolled CPU load. One first request per version, no claim for immediate requests before idle or unrelated questions."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Rag052b Worker, existing Rag049 Host and Desktop. b9da794+048..052 Debug x64 Rag052b SHA256 prefixes Worker E01C283EDB56 Application 473797BBD509 Models E5CFCCABEAC4 Tests DED261F5358F"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["User owns final verification of desktop answer and responsiveness."]
+  first_next_action: "Inspect the latest Desktop quote and citation, assess initial wait and decide acceptance."
+
+progress_reporting:
+  current: "T-FIRST-01..03 pass on revised build. D-052-01 resolved. Awaiting human acceptance."

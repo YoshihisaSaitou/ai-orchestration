@@ -13,6 +13,7 @@ public sealed partial class HubCatalog(HubTransport hub, Func<long> availableMem
     private static readonly CatalogEntryV1[] Picks =
     [
         new("Qwen/Qwen2.5-0.5B-Instruct-GGUF", 0, 0, null, "小容量の多言語チャット候補"),
+        new(LocalRagEmbedding.QwenRepository, 0, 0, null, "日本語対応・ナレッジ検索専用の埋め込みモデル"),
         new("TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF", 0, 0, null, "量子化方式を比較できる軽量モデル"),
         new("Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", 0, 0, null, "コード作成向けの小型モデル")
     ];

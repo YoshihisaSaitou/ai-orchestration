@@ -338,6 +338,36 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PromptWarmupUsesManagedQuoteTemplateWithoutRoleOrSchema(bool managed)
+    {
+        using var handler = new StubHandler(async (request, ct) =>
+        {
+            var json = await request.Content!.ReadAsStringAsync(ct);
+            using var body = JsonDocument.Parse(json);
+            var root = body.RootElement;
+            Assert.Equal(1, root.GetProperty("max_tokens").GetInt32());
+            Assert.Equal(managed, root.TryGetProperty("chat_template_kwargs", out var template));
+            Assert.Equal(managed, root.TryGetProperty("reasoning_budget_tokens", out var budget));
+            Assert.Equal(managed, root.TryGetProperty("temperature", out var temperature));
+            if (managed)
+            {
+                Assert.False(template.GetProperty("enable_thinking").GetBoolean());
+                Assert.Equal(0, budget.GetInt32());
+                Assert.Equal(0, temperature.GetInt32());
+            }
+            Assert.False(root.TryGetProperty("response_format", out _));
+            Assert.False(root.TryGetProperty("grammar", out _));
+            Assert.DoesNotContain("IsPromptWarmup", json, StringComparison.OrdinalIgnoreCase);
+            return SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n");
+        });
+        using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
+            handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
+        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { IsPromptWarmup = true, MaxOutputTokens = 1 }, default));
+    }
+
+    [Theory]
     [InlineData(true, false, 128, 32)]
     [InlineData(true, false, 64, 32)]
     [InlineData(true, false, 63, 31)]
@@ -350,9 +380,11 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     [InlineData(true, false, 16, 0, true)]
     [InlineData(false, false, 16, null, true)]
     [InlineData(true, true, 32, 0, true)]
+    [InlineData(true, true, 1, 0, true)]
+    [InlineData(false, true, 32, null, true, false)]
     [InlineData(true, true, 13, 0, true, false)]
     [InlineData(false, true, 1024, null, true)]
-    public async Task OnlyManagedQuotationWriterUsesSupportSchema(bool managed, bool writer, int limit,
+    public async Task OnlyManagedQuotationWriterConstrainsSupportDecision(bool managed, bool writer, int limit,
         int? expected, bool singleQuote = false, bool advised = true)
     {
         var agent = CreateRequest() with
@@ -375,19 +407,18 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
             bool compact = managed && singleQuote && (!writer || advised);
             Assert.Equal(compact, root.TryGetProperty("chat_template_kwargs", out var template));
             if (compact) Assert.False(template.GetProperty("enable_thinking").GetBoolean());
-            Assert.Equal(constrained, root.TryGetProperty("response_format", out var format));
+            Assert.Equal(constrained && advised, root.TryGetProperty("grammar", out var grammar));
+            if (constrained && advised) Assert.Equal("root ::= \"true\" | \"false\"", grammar.GetString());
+            Assert.Equal(constrained && !advised, root.TryGetProperty("response_format", out var format));
             Assert.Equal(managed && singleQuote, root.TryGetProperty("temperature", out var temperature));
             if (managed && singleQuote) Assert.Equal(0, temperature.GetInt32());
-            if (constrained)
+            if (constrained && !advised)
             {
                 var schema = format.GetProperty("json_schema").GetProperty("schema");
-                if (advised) Assert.Equal("boolean", schema.GetProperty("type").GetString());
-                else
-                {
-                    Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
-                    Assert.Equal("supports", schema.GetProperty("required")[0].GetString());
-                    Assert.Equal("boolean", schema.GetProperty("properties").GetProperty("supports").GetProperty("type").GetString());
-                }
+                Assert.Equal("object", schema.GetProperty("type").GetString());
+                Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+                Assert.Equal("supports", schema.GetProperty("required")[0].GetString());
+                Assert.Equal("boolean", schema.GetProperty("properties").GetProperty("supports").GetProperty("type").GetString());
             }
             Assert.DoesNotContain("HasAgentAdvice", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("IsSingleSentenceQuote", json, StringComparison.OrdinalIgnoreCase);

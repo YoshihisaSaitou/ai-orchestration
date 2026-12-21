@@ -19,6 +19,26 @@ public sealed class RagLocalFactAttribute : FactAttribute
 
 public class RagRuntimeTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public void JapaneseProfileUsesExactRepositoryAndOnlyFormatsQueries()
+    {
+        var qwen = new AiOrchestration.Contracts.Models.InstalledModelV1("one",
+            "Qwen/Qwen3-Embedding-0.6B-GGUF", new('a', 40), "model.gguf", "Q8_0", 100);
+        var other = qwen with { Id = "two", Repository = "other/Qwen3-Embedding-0.6B-GGUF" };
+        var models = LocalRagEmbedding.Profiles([other, qwen, qwen with { CanLoad = false }]).ToArray();
+        Assert.Equal(2, models.Length);
+        Assert.Equal("last-one", models[0].Id);
+        Assert.Contains("検索専用", models[0].Name);
+        Assert.Equal("last-two", models[1].Id);
+        Assert.Equal("model.gguf", models[1].Name);
+        const string text = "「保存期間」は何日ですか？";
+        Assert.Equal(text, LocalRagEmbedding.FormatInput(qwen.Repository, text, false));
+        Assert.Equal("Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: " + text,
+            LocalRagEmbedding.FormatInput(qwen.Repository.ToLowerInvariant(), text, true));
+        Assert.Equal(text, LocalRagEmbedding.FormatInput(other.Repository, text, true));
+        Assert.Equal(text, LocalRagEmbedding.FormatInput(null, text, true));
+    }
+
     private sealed class StartupProbe(Func<int, Exception?> failure) : ILocalModelRuntimeProbe
     {
         public int Calls { get; private set; }

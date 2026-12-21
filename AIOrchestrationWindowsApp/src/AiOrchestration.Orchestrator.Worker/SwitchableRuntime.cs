@@ -14,6 +14,10 @@ public sealed class SwitchableRuntime(LlamaCppRuntimeLaunchOptions defaults, Ins
     TimeSpan startupTimeout, WorkerModelAssignments? assignments = null) : ILocalModelRuntime, IAsyncDisposable
 {
     public Guid Instance { get; } = Guid.NewGuid();
+    // Bound the automatic setting only. The supervisor validates explicit thread counts.
+    internal static int DefaultBatchThreads(int logicalProcessors) => Math.Clamp(logicalProcessors, 1, 8);
+
+    internal QuotePromptWarmup Warmup { get; } = new();
     public bool CanSwitch => assignments?.IsFixed != true;
     private readonly SemaphoreSlim generationGate = new(1, 1);
     private readonly SemaphoreSlim statusChanged = new(0, 1);
@@ -105,6 +109,7 @@ public sealed class SwitchableRuntime(LlamaCppRuntimeLaunchOptions defaults, Ins
             return;
         }
         if (request == null) return;
+        await Warmup.StopAsync();
         if (lastResult?.RequestId != request.RequestId)
             lastResult = await SwitchAsync(request, token);
         await client.CompleteSelectionAsync(Instance, lastResult, token);
@@ -318,6 +323,7 @@ public sealed class SwitchableRuntime(LlamaCppRuntimeLaunchOptions defaults, Ins
 
     public async ValueTask DisposeAsync()
     {
+        await Warmup.StopAsync();
         var old = Interlocked.Exchange(ref current, null);
         if (old != null) await old.DisposeAsync();
     }

@@ -1,0 +1,92 @@
+work_item_id: ao-rag-japanese-048
+summary: "Introduce a dedicated Japanese-capable embedding model and improve document splitting. Verify with the same question."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Explicit approval: Qwen/Qwen3-Embedding-0.6B-GGUF 370f27d7550e0def9b39c1f16d3fbaa13aa67728 Q8_0 apache-2.0. Existing Host catalog download SHA-256 verified 06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md"]
+
+requirements: ["FR-RAG-001","FR-RAG-002","FR-RAG-003","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-007","FR-RAG-008","FR-RAG-009"]
+acceptance_criteria: ["AC-JA-01","AC-JA-02","AC-JA-03"]
+test_ids: ["T-JA-01","T-JA-02","T-JA-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md"]
+  reason: "Document dedicated query format, sentence boundaries, profile compatibility and operations."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md"]
+
+decisions_needed: []
+risks: ["Single document verification does not establish general quality. Existing same-content same-profile imports deduplicate."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Model listing, query embedding, Japanese split and tests"]
+  review: ["Review exact profile, boundary safety, repeated updates, access and citations."]
+  test: ["T-JA-01 through 03 including live verification on a distinct source name."]
+  human_verification: ["Review the latest citation and accept or request changes."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagPorts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/HubCatalog.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LocalRagEmbedding.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/ModelCatalogTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRuntimeTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagTests.cs","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md",".agents/work-items/ao-rag-japanese-048/state.yaml"]
+  commands: ["Existing LocalApiClient.DetailAsync + DownloadAsync approved immutable Q8_0 and Get-FileHash","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Host -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag048/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag048/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag048/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~JapaneseProfile|FullyQualifiedName~JapaneseEmbedding|FullyQualifiedName~JapaneseQuery|FullyQualifiedName~JapaneseBoundaries|FullyQualifiedName~ParagraphHeading|FullyQualifiedName~UpdateReplayScopeCancellationDeletionAndRecovery\" -- xUnit.ParallelizeTestCollections=false","Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag048/ -v:q","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check;if($LASTEXITCODE){exit 1};git rev-parse --short HEAD;git -c core.safecrlf=false diff --name-only|Get-FileHash|ForEach-Object {\"$([IO.Path]::GetFileName($_.Path)) $($_.Hash.Substring(0,10))\"};Get-ChildItem 'AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/Rag048/Host','AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/bin/Rag048' -Filter 'AiOrchestration.*.dll' | Where-Object Name -Match 'Models|Application.dll|Host.dll|Rag.dll|Integration.Tests'|Get-FileHash | ForEach-Object {\"$([IO.Path]::GetFileName($_.Path)) $($_.Hash.Substring(0,10))\"}"]
+  test_results: ["b9da794 + 048 worktree Debug x64 Rag048. SHA256 prefixes bundled Host CCC7FEB20F, test Host EC8218F7D3, both Application 05B3B9694A Models BFFBAC4796 RAG 052D58A67B, Integration AF69CA22C5.","Pass builds zero warnings or errors, 9 focused passed, 0 failed. git diff --check pass."]
+  transition_matrix_refs: ["Host scope -> extract -> split -> document embeddings -> atomic storage; repeat dedup, cancellation preserves prior version. Current scope -> query embedding -> hybrid retrieval -> verified publication."]
+  known_limitations: ["Shared Model, RAG and Application binaries match. Bundled and test Host outputs target different deployment layouts. No background re-embedding or schema change."]
+
+review_evidence:
+  reviewed_revision: "b9da794 + 048 worktree Debug x64 Rag048. SHA256 prefixes bundled Host CCC7FEB20F, test Host EC8218F7D3, both Application 05B3B9694A Models BFFBAC4796 RAG 052D58A67B, Integration AF69CA22C5."
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/database-design.md","docs/api-and-external-integration-specification.md"]
+  findings: []
+  recommendation: "Review pass. Checked 7 source/test files and 8 documents. Only exact session identity enables the instruction after scope validation, raw documents and FTS remain unmodified. No cached query format across model switches. ChunkEnd always advances within the bound, skips surrogate cuts, tracks LF offsets and overlaps only on a forced split. Storage and error recovery unchanged. Verify actual Q8 dimensions, project scope and cited answer in Test."
+
+test_evidence:
+  build_identity: "b9da794 + 048 worktree Debug x64 Rag048. SHA256 prefixes bundled Host CCC7FEB20F, test Host EC8218F7D3, both Application 05B3B9694A Models BFFBAC4796 RAG 052D58A67B, Integration AF69CA22C5."
+  environment: ["Test agent, Windows x64 2026-12-19 21:38-21:44 JST. Intel i7-1185G7 4C/8T 32 GiB, Intel Iris Xe reported 2 GiB driver 32.0.101.7085. Local CPU b10715. Host last pooling on Qwen Q8_0 639150592 bytes. Available about 8 GiB before, 6 GiB during. Observed peak 1417 MiB during indexing. Worker on existing Gemma-4-E4B Q4_0 4b4a2c1d ctx4096 threads4 parallel1. No new external processing."]
+  results: ["Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag048/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagTests|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~ModelCatalogTests|FullyQualifiedName~ModelCatalogApiTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests\" -- xUnit.ParallelizeTestCollections=false","T-JA-01/02 Pass. 190 integration passed 0 failed, 6 optional skips (3 model/vision fixtures, 1 local scan fixture, 2 live catalog/CDN tests). Actual download, real scan and verification performed separately via Host. No model, prompt, credential or content in external verification requests beyond public model acquisition.","T-JA-03 Pass. Gracefully replaced idle Host, launched reviewed Desktop, reconnected after initial 30s timeout while Host initialized. No data modified on the failed first connection. Same chat source PDF hash matched, Host LocalApiClient.ImportAsync under separate name, 22 pages OCR plus embedding 201s. Original first version and new first version each 41 chunks, 30 text hashes changed. Sentence punctuation or closing Japanese quotes at end increased from 5 to 19. All new embeddings normalized and dimension 1024 vs previous 128.","Searched same question with LocalApiClient.SearchAsync and used Desktop to select only the alternate source in STRICT and send the exact prior question. Same 2 roles on same model, selected 5 chunks. Verified displayed and persisted exact quote incl U+300C and original file hash, chunk hash, locator and supports citation page 12 OCR L35-44, rank 3 vs 2 previously. Run created to completed 5.7s (task 4.8s), excluding prior retrieval and import. No general claim of quality or speed improvement."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Desktop and bundled Host Debug Rag048, running Worker Rag047 unchanged."
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human to inspect the selected PDF citation and decide acceptance. This single query ranked its exact hit one position lower."]
+  first_next_action: "Inspect latest Desktop quote and current Japanese index selection, review ranking tradeoff and decide acceptance."
+
+progress_reporting:
+  current: "AC-JA-01 through 03 passed. Display and source match verified. Pending human verification."

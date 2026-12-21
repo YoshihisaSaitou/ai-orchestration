@@ -9,6 +9,16 @@ namespace AiOrchestration.Integration.Tests;
 
 public sealed class WorkerModelAssignmentTests
 {
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(4, 4)]
+    [InlineData(6, 6)]
+    [InlineData(8, 8)]
+    [InlineData(32, 8)]
+    public void AutomaticInputThreadsRespectAvailableProcessorsAndCap(int processors, int expected) =>
+        Assert.Equal(expected, SwitchableRuntime.DefaultBatchThreads(processors));
+
     private static IConfiguration Settings(params (string Role, string Path)[] paths) =>
         new ConfigurationBuilder().AddInMemoryCollection(paths.ToDictionary(
             entry => $"OrchestrationWorker:{entry.Role}:ModelPath", entry => (string?)entry.Path)).Build();

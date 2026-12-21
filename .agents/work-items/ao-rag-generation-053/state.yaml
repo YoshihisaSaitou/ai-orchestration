@@ -1,0 +1,92 @@
+work_item_id: ao-rag-generation-053
+summary: "Further accelerate first answer generation after 052b without losing retrieval accuracy and verify the same question."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Keep 048..052 uncommitted worktree. Same models, prompts and search."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/agent-orchestration.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+
+requirements: ["FR-AGT-030","FR-AGT-012","FR-MDL-025","FR-RAG-003","FR-RAG-004","FR-RAG-005","FR-RAG-006","FR-RAG-009","NFR-PER-006"]
+acceptance_criteria: ["AC-BATCH-01","AC-BATCH-02","AC-BATCH-03"]
+test_ids: ["T-BATCH-01","T-BATCH-02","T-BATCH-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+  reason: "Update default for prefill parallelism, manual override and test conditions. No public API or persistence changes."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["More CPU contention on busy hosts. Processor count cannot predict every workload. Timing varies."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Apply bounded default only in managed Worker and allow overrides. Test boundary cases."]
+  review: ["Check effective launch settings, fallback, memory, model switching, retrieval and prompt invariants."]
+  test: ["Regress generation and RAG, compare first question after restart and warmup to 052b, verify ranking and answer."]
+  human_verification: ["User judges responsiveness and accuracy."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-rag-generation-053/state.yaml","docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Program.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/Properties/launchSettings.json","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/SwitchableRuntime.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WorkerModelAssignmentTests.cs"]
+  commands: ["Set-Location AIOrchestrationWindowsApp; dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -p:Platform=x64 -m:1 -v:q; if($LASTEXITCODE){exit $LASTEXITCODE};dotnet build src/AiOrchestration.Orchestrator.Worker -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag053/ -v:q","Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet build tests/AiOrchestration.Integration.Tests -c Debug --no-restore -p:Platform=x64 -m:1 -p:UseSharedCompilation=false -p:OutputPath=bin/Rag053/ -v:q;if($LASTEXITCODE){exit $LASTEXITCODE};dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag053/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~LlamaCppRuntimeSupervisorTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~RagTests.Citation\" -- xUnit.ParallelizeTestCollections=false","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check; Get-FileHash on built DLLs; ConvertFrom-Json on launchSettings.json","Temporary authenticated loopback CPU llama-server b10715 on existing Gemma with 052b launch args, --threads 4 --threads-batch 6/8/4. Two synthetic questions after fixed prompt preparation plus negative controls."]
+  test_results: ["b9da794+048..053 Debug x64 Rag053 SHA256 prefixes Worker B85C2C43F29C Application 473797BBD509 Models E5CFCCABEAC4 Tests AE7B3F381106","Builds clean. T-BATCH-01/02 focused tests 153 passed, zero failed, 2 optional real runtime tests skipped. Profile parsed, no override, output 4, logical 8. Diff check clean.","Two synthetic adviser and writer requests per configuration, same fixed tips, prefill 72 and 47 tokens. Mean 3491ms at 4, 3301ms at 6, 3141ms at 8. Writer positive and negative decisions correct in all sets. Peak working set 5259/5260/5262 MiB. At 8 with flash attention off 3239.5ms and 5333 MiB, keep default."]
+  transition_matrix_refs: ["ADR-003 053. Startup -> resolve numeric override or compute bounded default -> existing supervisor validation -> launch. Reuse on switch. No state, queue or transaction changes."]
+  known_limitations: ["More CPU use possible. Timings vary. No changes to lookup, role selection, prompts, context, output, queue, storage, lifecycle, tools or permissions. Exclude unrelated platform, model installation, GPU and crash recovery tests."]
+
+review_evidence:
+  reviewed_revision: "b9da794+048..053 Debug x64 Rag053 SHA256 prefixes Worker B85C2C43F29C Application 473797BBD509 Models E5CFCCABEAC4 Tests AE7B3F381106"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md"]
+  findings: []
+  recommendation: "Pass. Same agent separate frozen scope review. AC-BATCH-01 1..8 fallback only when ReadInt has no explicit override, supervisor 1..1024 preserved, fixed launch override removed. Switches retain resolved configuration. AC-BATCH-02/03 no change to actual model prompts, polling, memory gates, decode, evidence or search. Application and Models binaries identical to 052b. Validate real launch and response time in Test."
+
+test_evidence:
+  build_identity: "b9da794+048..053 Debug x64 Rag053 SHA256 prefixes Worker B85C2C43F29C Application 473797BBD509 Models E5CFCCABEAC4 Tests AE7B3F381106"
+  environment: ["Windows x64 2026-12-20 22:01-22:03 JST. Same i7-1185G7 4C/8T 32 GiB Intel Iris Xe reported 2 GiB driver 32.0.101.7085 as 052b. CPU b10715 ctx4096 parallel 1, confirmed --threads 4 --threads-batch 8 full SWA batch polling off, slot prompt similarity 1 cache 256. Free 8174 MiB before launch, peak server working set 5237 MiB. Existing Gemma-4-E4B Q4_0 4b4a2c1d and Qwen3-Embedding-0.6B Q8_0 370f27d last 1024, same Japanese index v1 41 chunks."]
+  results: ["Set-Location AIOrchestrationWindowsApp; $env:AO_TEST_STATUS_SERVER=(Resolve-Path ../llama*/llama-server.exe).Path; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Rag053/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RagRerankerTests|FullyQualifiedName~RagTests|FullyQualifiedName~RagRuntimeTests|FullyQualifiedName~TaskAttemptServiceTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~QuotePromptWarmupTests|FullyQualifiedName~PlanCommitServiceTests|FullyQualifiedName~WorkerModelAssignmentTests|FullyQualifiedName~OpenAiCompatibleLocalModelRuntimeTests\" -- xUnit.ParallelizeTestCollections=false","T-BATCH-01/02 pass. Focused 153 passed 2 optional skipped, integration 195 passed 5 optional skipped. Zero failures. Suites overlap. Optional separate supervisor, model switch and image/scan fixtures excluded. No new models. Hashes stable and diff check clean.","T-BATCH-03 pass. Idle guard, graceful shutdown and launch of Rag053 via profile, active image path confirmed. Waited for CPU usage to settle after warmup. LocalApiClient.SearchAsync same question and fixed 11 terms, p12 top and 11/11 top1 retained, 11 searches 2.03s. First request and repeat via Desktop. SQLite read-only comparison vs 052b showed same ordered five chunks, profile, chat, STRICT, two roles and same model, writer 155 input/2 output. Both verified supports [1] exact original quote punctuation and brackets, p12 OCR L35-44. PDF and chunk hashes and locators matched. UI confirmed both.","Task 3.9s to 3.6s first, repeat 0.7s unchanged. Run excluding pre-run retrieval 5.3s to 4.9s first, 1.0s both repeats. One first request per build, uncontrolled load, no general latency or quality guarantee."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Rag053 Worker with retained Rag049 Host and Desktop, b9da794+048..053 Debug x64 Rag053 SHA256 prefixes Worker B85C2C43F29C Application 473797BBD509 Models E5CFCCABEAC4 Tests AE7B3F381106"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["User owns final assessment of responsiveness and displayed citation."]
+  first_next_action: "Inspect latest Desktop quote, citation and first-response timing, decide final acceptance."
+
+progress_reporting:
+  current: "T-BATCH-01..03 passed on reviewed build. Human acceptance pending."

@@ -393,22 +393,25 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
                 _ => throw new ArgumentOutOfRangeException(nameof(request)),
             };
         }
-        else if (_options.UseManagedRoleFormats && request.IsSingleSentenceQuote)
+        else if (_options.UseManagedRoleFormats && (request.IsSingleSentenceQuote || request.IsPromptWarmup))
         {
             body["reasoning_budget_tokens"] = 0;
             body["temperature"] = 0;
-            if (request.AgentId != null || request.HasAgentAdvice)
+            if (request.IsPromptWarmup || request.AgentId != null || request.HasAgentAdvice)
                 body["chat_template_kwargs"] = new { enable_thinking = false };
-            if (request.AgentId == null)
+            if (!request.IsPromptWarmup && request.AgentId == null && request.HasAgentAdvice)
             {
-                object schema = request.HasAgentAdvice
-                    ? new { type = "boolean" }
-                    : new
-                    {
-                        type = "object", additionalProperties = false,
-                        properties = new { supports = new { type = "boolean" } },
-                        required = new[] { "supports" }
-                    };
+                // The advised writer only decides support. Exclude extra tokens such as JSON whitespace.
+                body["grammar"] = "root ::= \"true\" | \"false\"";
+            }
+            else if (!request.IsPromptWarmup && request.AgentId == null)
+            {
+                var schema = new
+                {
+                    type = "object", additionalProperties = false,
+                    properties = new { supports = new { type = "boolean" } },
+                    required = new[] { "supports" }
+                };
                 body["response_format"] = new
                 {
                     type = "json_schema",

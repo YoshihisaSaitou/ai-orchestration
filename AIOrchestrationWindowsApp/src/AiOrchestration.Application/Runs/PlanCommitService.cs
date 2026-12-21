@@ -18,10 +18,12 @@ public sealed class PlanCommitService(
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    public static WorkerPlanTaskRequestV1 DirectTask() =>
+        new("direct", "general", "Direct answer", "Answer the original user request.",
+            [], [], ["Address the full request."], "low", 1);
+
     public static WorkerPlanCommitRequestV1 DirectPlan(string workerId, string runId, long version) =>
-        new(workerId, runId, version, "task-plan-v1",
-            [new("direct", "general", "Direct answer", "Answer the original user request.",
-                [], [], ["Address the full request."], "low", 1)]);
+        new(workerId, runId, version, "task-plan-v1", [DirectTask()]);
 
     public async Task<WorkerPlanCommitResponseV1> CommitAsync(
         string workItemId,

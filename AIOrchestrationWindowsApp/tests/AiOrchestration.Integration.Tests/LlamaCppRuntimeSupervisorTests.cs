@@ -116,6 +116,52 @@ public sealed class LlamaCppRuntimeSupervisorTests
     }
 
     [Fact]
+    public void MultiPromptCacheRequiresFullSwaAndItsOwnMemoryBudgetOnEveryLaunch()
+    {
+        var model = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(model, new byte[103]);
+            const long swaMinimum = (2L << 30) + 103 + 25;
+            const long minimum = swaMinimum + (256L << 20);
+            var options = new LlamaCppRuntimeLaunchOptions(Path.GetFullPath("llama-server.exe"), model,
+                "test", "runtime", 18080, ContextSize: 4096, EnableFullSwaCache: true, EnableMultiPromptCache: true);
+
+            static void Check(LlamaCppRuntimeLaunchOptions launch, long available, bool swa, bool multi)
+            {
+                var args = LlamaCppRuntimeSession.BuildStartInfo(launch, "key-file", available).ArgumentList.ToArray();
+                Assert.Equal(swa, args.Contains("--swa-full"));
+                Assert.Equal(multi, args.Contains("--slot-prompt-similarity"));
+                Assert.Equal(multi, args.Contains("--cache-ram"));
+                if (multi)
+                {
+                    Assert.Equal("1", ValueAfter(args, "--slot-prompt-similarity"));
+                    Assert.Equal("256", ValueAfter(args, "--cache-ram"));
+                    Assert.Equal("1", ValueAfter(args, "--parallel"));
+                }
+            }
+
+            Check(options, minimum, swa: true, multi: true);
+            Check(options, minimum - 1, swa: true, multi: false);
+            Check(options, swaMinimum - 1, swa: false, multi: false);
+            Check(options, 0, swa: false, multi: false);
+            Check(options with { EnableMultiPromptCache = false }, minimum, swa: true, multi: false);
+            Check(options with { EnableFullSwaCache = false }, minimum, swa: false, multi: false);
+            Check(options with { ContextSize = 4097 }, minimum, swa: false, multi: false);
+            Check(options with { ParallelSlots = 2 }, minimum, swa: false, multi: false);
+            Check(options with { EmbeddingPooling = "last" }, minimum, swa: false, multi: false);
+            Check(options with { VisionProjectorPath = "vision.gguf" }, minimum, swa: false, multi: false);
+            File.WriteAllBytes(model, new byte[104]);
+            Check(options, minimum, swa: true, multi: false);
+            Check(options, minimum + 2, swa: true, multi: true);
+        }
+        finally
+        {
+            File.Delete(model);
+        }
+    }
+
+    [Fact]
     public async Task SupervisorUsesSafeArgumentsAndStopsOnlyItsOwnedProcessBeforeCredentialCleanup()
     {
         var root = CreateTemporaryDirectory();

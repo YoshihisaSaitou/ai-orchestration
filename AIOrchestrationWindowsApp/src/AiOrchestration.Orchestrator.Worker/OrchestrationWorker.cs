@@ -13,9 +13,48 @@ public sealed record OrchestrationWorkerOptions(
     PlannerGenerationOptions? Planner = null,
     CriticGenerationOptions? Critic = null,
     VerifierExecutionOptions? Verifier = null,
-    bool JudgeEnabled = false);
+    bool JudgeEnabled = false)
+{
+    public bool FastQueuePolling { get; init; } = true;
+
+    // Shorten successful empty polls only. Connection and processing errors retain the full backoff.
+    internal TimeSpan EmptyQueueDelay =>
+        FastQueuePolling && Generation?.Enabled == true && IdlePollInterval > TimeSpan.FromMilliseconds(250)
+            ? TimeSpan.FromMilliseconds(250)
+            : IdlePollInterval;
+}
 
 public sealed record VerifierExecutionOptions(bool Enabled);
+
+// One lease, sequential model calls. Only the adviser's history write can overlap the next inference.
+internal sealed class LeaseModelUsage(Func<WorkerActivityV1, LoadedModelV1, CancellationToken, Task> send)
+{
+    private Task pending = Task.CompletedTask;
+
+    public async Task ReportAsync(WorkerActivityV1 activity, LoadedModelV1 model, CancellationToken token)
+    {
+        await pending;
+        token.ThrowIfCancellationRequested();
+        var report = send(activity, model, token);
+        if (activity.AgentName is null)
+            await report;
+        else
+            pending = report;
+    }
+
+    public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken token)
+    {
+        try
+        {
+            return await operation(token);
+        }
+        finally
+        {
+            // Keep lease renewal active even if generation failed before the next report.
+            await pending;
+        }
+    }
+}
 
 public sealed class OrchestrationWorker(
     HttpClient httpClient,
@@ -50,9 +89,15 @@ public sealed class OrchestrationWorker(
                     SupportsAgentSelection: true,
                     SupportsUserAgents: options.Generation?.Enabled == true);
                 var acquired = await client.AcquireWorkerWorkAsync(request, stoppingToken);
+                if (switchable != null)
+                {
+                    var session = switchable.Current;
+                    await switchable.Warmup.OnPollAsync(acquired.Value.WorkItem == null, options.Generation,
+                        session, session?.Identity.ModelId, session?.MultiPromptCacheEnabled == true, stoppingToken);
+                }
                 if (acquired.Value.WorkItem is null)
                 {
-                    await Task.Delay(options.IdlePollInterval, stoppingToken);
+                    await Task.Delay(options.EmptyQueueDelay, stoppingToken);
                     continue;
                 }
 
@@ -473,10 +518,10 @@ public sealed class OrchestrationWorker(
         {
             switchable?.ResetGeneration();
             // The worker executes one leased operation at a time, including any repair calls.
-            if (switchable != null)
-                switchable.ReportUsageAsync = (activity, model, token) =>
-                    RecordUsageAsync(client, workItemId, new(_workerId, activity.RunId, activity.Role, model), token);
-            var operationTask = operation(operationCancellation.Token);
+            var usage = new LeaseModelUsage((activity, model, token) =>
+                RecordUsageAsync(client, workItemId, new(_workerId, activity.RunId, activity.Role, model), token));
+            if (switchable != null) switchable.ReportUsageAsync = usage.ReportAsync;
+            var operationTask = usage.RunAsync(operation, operationCancellation.Token);
             var completed = await Task.WhenAny(operationTask, renewalTask);
             if (completed == renewalTask)
             {

@@ -17,6 +17,96 @@ namespace AiOrchestration.Integration.Tests;
 
 public sealed class OrchestrationWorkerGenerationTests
 {
+    [Fact]
+    public async Task AdviserHistoryOverlapsWriterButReportsStayOrderedAndWriterWaits()
+    {
+        var adviser = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new List<string>();
+        var usage = new LeaseModelUsage((activity, model, _) =>
+        {
+            sent.Add(model.FileName);
+            if (activity.AgentName != null) return adviser.Task;
+            writerSent.SetResult();
+            return writer.Task;
+        });
+        bool generating = false;
+        var operation = usage.RunAsync(async token =>
+        {
+            await usage.ReportAsync(new("run", "agent_a", "generating", "校正"), new("a", "a.gguf"), token);
+            generating = true;
+            await usage.ReportAsync(new("run", "worker", "generating"), new("b", "b.gguf"), token);
+            return 42;
+        }, default);
+
+        Assert.True(generating);
+        Assert.Equal("a.gguf", Assert.Single(sent));
+        adviser.SetResult();
+        await writerSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { "a.gguf", "b.gguf" }, sent);
+        Assert.False(operation.IsCompleted);
+        writer.SetResult();
+        Assert.Equal(42, await operation);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LeaseWaitsForLastAdviserReportEvenWithoutWriter(bool fail)
+    {
+        var report = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var usage = new LeaseModelUsage((_, _, _) => report.Task);
+        var operation = usage.RunAsync(async token =>
+        {
+            await usage.ReportAsync(new("run", "agent_a", "generating", "校正"), new("a", "a.gguf"), token);
+            if (fail) throw new InvalidOperationException();
+            return 42;
+        }, default);
+        Assert.False(operation.IsCompleted);
+        report.SetResult();
+        if (fail) await Assert.ThrowsAsync<InvalidOperationException>(() => operation);
+        else Assert.Equal(42, await operation);
+    }
+
+    [Fact]
+    public async Task LeaseCancellationStopsPendingAdviserReportAndPreventsNextSend()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var reports = 0;
+        var usage = new LeaseModelUsage((_, _, token) =>
+        {
+            reports++;
+            return Task.Delay(Timeout.Infinite, token);
+        });
+        var operation = usage.RunAsync(async token =>
+        {
+            await usage.ReportAsync(new("run", "agent_a", "generating", "校正"), new("a", "a.gguf"), token);
+            await usage.ReportAsync(new("run", "worker", "generating"), new("b", "b.gguf"), token);
+            return 42;
+        }, cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+        Assert.Equal(1, reports);
+    }
+
+    [Theory]
+    [InlineData(true, true, 1000, 250)]
+    [InlineData(true, false, 1000, 1000)]
+    [InlineData(false, true, 1000, 1000)]
+    [InlineData(null, true, 1000, 1000)]
+    [InlineData(true, true, 50, 50)]
+    public void OnlyHealthyGenerationPollsUseShorterDelay(bool? generate, bool fast, int interval, int expected)
+    {
+        var options = new OrchestrationWorkerOptions(null, 30, TimeSpan.FromMilliseconds(interval),
+            generate is bool enabled ? new WorkerGenerationOptions(enabled, "model") : null)
+        {
+            FastQueuePolling = fast
+        };
+        Assert.Equal(TimeSpan.FromMilliseconds(expected), options.EmptyQueueDelay);
+        Assert.Equal(TimeSpan.FromMilliseconds(interval), options.IdlePollInterval);
+    }
+
     private const string Token = "worker-generation-session-token-at-least-32-bytes";
 
     [Fact]

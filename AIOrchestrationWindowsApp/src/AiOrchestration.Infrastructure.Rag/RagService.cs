@@ -98,15 +98,7 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
         string heading = "";
         while (start < text.Length)
         {
-            int end = Math.Min(start + 512, text.Length);
-            if (end < text.Length && char.IsLowSurrogate(text[end])) end--;
-            int boundary = text.IndexOf("\n#", start, end - start, StringComparison.Ordinal);
-            if (boundary >= start) end = boundary + 1;
-            else if (end < text.Length)
-            {
-                var last = text.LastIndexOf('\n', end - 1, end - start);
-                if (last > start + 128) end = last + 1;
-            }
+            var (end, forced) = ChunkEnd(text, start);
             var chunk = text[start..end];
             if (chunk.StartsWith('#'))
             {
@@ -117,19 +109,55 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
             if (!string.IsNullOrWhiteSpace(chunk))
                 yield return (chunk.TrimEnd(), $"L{line}–{line + breaks - (chunk.EndsWith('\n') ? 1 : 0)}{heading}");
             if (end == text.Length) yield break;
-            var next = chunk.EndsWith('\n') ? end : end - 64;
+            var next = forced ? end - 64 : end;
             if (char.IsLowSurrogate(text[next])) next++;
             line += text[start..next].Count(c => c == '\n');
             start = next;
         }
     }
 
+    private static (int End, bool Forced) ChunkEnd(string text, int start)
+    {
+        int limit = Math.Min(start + 512, text.Length);
+        if (limit < text.Length && char.IsLowSurrogate(text[limit])) limit--;
+        int heading = text.IndexOf("\n#", start, limit - start, StringComparison.Ordinal);
+        if (heading >= 0) return (heading + 1, false);
+        if (limit == text.Length) return (limit, false);
+
+        // A natural break needs no overlap. Duplicating a sentence can make an exact quote ambiguous.
+        int paragraph = 0, sentence = 0, line = 0;
+        for (int i = start; i < limit; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line = i + 1;
+                if (i > start && text[i - 1] == '\n') paragraph = line;
+            }
+            else if (text[i] is '。' or '！' or '？' or '!' or '?')
+            {
+                int end = i + 1;
+                const string closing = "」』）】”)";
+                while (end < limit && closing.Contains(text[end])) end++;
+                if (end == limit && closing.Contains(text[end])) continue;
+                if (end < limit && text[end] == '\n') end++;
+                sentence = end;
+            }
+        }
+        if (paragraph > start + 128) return (paragraph, false);
+        if (sentence > start + 128) return (sentence, false);
+        if (line > start + 128) return (line, false);
+        if (sentence > start) return (sentence, false);
+        return (limit, true);
+    }
+
     [GeneratedRegex(@"[a-zA-Z0-9_]+|[\p{L}\p{M}]+", RegexOptions.CultureInvariant)]
     private static partial Regex Words();
 
-    private static IEnumerable<string> Terms(string text)
+    internal static string NormalizeText(string text) => text.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
+
+    internal static IEnumerable<string> Terms(string text)
     {
-        foreach (Match word in Words().Matches(text.Normalize(NormalizationForm.FormKC).ToLowerInvariant()))
+        foreach (Match word in Words().Matches(NormalizeText(text)))
         {
             var s = word.Value;
             if (s.Length < 2 || char.IsAscii(s[0])) yield return s;
@@ -153,27 +181,26 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
         if (string.IsNullOrWhiteSpace(query.Query) || query.Query.Length > 32768 || query.TopK is < 1 or > 20 ||
             query.SourceIds is not { Length: >= 1 and <= 256 } || query.SourceIds.Any(string.IsNullOrWhiteSpace) ||
             string.IsNullOrWhiteSpace(query.ProfileId)) throw RagException.Scope();
-        var match = string.Join(" OR ", Terms(query.Query).Distinct().Take(64).Select(t => $"\"{t}\""));
+        var terms = Terms(query.Query).Distinct().Take(64).ToArray();
+        var match = string.Join(" OR ", terms.Select(t => $"\"{t}\""));
         var (sources, degraded) = await storage.ListAsync(project, token);
         if (degraded) throw RagException.Index();
         if (sources.Count(s => s.ProfileId == query.ProfileId && query.SourceIds.Contains(s.Id)) != query.SourceIds.Length)
             throw RagException.Scope();
         var shortQuery = string.Concat(query.Query.EnumerateRunes().Take(512));
-        var q = Normalize(await embedding.EmbedAsync(query.ProfileId, shortQuery, token));
+        var q = Normalize(await embedding.EmbedQueryAsync(query.ProfileId, shortQuery, token));
         // Re-read the authorised version after the potentially long model call.
         var items = await storage.FindAsync(project, query, match, DateTimeOffset.UtcNow, token, strict);
         double Cosine(RagCandidate item)
         {
+            token.ThrowIfCancellationRequested();
             if (item.Vector.Length != q.Length) throw RagException.InvalidData();
             double sum = 0;
             for (int i = 0; i < q.Length; i++) sum += q[i] * (double)item.Vector[i];
             return double.IsFinite(sum) ? sum : throw RagException.InvalidData();
         }
-        var vector = items.OrderByDescending(Cosine).ThenBy(x => x.Hit.ChunkId, StringComparer.Ordinal)
-            .Take(20).Select((item, i) => (item, score: 1d / (61 + i))).ToDictionary(x => x.item, x => x.score);
-        return items.Where(x => x.KeywordRank != null || vector.ContainsKey(x))
-            .Select(x => x.Hit with { Score = vector.GetValueOrDefault(x) + (x.KeywordRank is int r ? 1d / (60 + r) : 0) })
-            .OrderByDescending(x => x.Score).ThenBy(x => x.ChunkId, StringComparer.Ordinal).Take(query.TopK).ToArray();
+        var ranked = items.OrderByDescending(Cosine).ThenBy(x => x.Hit.ChunkId, StringComparer.Ordinal).ToArray();
+        return RagReranker.Rank(ranked, query, terms, token);
     }
 
     public async Task<RagSnapshot> SnapshotAsync(string project, string chat, string query, RagSelectionV1 selection, CancellationToken token)
