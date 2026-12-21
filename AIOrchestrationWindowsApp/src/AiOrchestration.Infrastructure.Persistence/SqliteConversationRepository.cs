@@ -369,6 +369,29 @@ public sealed partial class SqliteConversationRepository(string connectionString
             }
         }, token);
 
+    public Task SaveMessageActionAsync(string sourceChatId, long version, ChatConversation result, CancellationToken token) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            const string sql = """
+                select exists(select 1 from app_runs where chat_id = c.id and state not in ('completed','cancelled','failed'))
+                from app_chats c where c.id = @id and c.project_id = @project and c.version = @version and c.status = 'active'
+                """;
+            await using var check = CreateCommand(connection, transaction, sql);
+            Add(check, "@id", sourceChatId);
+            Add(check, "@project", result.ProjectId);
+            Add(check, "@version", version);
+            var active = await check.ExecuteScalarAsync(token);
+            if (active is null) throw new PreconditionFailedException("会話を開き直してください。");
+            if ((long)active != 0) throw new ResourceConflictException("CHAT_RUN_ACTIVE", "実行の完了後に操作してください。");
+            if (result.Id == sourceChatId)
+                await SaveChatCoreAsync(connection, transaction, result, version, token);
+            else
+            {
+                await InsertChatAsync(connection, transaction, result, token);
+                await InsertMissingRecordsAsync(connection, transaction, result, token);
+            }
+        }, token);
+
     public Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken) =>
         ExecuteWriteAsync(async (connection, transaction) =>
         {
@@ -420,7 +443,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
 
             var branches = await LoadBranchesAsync(connection, chatId, cancellationToken);
             var prompts = await LoadPromptsAsync(connection, chatId, cancellationToken);
-            var messages = await LoadMessagesAsync(connection, chatId, cancellationToken);
+            var messages = await LoadMessagesAsync(connection, ownerProjectId, chatId, cancellationToken);
             return ChatConversation.Restore(
                 id,
                 ownerProjectId,
@@ -3474,7 +3497,18 @@ public sealed partial class SqliteConversationRepository(string connectionString
                 Add(command, "@content", message.PublicContent);
                 Add(command, "@classification", message.Classification);
                 Add(command, "@created_at", FormatDate(message.CreatedAt));
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                var inserted = await command.ExecuteNonQueryAsync(cancellationToken);
+                if (inserted == 1 && message.Generation is { } generation && generation.SourceMessageId != message.Id)
+                {
+                    const string linkSql = """
+                        insert into app_message_generation_sources(message_id, source_message_id)
+                        values (@message, @source)
+                        """;
+                    await using var link = CreateCommand(connection, transaction, linkSql);
+                    Add(link, "@message", message.Id);
+                    Add(link, "@source", generation.SourceMessageId);
+                    await link.ExecuteNonQueryAsync(cancellationToken);
+                }
             }
 
             foreach (var attachment in message.Attachments.OrderBy(item => item.Id, StringComparer.Ordinal))
@@ -3563,6 +3597,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
 
     private static async Task<IReadOnlyList<ChatMessage>> LoadMessagesAsync(
         SqliteConnection connection,
+        string projectId,
         string chatId,
         CancellationToken cancellationToken)
     {
@@ -3570,13 +3605,27 @@ public sealed partial class SqliteConversationRepository(string connectionString
             select m.id, m.chat_id, m.branch_id, m.parent_message_id, m.replaces_message_id,
                    m.role, m.public_content, m.classification, m.created_at,
                    a.id, a.artifact_id, a.media_type, a.size_bytes, a.width, a.height,
-                   a.frame_count, a.content_hash
+                   a.frame_count, a.content_hash,
+                   json_extract(t.usage_json, '$.output_tokens'), t.started_at, t.finished_at, t.finish_reason, origin.id
             from app_messages m
             left join app_message_attachments a on a.message_id = m.id and a.validation_status = 'valid'
+            left join app_message_generation_sources link on link.message_id = m.id
+            left join app_messages origin on origin.id = coalesce(link.source_message_id, m.id)
+                and m.role = 'assistant' and m.replaces_message_id is null
+                and origin.role = 'assistant' and origin.replaces_message_id is null
+                and origin.classification = m.classification and origin.public_content = m.public_content
+            left join app_runs r on r.project_id = @project_id and r.chat_id = origin.chat_id
+                and r.chat_branch_id = origin.branch_id and r.request_message_id = origin.parent_message_id
+                and r.state = 'completed' and r.completed_at = origin.created_at
+            left join app_judge_results j on j.run_id = r.id
+            left join app_answer_candidates c on c.run_id = r.id and c.project_id = r.project_id
+                and (j.run_id is null or j.message_id = origin.id)
+            left join app_task_attempts t on t.id = c.source_attempt_id and t.run_id = r.id and t.state = 'succeeded'
             where m.chat_id = @chat_id
             order by m.created_at, m.id, a.id
             """;
         await using var command = CreateCommand(connection, null, sql);
+        Add(command, "@project_id", projectId);
         Add(command, "@chat_id", chatId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new Dictionary<string, MessageRow>(StringComparer.Ordinal);
@@ -3594,7 +3643,18 @@ public sealed partial class SqliteConversationRepository(string connectionString
                     ParseRole(reader.GetString(5)),
                     reader.GetString(6),
                     reader.GetString(7),
-                    ParseDate(reader.GetString(8)));
+                    ParseDate(reader.GetString(8)))
+                {
+                    Generation = reader.IsDBNull(18) ? null : new MessageGeneration(
+                        reader.IsDBNull(17) ? null : reader.GetInt32(17),
+                        reader.IsDBNull(19) ? null : (ParseDate(reader.GetString(19)) - ParseDate(reader.GetString(18))).TotalMilliseconds,
+                        reader.IsDBNull(20) ? null : reader.GetString(20) switch
+                        {
+                            "stop" or "length" or "eos" or "eos_token" or "content_filter" or "tool_calls" => reader.GetString(20),
+                            _ => null
+                        },
+                        reader.GetString(21))
+                };
                 rows.Add(messageId, row);
             }
 
@@ -3898,6 +3958,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
         public DateTimeOffset CreatedAt { get; } = createdAt;
 
         public List<ImageAttachmentReference> Attachments { get; } = [];
+        public MessageGeneration? Generation { get; init; }
 
         public ChatMessage ToDomain() => new(
             Id,
@@ -3909,6 +3970,6 @@ public sealed partial class SqliteConversationRepository(string connectionString
             content,
             classification,
             CreatedAt,
-            Attachments);
+            Attachments) { Generation = Generation };
     }
 }

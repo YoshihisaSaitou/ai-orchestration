@@ -45,7 +45,9 @@ public partial class App : Application
             await window.CheckHistoryWidthAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await window.CheckModelHistoryAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await window.CheckSummaryAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            window.CheckMessageSelection();
             await window.CheckInlineEditingAsync().WaitAsync(TimeSpan.FromSeconds(12));
+            await window.CheckMessageTransitionsAsync().WaitAsync(TimeSpan.FromSeconds(10));
             window.CurrentModel.TrackRun("run_fixture", "planning");
             await window.CurrentModel.RefreshAsync(default);
             var label = (TextBlock)((FrameworkElement)window.Content).FindName("ChatActivity");
@@ -68,6 +70,7 @@ public partial class App : Application
 
     private sealed class History : HttpMessageHandler
     {
+        private bool forked;
         private RoleModelSettingsV1 chat = new(1, RoleModelsV1.Defaults, true, true, true, RoleModelsV1.Defaults, true);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -81,18 +84,31 @@ public partial class App : Application
                     throw new InvalidOperationException("Invalid chat write.");
                 chat = chat with { Models = models, Version = chat.Version + 1, InheritsGlobal = false };
             }
-            object data = request.RequestUri!.AbsolutePath switch
+            if (request.RequestUri!.AbsolutePath == "/api/v1/chats/cht_c/forks" && request.Method == HttpMethod.Post)
             {
-                "/api/v1/chats/cht_a/current-run" or "/api/v1/chats/cht_c/current-run" => new ChatRunContextV1(null, null, 0),
-                "/api/v1/chats/cht_a" or "/api/v1/chats/cht_c" => new ChatResponseV1(
-                    request.RequestUri.Segments.Last(), "prj_a", "共通のタイトル", "branch", null, 1, default, [], [], []),
+                forked = true;
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new MessageActionResultV1("cht_fork", 1)) };
+            }
+            if (request.RequestUri.AbsolutePath == "/api/v1/runs/run_edit/events")
+                await Task.Delay(Timeout.Infinite, token); // keep the fake run active until window disposal
+            object data = request.RequestUri.AbsolutePath switch
+            {
+                "/api/v1/messages/msg_1/edits" => new Contracts.Runs.RunAcceptedResponseV1(
+                    "msg_edit", "run_edit", "queued", "/runs/run_edit/events", "branch_edit", 2),
+                "/api/v1/chats/cht_fork/current-run" or "/api/v1/chats/cht_a/current-run" or "/api/v1/chats/cht_c/current-run" => new ChatRunContextV1(null, null, 0),
+                "/api/v1/chats/cht_fork" or "/api/v1/chats/cht_a" or "/api/v1/chats/cht_c" => new ChatResponseV1(
+                    request.RequestUri.Segments.Last(), "prj_a", "共通のタイトル", "branch", null, 1, default, [], [],
+                    [new("msg_1", "branch", null, null, "user", "質問です", "public", default, []),
+                     new("msg_2", "branch", "msg_1", null, "assistant", "回答です\n次の行", "public", default, [])
+                     { Generation = new(1588, 191800, "eos") }]),
                 "/api/v1/chats/cht_a/model-role-assignments" => new RoleModelSettingsV1(1,
                     RoleModelsV1.Defaults with { Enabled = false, SingleModel = new('a', 64), UseJudge = false },
                     true, true, false, RoleModelsV1.Defaults, true),
-                "/api/v1/chats/cht_c/model-role-assignments" => chat,
+                "/api/v1/chats/cht_fork/model-role-assignments" or "/api/v1/chats/cht_c/model-role-assignments" => chat,
                 "/api/v1/model-installations" => new InstalledModelV1[] {
                     new(new('a', 64), "org/repo", new('b', 40), new string('x', 150) + ".gguf", "Q4", 100) },
                 "/api/v1/chats" => new ChatHistoryPageV1([
+                    .. forked ? new ChatHistoryItemV1[] { new("cht_fork", "未分類の会話（分岐）", "案件", null, "prj_a") } : [],
                     new("cht_a", "仕様確認", "案件", "資料", "prj_a", "cfd_b"),
                     new("cht_b", "設計案", "案件", "調査", "prj_a", "cfd_a"),
                     new("cht_c", "未分類の会話", "案件", null, "prj_a"),
@@ -133,6 +149,68 @@ public sealed partial class MainWindow
             !RoleSummaryText.Text.Contains("Worker・Critic・Judge　common.gguf（既定）") ||
             RoleSummaryText.Text.Contains("planner.gguf") || RoleSummaryText.Text.Contains(new string('x', 150)))
             throw new InvalidOperationException($"Wrong summary after switching: {RoleSummaryText.Text}");
+    }
+
+    internal void CheckMessageSelection()
+    {
+        Workspace.UpdateLayout();
+        var list = Descendants(ConversationPane).OfType<ListView>()
+            .Single(view => AutomationProperties.GetName(view) == "会話メッセージ");
+        var draft = ViewModel.Prompt;
+        if (ViewModel.Messages.Count != 2) throw new InvalidOperationException("Missing conversation fixture.");
+        var metrics = Descendants(list).OfType<MessageMetricsPanel>().Single(p => p.Visibility == Visibility.Visible);
+        var values = Descendants(metrics).OfType<TextBlock>()
+            .Where(t => t.Style == (Style)Workspace.Resources["MetricValue"]).Select(t => t.Text).ToArray();
+        if (!values.SequenceEqual(["8.28 トークン/秒", "1588 トークン", "191.80s", "停止理由: EOSトークン検出"]))
+            throw new InvalidOperationException($"Generation metrics: {string.Join(", ", values)}");
+        metrics.Width = 220;
+        Workspace.UpdateLayout();
+        if (metrics.ActualHeight < 50 || metrics.Children.Any(c => c.ActualSize.X > 220))
+            throw new InvalidOperationException("Metrics should wrap at narrow widths.");
+        metrics.Width = double.NaN;
+        Workspace.UpdateLayout();
+        foreach (var message in ViewModel.Messages)
+        {
+            var body = Descendants(list).OfType<TextBlock>().Single(text => text.Text == message.Content);
+            var actions = Descendants(body.Parent).OfType<Button>().Where(b => b.ActualWidth > 0).ToArray();
+            if (!actions.TakeLast(4).Select(b => AutomationProperties.GetName(b))
+                .SequenceEqual(["ここから分岐", "本文をコピー", "編集", "削除"]) || !actions[^3].Focus(FocusState.Keyboard))
+                throw new InvalidOperationException("Message actions missing or keyboard focus unavailable.");
+            if (!body.IsTextSelectionEnabled) throw new InvalidOperationException("Message selection disabled.");
+            body.SelectAll();
+            if (body.SelectedText.ReplaceLineEndings() != message.Content.ReplaceLineEndings() || ViewModel.Prompt != draft)
+                throw new InvalidOperationException("Selection changed the draft or did not match the message body.");
+            list.SelectedItem = message;
+            if (ViewModel.SelectedMessage != message || EditButton.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Message actions unavailable after text selection.");
+        }
+        list.SelectedItem = null;
+        Console.WriteLine("PASS - user and assistant selection, message actions, narrow generation metrics and keyboard focus");
+    }
+
+    internal async Task CheckMessageTransitionsAsync()
+    {
+        MultiSelect.IsChecked = false;
+        ToggleMultiSelect(MultiSelect, new RoutedEventArgs());
+        ViewModel.HistoryQuery = "";
+        FolderTree.SelectedNode = _sidebarNodes[("prj_a", null, "cht_c")];
+        await ViewModel.ChangeMessagesAsync(ViewModel.Messages.Last(), fork: true);
+        await NextFrame();
+        if (ViewModel.ChatId != "cht_fork" || SidebarItem(FolderTree.SelectedNode)?.Chat?.Id != "cht_fork")
+            throw new InvalidOperationException($"Stale selection after fork: {ViewModel.VisibleError}");
+
+        ViewModel.SelectedMessage = ViewModel.Messages[0];
+        await NextFrame();
+        Workspace.UpdateLayout();
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EditButton.Flyout.Opened += (_, _) => opened.TrySetResult();
+        EditButton.Flyout.ShowAt(EditButton);
+        await opened.Task;
+        ViewModel.EditContent = "変更した質問";
+        await ViewModel.EditMessageCommand.ExecuteAsync();
+        if (ViewModel.ActiveBranchId != "branch_edit") throw new InvalidOperationException(ViewModel.VisibleError);
+        while (EditButton.Flyout.IsOpen) await NextFrame();
+        Console.WriteLine("PASS - fork selects new history node and accepted edit dismisses the flyout");
     }
 
     internal async Task CheckInlineEditingAsync()

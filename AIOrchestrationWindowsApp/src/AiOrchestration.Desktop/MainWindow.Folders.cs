@@ -65,6 +65,16 @@ public sealed partial class MainWindow
             : "「新しいチャット」で会話を始めましょう。";
     }
 
+    private void SelectActiveTreeNode()
+    {
+        if (MultiSelect.IsChecked == true) return;
+        // ChatId changes before a newly forked chat arrives in the refreshed history.
+        _sidebarNodes.TryGetValue((ViewModel.ProjectId, null, ViewModel.ChatId), out var active);
+        for (var parent = active?.Parent; parent != null; parent = parent.Parent)
+            parent.IsExpanded = true;
+        FolderTree.SelectedNode = active;
+    }
+
     private void RebuildFolderTree()
     {
         EndFolderDrag();
@@ -79,6 +89,8 @@ public sealed partial class MainWindow
         _checkedChats.IntersectWith(available);
         if (selected != null && _sidebarNodes.TryGetValue((selected.ProjectId, selected.Folder?.Id, selected.Chat?.Id), out var retained))
             FolderTree.SelectedNode = retained;
+        else
+            SelectActiveTreeNode();
         foreach (var node in moved)
             for (var parent = node.Parent; parent != null; parent = parent.Parent) parent.IsExpanded = true;
         UpdateMoveCount();
@@ -141,8 +153,7 @@ public sealed partial class MainWindow
             {
                 FolderTree.SelectedNode = node;
                 await OpenHistoryItemAsync(chat);
-                if (ViewModel.ChatId == chat.Id && _sidebarNodes.TryGetValue((item.ProjectId, null, chat.Id), out var active))
-                    FolderTree.SelectedNode = active;
+                SelectActiveTreeNode();
             }
         }
         else

@@ -6,6 +6,7 @@ using AiOrchestration.Application.Ports;
 using AiOrchestration.Client;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Conversations;
+using AiOrchestration.Domain.Conversations;
 using AiOrchestration.Host;
 using AiOrchestration.Infrastructure.Persistence;
 using AiOrchestration.Presentation;
@@ -18,6 +19,104 @@ namespace AiOrchestration.Integration.Tests;
 public sealed class LocalHostConversationApiTests
 {
     private const string Token = "test-session-token-with-at-least-256-bits-of-input";
+
+    [Fact]
+    public async Task RegenerationUsesEditedQuestionForRunAndWorkerEvenAfterLegacyAnswer()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var api = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await api.CreateProjectAsync(new("Test"), "project")).Value.Id;
+        var chat = (await api.CreateChatAsync(project, new("Test"), "chat")).Value;
+        var store = host.Services.GetRequiredService<IConversationRepository>();
+        var source = (await store.GetChatByIdAsync(chat.Id, default))!;
+        const string prompt = "「編集後の確認」とだけ返信してください。";
+        var now = source.CreatedAt;
+        source.AddMessage("msg_original", MessageRole.User, "編集前", "internal", [], now);
+        source.EditMessage("msg_original", "cbr_edit", "msg_question", prompt, [], now.AddSeconds(1));
+        source.AddMessage("msg_answer", MessageRole.Assistant, "編集後の確認", "internal", [], now.AddSeconds(2));
+        // Old Host linked the regenerated answer to the excluded answer, not the visible question.
+        var legacy = ChatConversation.Restore(source.Id, project, source.Title, "cbr_legacy", null,
+            source.Version + 1, now,
+            [.. source.Branches, new("cbr_legacy", chat.Id, "cbr_edit", "msg_question", BranchReason.Regenerate, now.AddSeconds(3))],
+            [.. source.Messages, new("msg_legacy", chat.Id, "cbr_legacy", "msg_answer", null,
+                MessageRole.Assistant, "{\"Advice\":\"wrong\"}", "internal", now.AddSeconds(4), [])], []);
+        await store.SaveChatAsync(legacy, chat.Version, default);
+        await api.SaveRoleModelsAsync(0, Contracts.Models.RoleModelsV1.Defaults with
+            { Enabled = false, UsePlanner = false, UseCritic = false, UseJudge = false }, default);
+        var request = new RegenerateMessageRequestV1 { ExpectedMessageId = "msg_legacy", TargetBranchId = "cbr_legacy" };
+        var accepted = (await api.RegenerateMessageAsync("msg_legacy", legacy.Version, request, "retry")).Value;
+        Assert.Equal("msg_question", accepted.MessageId);
+        Assert.Equal(accepted, (await api.RegenerateMessageAsync("msg_legacy", legacy.Version, request, "retry")).Value);
+        Assert.Equal("msg_question", (await api.GetRunAsync(accepted.RunId)).Value.RequestMessageId);
+        var saved = (await store.GetChatByIdAsync(chat.Id, default))!;
+        Assert.Equal(prompt, Assert.Single(saved.GetConversation(accepted.BranchId)).PublicContent);
+        Assert.Equal(["msg_question", "msg_legacy"], saved.GetConversation("cbr_legacy").Select(m => m.Id));
+
+        const string owner = "test_worker";
+        var work = (await api.AcquireWorkerWorkAsync(new(owner, 30, SupportsAgentSelection: true))).Value.WorkItem!;
+        var route = await api.StartWorkerRoutingAsync(work.WorkItemId, new(owner, work.RunId, work.RunVersion));
+        var decision = await api.DecideWorkerRoutingAsync(work.WorkItemId, new(owner, work.RunId, route.Value.Version));
+        var plan = await api.CommitWorkerPlanAsync(work.WorkItemId, new(owner, work.RunId, decision.Value.RunVersion,
+            "task-plan-v1", [new("answer", "general", "Answer", "Planned task", [], [], ["Return text"], "low", 1)]));
+        var task = await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, work.RunId, plan.Value.RunVersion));
+        Assert.Equal(prompt, task.Value.TaskAttempt!.Objective);
+    }
+
+    [Fact]
+    public async Task MessageActionsKeepSourceHistoryAndRejectStaleOrUnrelatedTargets()
+    {
+        using var db = new TemporaryDatabase();
+        await using var host = await StartHostAsync(db.ConnectionString, Token);
+        using var http = new HttpClient();
+        var client = new LocalApiClient(http, GetApiAddress(host), Token);
+        var project = (await client.CreateProjectAsync(new("案件"), "project")).Value.Id;
+        var source = (await client.CreateChatAsync(project, new("会話"), "chat")).Value;
+        foreach (var text in new[] { "前", "対象", "後" })
+        {
+            var run = (await client.AppendMessageAsync(source.Id, source.Version, new("user", text, "internal", []), $"append-{source.Version}")).Value;
+            var busy = await Assert.ThrowsAsync<LocalApiException>(() => client.ChangeMessagesAsync(source.Id,
+                run.ChatVersion, run.MessageId, false, $"busy-{source.Version}", default));
+            Assert.Equal("CHAT_RUN_ACTIVE", busy.Error.Code);
+            await client.CancelRunAsync(run.RunId, $"cancel-{source.Version}");
+            source = (await client.GetChatAsync(source.Id)).Value;
+        }
+        var target = source.ActiveConversation[1].Id;
+        Task<LocalApiResponse<MessageActionResultV1>> Fork() =>
+            client.ChangeMessagesAsync(source.Id, source.Version, target, true, "fork", default);
+        var branch = (await Fork()).Value;
+        Assert.Equal(branch, (await Fork()).Value);
+        Assert.NotEqual(source.Id, branch.ChatId);
+        var copy = (await client.GetChatAsync(branch.ChatId)).Value;
+        Assert.Equal(["前", "対象"], copy.ActiveConversation.Select(m => m.Content));
+        Assert.Equal(copy.ActiveConversation[0].Id, copy.ActiveConversation[1].ParentMessageId);
+        var foreign = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.ChangeMessagesAsync(copy.Id, copy.Version, target, false, "foreign", default));
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher());
+        await vm.ConnectCommand.ExecuteAsync();
+        vm.PendingChatId = source.Id;
+        await vm.LoadChatCommand.ExecuteAsync();
+        vm.Prompt = "下書き";
+        await vm.ChangeMessagesAsync(vm.Messages[1], fork: false);
+        Assert.Equal(["前", "後"], vm.Messages.Select(m => m.Content));
+        Assert.Equal("下書き", vm.Prompt);
+        var stale = await Assert.ThrowsAsync<LocalApiException>(() =>
+            client.ChangeMessagesAsync(source.Id, source.Version, target, false, "stale", default));
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        using var repo = new SqliteConversationRepository(db.ConnectionString);
+        var saved = (await repo.GetChatAsync(project, source.Id, default))!;
+        Assert.Equal(["前", "対象", "後"], saved.GetConversation(source.ActiveBranchId).Select(m => m.PublicContent));
+        Assert.Equal(["前", "後"], saved.GetConversation(saved.ActiveBranchId).Select(m => m.PublicContent));
+        await vm.ChangeMessagesAsync(vm.Messages[0], fork: true);
+        Assert.NotEqual(source.Id, vm.ChatId);
+        Assert.Equal("前", Assert.Single(vm.Messages).Content);
+        Assert.Equal("下書き", vm.Prompt);
+        await vm.ChangeMessagesAsync(vm.Messages[0], fork: false);
+        Assert.Empty(vm.Messages);
+    }
 
     [Fact]
     public async Task TypedClientUsesAuthenticatedIdempotentApiAndRestoresAfterHostRestart()

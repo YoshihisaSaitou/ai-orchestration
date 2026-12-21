@@ -20,6 +20,45 @@ public sealed partial class ChatViewModel
 
     public bool CanManageChat => IsConnected && ChatId.Length > 0 && CanSwitchChat;
 
+    public async Task ChangeMessagesAsync(ChatMessageItemViewModel message, bool fork)
+    {
+        if (!CanManageChat || !message.IsEditable || !Messages.Contains(message)) return;
+        var token = _lifetimeCancellation.Token;
+        var id = ChatId;
+        var version = ChatVersion;
+        await SetBusyAsync(true);
+        var committed = false;
+        try
+        {
+            await ClearErrorAsync();
+            var result = (await _client!.ChangeMessagesAsync(id, version, message.Id, fork, NewIdempotencyKey(), token)).Value;
+            committed = true;
+            var chat = (await _client.GetChatAsync(result.ChatId, token)).Value;
+            var folders = (await _client.ListChatFoldersAsync(chat.ProjectId, token)).Value;
+            var run = (await _client.GetChatRunContextAsync(chat.Id, token)).Value;
+            await _dispatcher.EnqueueAsync(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var draft = Prompt;
+                if (fork) HistoryQuery = string.Empty;
+                ApplyWorkspace(chat, folders, run);
+                Prompt = draft;
+                StatusMessage = fork ? "新しいチャットに分岐しました。" : "メッセージを削除しました。";
+            });
+            if (run.RunId is not null && IsRunActive) await ReplaceWatcherAsync(run.RunId, run.LastSequence);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (committed || ex is HttpRequestException or OperationCanceledException)
+                await ShowErrorAsync("CHAT_RELOAD_REQUIRED", "履歴を更新し、操作結果を確認してから続けてください。");
+            else
+                await ShowErrorAsync(ex);
+        }
+        finally { if (!_disposed) await SetBusyAsync(false); }
+        if (committed && !_disposed) await ReadHistorySafelyAsync(token);
+    }
+
     public async Task EditChatAsync(string id, Func<ChatEditTarget, Task> showDialogAsync)
     {
         if (!IsConnected || !CanSwitchChat || string.IsNullOrEmpty(id)) return;

@@ -148,6 +148,14 @@ public sealed record SystemPromptVersionResponseV1(
     public long? ChatVersion { get; init; }
 }
 
+public sealed record MessageActionRequestV1([property: JsonPropertyName("message_id")] string MessageId);
+public sealed record MessageActionResultV1([property: JsonPropertyName("chat_id")] string ChatId, long Version);
+
+public sealed record MessageGenerationV1(
+    [property: JsonPropertyName("output_tokens")] int? OutputTokens,
+    [property: JsonPropertyName("elapsed_ms")] double? ElapsedMs,
+    [property: JsonPropertyName("finish_reason")] string? FinishReason);
+
 public sealed record ChatMessageResponseV1(
     string Id,
     string BranchId,
@@ -160,6 +168,9 @@ public sealed record ChatMessageResponseV1(
     IReadOnlyList<ImageAttachmentReferenceV1> Attachments)
 {
     public long? ChatVersion { get; init; }
+
+    [JsonPropertyName("generation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MessageGenerationV1? Generation { get; init; }
 }
 
 public sealed record ChatResponseV1(

@@ -9,6 +9,23 @@
     <Grid x:Name="Workspace" RequestedTheme="Dark" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
           SizeChanged="OnWorkspaceSizeChanged">
         <Grid.Resources>
+            <Style x:Key="MessageAction" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Width" Value="28"/>
+                <Setter Property="Height" Value="28"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </Style>
+            <Style x:Key="MetricBadge" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}"/>
+                <Setter Property="CornerRadius" Value="14"/>
+                <Setter Property="Padding" Value="7,3"/>
+                <Setter Property="Margin" Value="0,3"/>
+            </Style>
+            <Style x:Key="MetricValue" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="10"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
             <DataTemplate x:Key="InlineModelChoice">
                 <TextBlock Text="{Binding CompactLabel}" TextWrapping="Wrap" MaxWidth="420"
                            ToolTipService.ToolTip="{Binding Detail}" Style="{ThemeResource CaptionTextBlockStyle}"/>
@@ -339,9 +356,59 @@
                             </Grid>
                         </Grid>
                         <ListView Grid.Row="1" AutomationProperties.Name="会話メッセージ" ItemsSource="{x:Bind ViewModel.Messages}" SelectedItem="{x:Bind ViewModel.SelectedMessage, Mode=TwoWay}">
-                            <ListView.ItemTemplate><DataTemplate><StackPanel Margin="0,8" Spacing="4">
+                            <ListView.ItemTemplate><DataTemplate x:DataType="vm:ChatMessageItemViewModel"><StackPanel Margin="0,8" Spacing="4">
                                 <TextBlock FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="{Binding DisplayRole}"/>
-                                <TextBlock Text="{Binding Content}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                <local:MessageMetricsPanel Visibility="{x:Bind IsAnswer}" Margin="0,4,0,0">
+                                    <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="生成統計の説明" ToolTipService.ToolTip="生成統計の説明">
+                                        <FontIcon Glyph="&#xEA80;" FontSize="12"/>
+                                        <Button.Flyout><Flyout>
+                                            <TextBlock MaxWidth="260" TextWrapping="Wrap" Text="回答を作ったWorkerの出力トークン数と、準備などを含む処理時間から平均速度を計算しています。記録がない項目は「—」で表示します。"/>
+                                        </Flyout></Button.Flyout>
+                                    </Button>
+                                    <Border Style="{StaticResource MetricBadge}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <Path Width="10" Height="10" Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                                  Data="M1,8 A4.5,4.5 0 1 1 9,8 M4,7 L7,4"/>
+                                            <TextBlock Style="{StaticResource MetricValue}" Text="{x:Bind Speed}"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource MetricBadge}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <Path Width="10" Height="10" Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                                  Data="M1,5 A2.5,1.5 0 1 1 6,5 A2.5,1.5 0 1 1 1,5 L1,7 A2.5,1.5 0 0 0 6,7 L6,5 M4,3 A2.5,1.5 0 1 1 9,3 L9,6 Q9,7 7,7"/>
+                                            <TextBlock Style="{StaticResource MetricValue}" Text="{x:Bind Tokens}"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource MetricBadge}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE823;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock Style="{StaticResource MetricValue}" Text="{x:Bind Duration}"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource MetricBadge}">
+                                        <TextBlock Style="{StaticResource MetricValue}" Text="{x:Bind StopReason}"/>
+                                    </Border>
+                                </local:MessageMetricsPanel>
+                                <StackPanel Orientation="Horizontal" Visibility="{x:Bind IsEditable}">
+                                    <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="ここから分岐"
+                                            ToolTipService.ToolTip="ここまでを新しいチャットに分岐" Loaded="BindMessageAction" Click="ForkMessage">
+                                        <Path Width="14" Height="14" StrokeThickness="1.2" Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                              Data="M3,0 L3,10 M3,10 C3,6 11,9 11,4 M9,2 A2,2 0 1 1 13,2 A2,2 0 1 1 9,2 M1,12 A2,2 0 1 1 5,12 A2,2 0 1 1 1,12"/>
+                                    </Button>
+                                    <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="本文をコピー"
+                                            ToolTipService.ToolTip="本文をコピー" Click="CopyMessage">
+                                        <FontIcon Glyph="&#xE8C8;" FontSize="14"/>
+                                    </Button>
+                                    <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="編集"
+                                            ToolTipService.ToolTip="編集して分岐" Loaded="BindMessageAction" Click="EditMessage">
+                                        <FontIcon Glyph="&#xE70F;" FontSize="14"/>
+                                    </Button>
+                                    <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="削除"
+                                            ToolTipService.ToolTip="このメッセージを削除" Loaded="BindMessageAction" Click="RemoveMessage">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="14"/>
+                                    </Button>
+                                </StackPanel>
                             </StackPanel></DataTemplate></ListView.ItemTemplate>
                         </ListView>
                         <Button Grid.Row="2" x:Name="EditButton" Visibility="Collapsed" Content="選択メッセージの操作">

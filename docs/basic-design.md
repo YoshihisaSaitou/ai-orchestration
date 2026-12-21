@@ -31,7 +31,7 @@
 | AD-010 | signed MSIX self-contained x64をMVP配布形式とする | Runtime同梱とWindows標準Install/Uninstall |
 | AD-011 | Hugging Face Hubを標準Model Sourceとし、Repository IDまたはURLをCatalog Adapterで正規化する | Sourceを統一しつつDomainをProvider SDKから分離する |
 | AD-012 | Hard Filter、Feature Extractor、交換可能なRouting Policy、Outcome Recorderを分離する | MVPの決定論的RoutingからPost-MVPの学習済みPolicyへ安全に差し替える |
-| AD-013 | Message編集と途中再生成は既存履歴を上書きせず、新しいBranchとして保存する | 監査、再現、比較、学習データの整合性を保つ |
+| AD-013 | Message編集と途中再生成は既存履歴を上書きせず、新しいBranchとして保存する。再生成ではHostが対象の質問を特定し、その質問までを引き継ぐ | 監査、再現、比較、学習データの整合性を保つ |
 | AD-014 | OSログイン時自動起動はMSIXのユーザー単位Startup Taskを使い、既定OFFとする | 管理者権限を要求せず、ユーザーがWindows/App設定から制御できるようにする |
 | AD-015 | MVP Workflow EngineはSQLite Queue/Lease/Outboxを正本とする独自C#永続State Machineとする | 既存の単一Writer、Version、Event順序、再送/再起動契約を唯一のAuthorityとして維持する |
 | AD-016 | MVP Model Runtime境界はProvider非依存PortとLoopback限定OpenAI互換Adapterとし、Runtime自体は外部Install/明示設定とする | Domain/ApplicationをRuntime製品から分離し、Cloud/LAN fallbackを禁止する |
@@ -363,7 +363,8 @@ Chatは左側に検索可能な履歴とフォルダー操作、上部に実行P
 |---|---|
 | Project list | Search、Create、Pin、Archive、recent access |
 | Project workspace | Folder、Primary、Repository、Chat、Instruction、Config |
-| Chat | Folder、System Prompt、JPEG/PNG/WebP、Message編集、途中再生成、streaming、Citation、Cancel |
+| Chat | Folder、System Prompt、JPEG/PNG/WebP、本文の範囲選択とコピー（FR-CHT-018）、Message編集、途中再生成、streaming、Citation、Cancel |
+| 発言下の操作（FR-CHT-019） | Desktopは回答の生成統計を小さな丸角ラベルで示し、その下に分岐、コピー、編集、削除を並べる。ユーザー発言は操作のみ。Hostが履歴を管理し、分岐・削除で残る回答の統計は元の生成記録から取得する。クリップボードはDesktopで扱う。 |
 | Chat Split View | ConversationとRun/Task/Model/Log詳細を同時表示し、狭幅では単一Paneへ切替 |
 | Run detail | Phase、Task DAG、Agent/Model、Tool、Retry、Verification、Error |
 | Model catalog | Search、Filter、recommendation rationale、compatibility |

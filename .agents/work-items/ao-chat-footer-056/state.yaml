@@ -1,0 +1,221 @@
+work_item_id: ao-chat-footer-056
+summary: "LM Studioの添付画像に合わせてチャット本文下の統計と操作を実装する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Shared WinUI template. Existing 055 selection retained. Worker usage, candidate, attempts and terminal run already stored."]
+profiles: [.agents/profiles/dotnet-winui.md, .agents/profiles/local-api.md, .agents/profiles/sqlite-local-storage.md]
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+requirements: [FR-CHT-004, FR-CHT-010, FR-CHT-011, FR-CHT-018, FR-CHT-019]
+acceptance_criteria:
+  - "AC-FOOTER-6 FR-CHT-011 T-FOOTER-API T-FOOTER-UI T-FOOTER-HUMAN preserve actual user request on regeneration and reopen"
+  - "AC-FOOTER-1 FR-CHT-019 T-FOOTER-UI T-FOOTER-API measured statistics and missing fields"
+  - "AC-FOOTER-2 FR-CHT-010/011/018/019 T-FOOTER-UI T-FOOTER-HUMAN per-row actions and copy"
+  - "AC-FOOTER-3 FR-CHT-004/019 T-FOOTER-API T-FOOTER-HUMAN scoped fork, confirmed single removal, immutable source, conflicts"
+  - "AC-FOOTER-4 FR-CHT-019 T-FOOTER-UI T-FOOTER-HUMAN active sidebar selection on fork and flyout dismissal on edit/regenerate"
+  - "AC-FOOTER-5 FR-CHT-019 T-FOOTER-API T-FOOTER-HUMAN immutable statistics after fork and removal, restart, upgrade and ambiguity"
+test_ids: [T-FOOTER-UI, T-FOOTER-API, T-FOOTER-SUITE, T-FOOTER-HUMAN]
+documentation:
+  action: update
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+  reason: "Message controls, statistics, API and storage semantics, user guide. Clarify regenerated request identity and context."
+  status: complete
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+decisions_needed: []
+human_decisions: ["分岐・削除後も残る回答に元の生成統計を表示する。", "分岐はその発言までを引き継いだ新しいチャットを作る。削除は確認後に対象1件だけを会話から外し、元の記録は保持する。"]
+risks: ["Old Host lacks statistics and new commands. No fake EOS or measurements."]
+phase_tasks:
+  specification: [{id: SPEC-001, status: complete, description: "FR-CHT-019, FR-CHT-011 and AC-FOOTER-1..6 documented"}]
+  implementation: [{id: IMP-006, status: complete, description: "Fix request identity"}, {id: IMP-001, status: complete, description: "Implement WinUI footer, metrics projection and immutable operations"}]
+  review: [{id: REV-001, status: complete, description: "Check scope, immutable history, data accuracy, privacy and UI"}]
+  test: [{id: TEST-001, status: complete, description: "Host, Desktop, full solution and native fixture"}]
+  human_verification: [{id: T-FOOTER-HUMAN, status: pending, description: "Check visual fidelity, accessibility and live chat actions"}]
+findings: ["UX-056-1: After fork, the header and messages correctly switch to the new chat but the sidebar selection stays on the source until manual selection.", "UX-056-2: After edit and regenerate, an empty disabled flyout remained over the conversation until Escape. Human review pending."]
+defects: [UX-056-1, UX-056-2, UX-056-3]
+correction:
+  cause: "human_rejection. User requested both UI fixes. Prior acceptance did not specify selection or flyout lifetime."
+  docs: "AC-FOOTER-4 added to requirements, detailed design and operations guide. No change to architecture, Host, API, storage or worker."
+  transitions: ["ChatId changes -> single selection clears old node until history contains active ID, reveal matching node. Preserve checkboxes.", "Accepted edit or regenerate changes ActiveBranchId -> hide shared flyout. Failed submissions retain input. Existing Host remains transaction owner."]
+  scope: "Desktop UI only, preserve original semantics for API, storage, generation, filters and multiselect."
+  build_identity: "944259d plus 055/056 worktree, Footer056Fix x64 Debug, Desktop DLL SHA256 E842C72959127AF676A7503D8B7019552C694F48D229DFEB29C82D6D39999D0C"
+  commands:
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -v:q'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Fix/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests -c Debug --no-build --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Fix/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -v:q -p:OutputPath=bin/Footer056FixNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets"'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056FixNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - 'git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check'
+  implementation: "Solution build PASS 0 warnings/errors, Desktop 113/113. First fixture selected fork successfully, test lookup of virtualized pencil failed with a comparison warning. Switched fixture to shared selected-message flyout. Final native checks PASS."
+  review: "PASS. Inspected Footer056Fix Folders.cs 779c75c and xaml.cs 3c4d2b2 separately against AC-FOOTER-4. ChatId clears stale selection before delayed history, refresh finds new ID, explicit folder selection and multi-select checkboxes retained. Successful edit and regenerate change branch, errors do not. Shared flyout, UI thread only. No API, schema, dependency or lock changes. No open review findings."
+  test_commands:
+    - 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Fix/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet test tests/AiOrchestration.Integration.Tests -c Debug --no-build --no-restore -m:1 -v:normal -p:BaseOutputPath=bin/Footer056Fix/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'' --filter FullyQualifiedName~DiscoveryRejectsAPathTraversingTokenReference'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056FixNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+  test_results:
+    - "2026-12-21 JST Test role Footer056Fix. Sandbox initial suite 44 integration failures. Isolated endpoint check reproduced LOCAL_ENDPOINT_NOT_PROTECTED. Same build under normal Windows user passed all 558 with 18 opt-in skips, 0 failures. Native WinUI suite passed twice on final fixture. No protection or test settings weakened."
+    - "UX-056-1 and UX-056-2 verified fixed. Graceful Alt+F4 of idle Footer056 then Start-Process Footer056Fix. Original Host and worker reused. Live reopen after restart: removed test question absent, following reply matches and original chat retains both messages. Forked first question only, new row highlighted automatically. Pencil edit and regenerate each closed the flyout at acceptance without manual dismissal. Both completed, last statistics 73 tokens / 37.71 seconds, 1.94 tokens/s, stop confirmed via typed API. Test fork retained."
+statistics_retention:
+  documentation: "All six spec_refs updated. Public generation shape stable. Schema 022 stores original answer identities."
+  transitions: ["Host publishes answer -> own Worker metrics. Unchanged copies -> direct original ID in same write transaction. Replay -> same IDs. Failure -> rollback.", "Upgrade exact, unique and scoped -> link once. No evidence or ambiguity -> no link. Edited text -> no inheritance. New generations -> own attempt."]
+  risks: ["Old fork evidence can expire. No guessing on duplicate timestamps or missing data. Use online backup before migration."]
+  reason: "Human requested revision to prior cloned metric handling. Preserve actual generation values for retained replies."
+  revision: "944259d + 055/056 worktree Footer056Stats x64 Debug. Repository 72be1e2, migration bb929f4, domain models 734c915."
+  commands:
+    - 'dotnet test tests/AiOrchestration.Integration.Tests -c Debug --no-restore -m:1 -p:BaseOutputPath=bin/Footer056Stats/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'' -v:minimal --filter ''FullyQualifiedName~RetainedRepliesKeepGeneration|FullyQualifiedName~SqliteConversationRepositoryTests|FullyQualifiedName~MessageActionsKeep'''
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -v:q'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Stats/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check'
+  results: "PASS targeted integration 15/15 with and without Judge, removal, nested copies, expired evidence, ambiguous identical reply, edited reply, FK and upgrade retries. Corrected CS1061 in first test build by using the concrete typed client for model history. Restore and build passed. No lock or reference changes."
+  backup: "SQLite Online Backup via Microsoft.Data.Sqlite.BackupDatabase. before-022-20261221-130626.db SHA256 814DA6871C0384B7E0783E9EB7221C123DA606FFF7A3C798ACB257623EA29E1D. Integrity and foreign_key_check PASS. In-memory trial v21 to v22 PASS, 404 messages unchanged, 128 links, 0 unmatched legacy candidates, no project crossing."
+  review: "PASS Footer056Stats. Reviewed immutable ID propagation, INSERT-only transaction and replay, scope, role, classification, content, source Judge ID, one-time ancestry recovery and ambiguity fallback. Checked six docs, tests and API mapping. No open findings. Test and bundled persistence assembly SHA256 5A6E73ACDB66DC1BF1A8334ED18078E2EB7C2EE7AAD5CA9B4B28F2925D527A6B."
+  suite: 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Stats/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+  test: "2026-12-21 JST Test role, 560 passed (389 Integration), 0 failed, 18 opt-in skipped. Migration from older versions and replay, edit isolation, stale writes and protected endpoint checks PASS. No UI layout or schema downgrade logic changes. Forced disk-full, interrupted migration, downgrade, clean install and full backup restore not run."
+  deployment: "Closed idle desktop, checked backup, zero active runs and build hash, stopped prior Host and launched Footer056Stats Host and Desktop. Startup exceeded initial client wait. Reconnected from Desktop after endpoint publication. PRAGMA user_version 22, integrity_check ok, foreign_key_check clear. 404 messages unchanged across upgrade. 128 existing links, all 128 same-project successful attempts with complete metrics."
+  live: "Reopened previously removed-question fixture and forked surviving answer once. UI and LocalApiClient.GetChatAsync both returned 80 tokens, 26974.1693 ms, 2.97 tokens/s and stop. No new Run or deletion. New test fork open."
+loop_control:
+  phase_return_count: 3
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/022_message_generation_sources.sql
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.Folders.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/IConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ChatConversation.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ConversationModels.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/ConversationEndpoints.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.History.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Application.Tests/ConversationServiceTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Cli.Tests/CliApplicationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/LocalHostConversationApiTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs
+    - docs/api-and-external-integration-specification.md
+    - docs/basic-design.md
+    - docs/database-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/requirements-specification.md
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.Messages.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MessageMetricsPanel.cs
+    - .agents/work-items/ao-chat-footer-056/state.yaml
+  working_directory: AIOrchestrationWindowsApp
+  commands:
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -v:q'
+    - 'dotnet test tests/AiOrchestration.Integration.Tests --no-restore -m:1 -v:q --filter "FullyQualifiedName~MessageActionsKeep|FullyQualifiedName~OrchestrationWorkerGenerationTests"'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests -c Debug --no-build --no-restore -m:1 -p:BaseOutputPath=bin/Footer056/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -v:q -p:OutputPath=bin/Footer056Native/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets"'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056Native/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056Native/AiOrchestration.Desktop.exe --interactive | Out-Host; exit $LASTEXITCODE'
+    - 'git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check'
+  test_results:
+    - "Restore and final solution and native builds PASS with 0 warnings/errors. Initial isolated BaseOutputPath build included preexisting bin fixture sources CS0579. Excluding bin/** resolved. No project references or lock files changed."
+    - "Targeted integration 36 passed, one opt-in skipped. Desktop 113 passed. Native fixture passed both roles, selection, keyboard actions, metric values and wrapping at 220 px. Initial assertion counted FontIcon internals, fixed to select only MetricValue labels."
+    - "Interactive isolated window: footer layout, copy to composer with newline, edit flyout, cancel removal and draft retention PASS. Refined two glyphs and badge spacing after comparison. CRLF-aware diff check PASS."
+  transition_matrix_refs:
+    - "Idle active matching message -> fork with independent IDs or confirmed removal in new branch. Host validates snapshot inside write transaction. No run started. Refresh by returned ID."
+    - "Busy, wrong chat, stale version, cancel, failure -> no local change. Committed response lost -> reload history. Idempotency replay returns ID without repeating write."
+    - "New and restored replies -> original successful source attempt only, unknown fields stay missing. Copy is local, never changes stored state."
+  known_limitations: ["Timing is Worker attempt wall time. Legacy clones without reliable source evidence cannot be attributed after migration. Host and Desktop must both be updated."]
+review_evidence:
+  reviewed_revision: "944259d + 055/056 worktree, Footer056 x64 Debug, MainWindow.xaml fbe6975, SQLite repository b676b02"
+  documentation_checked: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, docs/api-and-external-integration-specification.md, docs/database-design.md]
+  findings: []
+  recommendation: "Pass to Test. Separate diff inspection: active conversation membership, scoped Host If-Match and replay, transaction recheck, no source updates, new attachment IDs, attempt and Judge joins, allowlisted stop codes, old payload fallback, native range selection, explicit copy, destructive confirmation, action enablement and docs aligned. No schema, auth, worker, routing or dependency change."
+test_evidence:
+  build_identity: "944259d + 055/056 worktree, Footer056 x64 Debug, MainWindow.xaml fbe6975, SQLite repository b676b02"
+  tested_by: "Test role, 2026-12-21 11:05-11:07 JST"
+  commands:
+    - 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1 -p:BaseOutputPath=bin/Footer056/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'''
+    - 'dotnet test tests/AiOrchestration.Integration.Tests -c Debug --no-build --no-restore -m:1 -p:BaseOutputPath=bin/Footer056/ ''-p:DefaultItemExcludesInProjectFolder=bin/**'' --filter FullyQualifiedName~OutboxDispatcherTests'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056Native/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - '& ./src/AiOrchestration.Desktop/bin/Footer056Native/AiOrchestration.Desktop.exe --interactive | Out-Host; exit $LASTEXITCODE'
+  environment: ["Windows 11 x64", ".NET SDK 10.0.400", "Windows SDK 10.0.26100.0", "WindowsAppSDK 2.4.0", "SDK.BuildTools 10.0.28000.2526", "Microsoft.Data.Sqlite 10.0.11", "Local API v1 loopback, isolated temporary DB, schema 21 unchanged"]
+  results:
+    - "T-FOOTER-UI / AC-FOOTER-1,2 PASS. Both message roles, metrics on assistant only, 220px wrap, tab focus and selection, copy/paste, cancel removal and edit. Final native fixture PASS. Inspected lightbulb and final spacing. MainWindow.xbf same SHA256 37A7FE578C8BFDD237AD788870D7D34013F5EDE05DAD44ABA6EC0D8A3FD60920 in test and Debug."
+    - "T-FOOTER-API / AC-FOOTER-1,3 PASS. Published Worker metrics with/without Judge, fork prefix and replay, wrong chat 404, busy 409, stale 412, persistent middle and sole removal, original branch unchanged, draft preserved."
+    - "T-FOOTER-SUITE first run FAIL one unrelated OutboxDispatcherTests.NonRetryableFailureIsTerminalWithoutFalseSuccess at temporary SQLite connection open before exercising behavior. Not reproduced, root cause unconfirmed. Isolated Outbox 7/7 then full suite PASS unchanged build, Application 19 CLI 12 Contract 1 Desktop 113 Domain 25 Integration 387 Security 1. Total 558 passed, 0 failed, 18 skipped opt-in live integration/model/network checks."
+    - "Existing authentication, endpoint, SSE, transaction, replay, compatibility and cancellation regression coverage retained. No new DB schema, provider, packaging or external interface beyond additive local API."
+  mandatory_not_run: ["T-FOOTER-HUMAN: Narrator, 200% scale, high contrast and final human decision."]
+human_evidence:
+  release_candidate: "AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/Footer056Regen/x64/Debug/net10.0-windows10.0.26100.0/win-x64/AiOrchestration.Desktop.exe"
+  environments:
+    - "2026-12-21 JST Windows 11 x64 Footer056Stats Host and Desktop. Existing local worker. No human approval implied."
+    - "Windows 11 x64 Footer056Fix Desktop, Footer056 Host, existing local worker. AC-FOOTER-4 live tests passed by agent."
+    - "2026-12-21 JST, agent-operated live Windows desktop, Footer056 x64 Debug Desktop and Host, local gemma-4-E4B, balanced. No human decision recorded."
+  measurements:
+    - "AC-FOOTER-3/5/6 fork regenerated twelve PASS, 2026-12-21 JST. Agent clicked ここから分岐 once on regenerated 12 in WinUI Footer056Regen. A new history entry opened with three distinct new message IDs. Matched source order and text, both raw measurements and all displayed metrics. Original two-line answer at 1.46 tokens/s, 79 tokens, 54.01s, normal stop. Same 7 plus 5 question and regenerated 12 at 1.56 tokens/s, 70 tokens, 44.87s, normal stop. Reopened source then new fork via sidebar. Source unchanged and fork matched its initial snapshot including IDs. Both footers visible together, no errors or new generation."
+    - "AC-FOOTER-5/6 full restart after regenerated twelve PASS, 2026-12-21 JST. Agent recorded the WinUI chat, checked zero active chats with LocalApiClient, requested scoped Worker and Host shutdown, and closed Desktop via Alt+F4. Verified exits including managed model. Start-Process relaunched Footer056Regen Host and Desktop and Rag054e Worker with saved profile. All process IDs changed, Gemma 4 E4B visible. Reopened original test chat via WinUI history. Same three message IDs, order, text, raw measurements and visible statistics. Original two-line reply 1.46 tokens/s, 79 tokens, 54.01s, normal stop. Same 7 plus 5 question and regenerated 12 at 1.56 tokens/s, 70 tokens, 44.87s, normal stop. Both footers visible together. No errors, duplicates or new generation."
+    - "AC-FOOTER-5/6 regenerate twelve PASS, 2026-12-21 JST. Agent used WinUI pencil on 12 and clicked ここから再生成 in the post-removal test chat on Footer056Regen. Same 7 plus 5 question and ID. Distinct new reply ID, exactly 12 with 1.56 tokens/s, 70 tokens, 44.87s, normal stop. Original two-line reply, ID and metrics unchanged (1.46 tokens/s, 79 tokens, 54.01s, normal stop). Switched to branch and reopened original from history. All three messages, IDs, order and metrics matched the regenerated chat. Both footers visible together, no error."
+    - "AC-FOOTER-5/6 full restart after new question PASS, 2026-12-21 JST. Agent recorded three messages and both footers in WinUI. Confirmed inactive chats, shut down Worker, its managed runtime, Host and Desktop. Verified exits and used Start-Process with same Footer056Regen Desktop and Host, Rag054e Worker and saved profile. All process IDs changed and Gemma 4 E4B was loaded. Reopened original test chat from history. Unchanged message IDs, order, content and raw measurements. Two-line answer retained 1.46 tokens/s, 79 tokens, 54.01s, stop. The new 7 plus 5 question and reply 12 retained, reply showed 0.20 tokens/s, 3 tokens, 15.24s, stop. Both footers visible together. No errors, duplication, restored deleted question or new generation."
+    - "AC-FOOTER-5/6 new question after removal PASS, 2026-12-21 JST. Agent used WinUI Send once in the existing test chat with a single retained reply on Footer056Regen. Asked 7 plus 5 in Japanese, digits only. Received exactly 12 with a new ID, 0.20 tokens/s, 3 tokens, 15.24s, normal stop. Original two-line reply, ID, raw measurements and all chips unchanged during and after generation (1.46 tokens/s, 79 tokens, 54.01s, normal stop). Switched to another test chat and reopened from history. Both replies and respective metrics matched, only the new question present, no error. No deletion or regeneration."
+    - "AC-FOOTER-6 full restart after missing question PASS, 2026-12-21 JST. Agent reproduced REGENERATION_QUESTION_MISSING from the remaining answer in WinUI. Confirmed zero active chats, signalled normal Worker and Host shutdown, observed managed runtime exit and both error messages still on screen, then closed Desktop via Alt+F4. Verified all exited. Start-Process relaunched Footer056Regen Host and Desktop and Rag054e Worker using the existing profile. New process IDs including the managed model. Endpoint initially unavailable, then Desktop connected and showed Gemma 4 E4B. Reopened the original chat from history. Both the status warning and red error cleared and stayed absent. Zero questions and one two-line answer, same ID, body, raw measurements and all chips before error, during error and after restart (1.46 tokens/s, 79 tokens, 54.01s, normal stop). No new answer or deletion."
+    - "AC-FOOTER-6 desktop restart after missing question PASS, 2026-12-21 JST. Agent observed the missing-question status text and red REGENERATION_QUESTION_MISSING in WinUI before closing Footer056Regen with Alt+F4, verified exit and launched the same Desktop in a new process. Host and Worker left running. Reopened the original test chat from history. Both error displays cleared and remained absent after load. Zero questions and one unchanged two-line reply with identical ID, raw measurements and all four metrics (1.46 tokens/s, 79 tokens, 54.01s, normal stop). No regeneration or deletion."
+    - "AC-FOOTER-6 WinUI missing question PASS, 2026-12-21 JST. Agent opened the remaining answer pencil in the existing trash-button test chat on Footer056Regen and clicked ここから再生成 once. Saw REGENERATION_QUESTION_MISSING with この回答の直前に質問がありません。質問を入力して送信してください。 in status and red error text. Closed the retained edit menu via Escape. Zero questions, one unchanged two-line answer, same ID, raw measurements, 1.46 tokens/s, 79 tokens, 54.01s, normal stop. No replacement answer. Human decision pending."
+    - "AC-FOOTER-5 full restart history PASS, 2026-12-21 JST. Get-Process confirmed the same restarted Footer056Regen Desktop, Host, Rag054e Worker and managed model from the AC-FOOTER-6 full restart. Opened four existing test chats from WinUI history. Source fork and nested fork have distinct answer IDs, identical text and raw measurements, 2.97 tokens/s, 80 tokens, 26.97s. Other fork after removal 1.94 tokens/s, 73 tokens, 37.71s. Original after UI trash 1.46 tokens/s, 79 tokens, 54.01s, both lines intact. Each had zero questions, one answer and normal stop. All four metrics matched prior records. No regeneration, deletion or new fork. Agent observation only."
+    - "AC-FOOTER-6 full restart PASS, 2026-12-21 JST. Windows x64 Footer056Regen Desktop and Host, Rag054e Worker. Captured question-side regeneration in WinUI. Client preflight confirmed idle. Sent scoped console shutdown to Worker then Host, confirmed managed runtime exit, closed Desktop via Alt+F4. Verified all exited. Start-Process with same builds and existing Worker launch profile. Initial endpoint unavailable during startup, then Host connected and new Worker reported the same saved Gemma 4 E4B loaded. All three process IDs changed. Opened test chat from WinUI history. One identical user question and one identical reply, same IDs, raw measurements and all chips unchanged at 1.67 tokens/s, 71 tokens, 42.53s, normal stop. No new generation. Agent observation only."
+    - "AC-FOOTER-6 question-side desktop restart PASS, 2026-12-21 JST. Recorded the completed question-side regeneration on Footer056Regen in WinUI, closed the idle Desktop with Alt+F4, verified exit, launched same executable in a new process and opened the test chat from history. One identical question and one identical answer with unchanged IDs. All four values matched before and after: 1.67 tokens/s, 71 tokens, 42.53s, normal stop. Host and Worker stayed running. Agent observation only."
+    - "AC-FOOTER-6 question-side WinUI PASS, 2026-12-21 JST. Footer056Regen, local Gemma 4 E4B, proofreading enabled. Clicked the user row pencil and ここから再生成. Same question ID and complete text exactly once before, during and after. Old answer absent during generation. One new answer ID on completion, exactly 編集後の確認 without JSON or commentary. 1.67 tokens/s, 71 tokens, 42.53s, normal stop. Agent observation only."
+    - "AC-FOOTER-6 live PASS, 2026-12-21 JST. Agent operated Windows 11 x64 Footer056Regen, local Gemma 4 E4B balanced, proofreading agent still enabled. Closed idle Desktop via Alt+F4. Typed Client checked no active chat. Stopped only verified Footer056Stats Host, started tested Host via Start-Process. Initial readiness timeout resolved, both updated processes verified, original Worker retained. Reopened same JSON answer in WinUI. Pencil regeneration twice, both exactly 編集後の確認 without JSON, distinct IDs and one question. Typed Run input now matched displayed question. First 0.90 tokens/s, 71 tokens, 78.48s, stop. Repeat from short reply 0.31 tokens/s, 4 tokens, 13.01s, stop. Restarted Desktop again and opened history. Same latest ID, text and all four metrics. No human approval implied."
+    - "AC-FOOTER-4/5 Desktop restarts after edit and regeneration PASS, 2026-12-21 JST. Agent used the WinUI controls in a new test chat on Footer056Stats. Baseline 0.26 tokens/s, 3 tokens, 11.44s. Edited the user prompt and branched, observed 2.75 tokens/s, 61 tokens, 22.16s, normal stop. Regenerated via the assistant menu, observed 1.96 tokens/s, 129 tokens, 65.79s, normal stop. Each action produced a distinct answer ID. After each completed run, closed the desktop via Alt+F4, verified exit and launched the same build in a new process. Reopened from history each time. Edited prompt, corresponding answer ID, body, raw metrics and four displayed fields matched the pre-restart snapshot. Speed and duration matched calculations from UI values. Host and worker kept running. Separate observation outside statistics checks - regenerated text was proofreading JSON instead of the requested short phrase, already visible before restart. Cause unverified."
+    - "AC-FOOTER-5 Desktop restart with nested fork PASS, 2026-12-21 JST. Opened source and existing nested fork from history in Footer056Stats. Closed the idle desktop via Alt+F4, verified exit and launched the same build in a new process. Reopened the nested fork from history. Answer text and all four displayed metrics matched the source and pre-restart fork (2.97 tokens/s, 80 tokens, 26.97s, 正常終了). Host and worker kept running. UI verification only."
+    - "AC-FOOTER-5 Desktop restart after WinUI trash PASS, 2026-12-21 JST. Closed idle Footer056Stats via Alt+F4, verified previous process exited, started the same executable in a new process and opened the original test chat from history. Question still absent, two-line answer intact. All four values matched before and after restart (1.46 tokens/s, 79 tokens, 54.01s, 正常終了). Host and worker kept running. UI verification only."
+    - "AC-FOOTER-5 WinUI trash-button verification PASS on Footer056Stats. Used visible chat controls only. Clicked trash on the test question and confirmed Delete. Observed success status, question gone and both lines of the answer intact. 1.46 tokens/s, 79 tokens, 54.01s and 正常終了 matched before, after and after switching away and reopening via history. No human approval recorded."
+    - "AC-FOOTER-5 live removal PASS on Footer056Stats. Per request, LocalApiClient.ChangeMessagesAsync removed one test question with exact chat version and message ID. GetChatAsync returned one unchanged reply instead of two messages, previous branch preserved. Same generation record values before and after (73 tokens, 37708.6095 ms, stop). Reopened via Windows history and verified 1.94 tokens/s, 73 tokens, 37.71s and 正常終了. No human decision recorded."
+    - "Agent verified AC-FOOTER-5 in live chat. Restored statistics after legacy removal, then forked the retained answer in WinUI. Both matched pre-removal values and API reread. Prior results below refer to earlier builds."
+    - "Agent operated Footer056Fix on Windows 11 x64. See correction.test_results. Prior observations below on Footer056 pre-fix. Human sign-off pending."
+    - "AC-FOOTER-1 PASS. New test chat opened via history. LocalApiClient.GetChatAsync and GetChatRunContextAsync compared with WinUI. 79 tokens / 54012.2887 ms displayed as 54.01s, 1.46 tokens/s, stop shown as 正常終了. Lightbulb explained measured time and missing values."
+    - "AC-FOOTER-2 PASS for actions. Both roles copied and pasted with Ctrl+V. Assistant text preserved two lines with no labels, undo cleared test paste. Copy stayed available during generation while fork/edit/remove disabled. Pencil edit produced new response (6 tokens, 8.92s, 0.67 tokens/s). Regenerate returned different text (80 tokens / 26974.1693 ms, 26.97s, 2.97 tokens/s, stop). Model did not follow the exact wording on regeneration."
+    - "AC-FOOTER-3 live fork PASS. New history entry included question and reply. Cloned reply showed missing statistics as specified. Reopened source via history, both messages and original statistics retained. Removal cancel PASS, both messages retained. Live removal PASS after explicit authorization. Removed only test question. Active count 2 to 1, identical following answer, cloned metrics absent, prior branches retained, source unchanged at version 2."
+    - "Isolated regression PASS 1/1. dotnet test tests/AiOrchestration.Integration.Tests -c Debug --no-build --no-restore -m:1 -v:normal -p:BaseOutputPath=bin/Footer056/ -p:DefaultItemExcludesInProjectFolder=bin/** --filter FullyQualifiedName~MessageActionsKeepSourceHistoryAndRejectStaleOrUnrelatedTargets. Verified prefix-only fork and persisted original branch after middle removal."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+regeneration_fix:
+  request: "human_rejection UX-056-3. User requests correction and live restart verification after internal proofreading JSON appeared on regeneration. Footer056Stats passed assistant text to the Run, omitting the actual edited request."
+  previous_handoff: "Test to human AC-FOOTER-1..5. Prior evidence retained."
+  transitions:
+    - "Validate selection and version. User -> retain through selected question. Assistant -> retain through immediately preceding visible user on source branch, including old regenerated answers with off-branch parent. Other predecessor -> 422 without changes."
+    - "Local Host writes branch and Run referencing that question atomically. Search, planner and publisher use the same input. UI switches on acceptance. Repeated regeneration uses the same question. Replay returns original response. Stale or rejected attempts do not write. Cancellation and restart use existing durable records."
+  risks: "Local model wording can vary. Verify actual UI output with adviser enabled. No rewrite of legacy history, migration, or API shape change."
+  implementation:
+    revision: "944259d plus 055/056 worktree. Windows x64 Debug Footer056Regen. ChatConversation.cs 7054144, ConversationService.cs 0e70f48, ChatViewModel.cs 6652862."
+    changed: [ChatConversation.cs, ConversationService.cs, ChatViewModel.cs, ConversationTests.cs, LocalHostConversationApiTests.cs, OrchestrationWorkerGenerationTests.cs, ChatViewModelTests.cs]
+    docs: "All six documentation.affected_docs updated. Reuse existing DTOs and transactions. No new schema, model, provider or dependency."
+    commands:
+      - "dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -v:q"
+      - "dotnet test tests/AiOrchestration.Integration.Tests  -c Debug --no-restore -m:1 -v:minimal -p:BaseOutputPath=bin/Footer056Regen/ '-p:DefaultItemExcludesInProjectFolder=bin/**' --filter \"FullyQualifiedName~RegenerationUsesEditedQuestion\""
+      - "dotnet build AIOrchestrationWindowsApp.slnx  -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Regen/ '-p:DefaultItemExcludesInProjectFolder=bin/**'"
+      - "dotnet test AIOrchestrationWindowsApp.slnx --no-build  -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Regen/ '-p:DefaultItemExcludesInProjectFolder=bin/**' --filter \"FullyQualifiedName~Regenerat|FullyQualifiedName~RetainedRepliesKeepGeneration|FullyQualifiedName~ConversationTests|FullyQualifiedName~MessageActionsKeep\""
+      - "git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check"
+    result: "Restore PASS. Regression failed before fix, expected question ID got legacy answer ID. Build PASS 0 warnings/errors and targeted tests 15/15 passed after fix (Desktop 2, Domain 8, Integration 5). No project or lock change. Diff check passed. Legacy edit also derives the visible predecessor."
+  review: "PASS on 7054144/0e70f48/6652862 after a separate inspection. Verified source selection checks precede input resolution, branch is delimited at the visible user, RAG, planner and answer parent share the same request, old rows and metrics are unchanged, orphan rejection precedes mutation, optimistic save and idempotency remain in Host. Reviewed both service entry points and UI success/error paths, project boundaries and six docs. No open findings. Get-FileHash confirmed bundled Host Domain/Application DLLs match tested DLLs."
+  test_command: "dotnet test AIOrchestrationWindowsApp.slnx --no-build  -c Debug --no-restore -m:1 -v:q -p:BaseOutputPath=bin/Footer056Regen/ '-p:DefaultItemExcludesInProjectFolder=bin/**'"
+  test: "Test role 2026-12-21 JST x64 Windows Footer056Regen. PASS 565 (19 Application, 12 CLI, 1 Contract, 114 Desktop, 28 Domain, 390 Integration, 1 Security), 0 failed, 18 opt-in skipped. Includes API recovery, stale version and replay, legacy JSON request and orphan, repeated user and assistant branches, cancellation and authentication. Full install/migration fault injection not applicable to unchanged packaging and schema. Visual accessibility sign-off stays open. Read-only typed client preflight confirmed the old live JSON Run referenced a different message from the visible user."
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [UX-056-3, AC-FOOTER-6]
+  unresolved: [T-FOOTER-HUMAN]
+  first_next_action: "AC-FOOTER-6 verified in WinUI twice and after restart. Human visual and accessibility review and final decision pending."
+progress_reporting:
+  current: "AC-FOOTER-5 and 6 verified in WinUI. Full Desktop, Host and Worker restart checked for forks, removal, question-side regeneration, missing-question error recovery and a new question after removal. Full Desktop, Host and Worker restart also verified after answer-side regeneration. Human visual and accessibility review and final decision pending."

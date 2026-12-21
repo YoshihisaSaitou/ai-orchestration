@@ -11,6 +11,24 @@ namespace AiOrchestration.Desktop.Tests;
 public sealed class ChatViewModelTests
 {
     [Fact]
+    public void AnswerStatisticsUseOnlyValidAttemptDataAndNeverInferEos()
+    {
+        var answer = new ChatMessageItemViewModel("m", "b", "assistant", "AI", "本文", null, new(1588, 191800, "eos"));
+        Assert.Equal("8.28 トークン/秒", answer.Speed);
+        Assert.Equal("1588 トークン", answer.Tokens);
+        Assert.Equal("191.80s", answer.Duration);
+        Assert.Equal("停止理由: EOSトークン検出", answer.StopReason);
+        var empty = answer with { Generation = null };
+        Assert.Equal("— トークン", empty.Tokens);
+        Assert.Equal("— s", empty.Duration);
+        Assert.Equal("停止理由: —", empty.StopReason);
+        var zero = answer with { Generation = new(42, 0, "stop") };
+        Assert.Equal("— トークン/秒", zero.Speed);
+        Assert.Equal("停止理由: 正常終了", zero.StopReason);
+        Assert.False((answer with { Role = "user" }).IsAnswer);
+    }
+
+    [Fact]
     public async Task RejectedHistoryCredentialLeavesConnectionAvailableForRetry()
     {
         var rejected = new FakeLocalApiClient
@@ -409,8 +427,10 @@ public sealed class ChatViewModelTests
         Assert.Equal("CHAT_VERSION_CONFLICT", viewModel.ErrorCode);
     }
 
-    [Fact]
-    public async Task RegenerateStartsNewBranchBeforeSelectedMessageAndKeepsSourceSnapshot()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task RegenerateKeepsQuestionAndSourceSnapshot(int selected)
     {
         var client = new FakeLocalApiClient
         {
@@ -420,12 +440,12 @@ public sealed class ChatViewModelTests
         await using var viewModel = CreateViewModel(client);
         await ConnectAndLoadAsync(viewModel);
         var sourceMessages = viewModel.Messages.ToArray();
-        viewModel.SelectedMessage = sourceMessages[1];
+        viewModel.SelectedMessage = sourceMessages[selected];
 
         await viewModel.RegenerateMessageCommand.ExecuteAsync();
         await viewModel.CurrentStreamTask;
 
-        Assert.Equal("msg_assistant", client.LastRegenerateRequest?.ExpectedMessageId);
+        Assert.Equal(sourceMessages[selected].Id, client.LastRegenerateRequest?.ExpectedMessageId);
         Assert.Equal("brn_base", client.LastRegenerateRequest?.TargetBranchId);
         Assert.Equal("spv_1", client.LastRegenerateRequest?.SystemPromptVersionId);
         Assert.Equal(["Original question", "Original answer"], sourceMessages.Select(item => item.Content));
@@ -1268,6 +1288,9 @@ public sealed class ChatViewModelTests
 
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
+        public Task<LocalApiResponse<MessageActionResultV1>> ChangeMessagesAsync(string chatId, long version,
+            string messageId, bool fork, string key, CancellationToken token) => throw new NotSupportedException();
+
         public (string Id, long Version)? LastChatChange { get; private set; }
         public LocalApiException? ChatChangeException { get; init; }
 

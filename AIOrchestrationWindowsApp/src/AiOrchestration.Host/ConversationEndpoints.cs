@@ -35,9 +35,22 @@ public static class ConversationEndpoints
         app.MapPatch("/api/v1/chats/{chatId}", MoveChatAsync);
         app.MapPost("/api/v1/chats/{chatId}/system-prompts", AddSystemPromptAsync);
         app.MapPost("/api/v1/chats/{chatId}/messages", AppendMessageAsync);
+        MapMessageAction(app, "forks", fork: true);
+        MapMessageAction(app, "message-removals", fork: false);
         app.MapPost("/api/v1/messages/{messageId}/edits", EditMessageAsync);
         app.MapPost("/api/v1/messages/{messageId}/regenerations", RegenerateMessageAsync);
     }
+
+    private static void MapMessageAction(WebApplication app, string path, bool fork) =>
+        app.MapPost("/api/v1/chats/{chatId}/" + path, async (HttpContext context, string chatId,
+            MessageActionRequestV1 request, ConversationService service, IdempotencyExecutor idempotency) =>
+        {
+            var version = ReadIfMatch(context);
+            var chat = await service.GetChatAsync(chatId, context.RequestAborted);
+            return await idempotency.ExecuteAsync(context, chat.ProjectId, request, fork ? 201 : 200,
+                token => service.ChangeMessagesAsync(chatId, version, request.MessageId, fork, token),
+                result => result.Version);
+        });
 
     private static Task<IResult> CreateProjectAsync(
         HttpContext context,

@@ -35,6 +35,8 @@ public interface IConversationRepository
 
     Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken);
 
+    Task SaveMessageActionAsync(string sourceChatId, long version, ChatConversation result, CancellationToken token);
+
     Task<ChatConversation?> GetChatAsync(
         string projectId,
         string chatId,

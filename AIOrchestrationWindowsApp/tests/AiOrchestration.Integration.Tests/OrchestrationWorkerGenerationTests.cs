@@ -388,7 +388,10 @@ public sealed class OrchestrationWorkerGenerationTests
         var history = (await client.GetChatAsync(chat.Value.Id)).Value;
         var replies = history.ActiveConversation.Where(m => m.Role == "assistant").ToArray();
         if (judgeDecision == "accepted")
+        {
             Assert.Equal("9 / 3 = 3", Assert.Single(replies).Content);
+            Assert.True(replies[0].Generation is { OutputTokens: 3, ElapsedMs: >= 0, FinishReason: "stop" });
+        }
         else
             Assert.Empty(replies);
 
@@ -434,7 +437,14 @@ public sealed class OrchestrationWorkerGenerationTests
         await CheckRunAsync(false, false, false, "日次保存は7世代です。 [1]", "completed", true, remove: true);
     }
 
-    private static async Task CheckRunAsync(bool planner, bool critic, bool judge, string answer, string expected, bool rag = false, bool remove = false)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RetainedRepliesKeepGenerationAfterForkRemovalAndUpgrade(bool judge) =>
+        CheckRunAsync(false, false, judge, "9 / 3 = 3", "completed", checkCopies: true);
+
+    private static async Task CheckRunAsync(bool planner, bool critic, bool judge, string answer, string expected,
+        bool rag = false, bool remove = false, bool checkCopies = false)
     {
         using var files = new TemporaryHostFiles();
         var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
@@ -545,7 +555,7 @@ public sealed class OrchestrationWorkerGenerationTests
                 pragma user_version = 17;
                 """;
             await command.ExecuteNonQueryAsync();
-            Assert.Equal(21, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+            Assert.Equal(22, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
             command.CommandText = """
                 select count(*) from app_verification_batches b
                 join app_critic_reviews cr on cr.id = b.source_critic_review_id
@@ -563,6 +573,8 @@ public sealed class OrchestrationWorkerGenerationTests
         Assert.Equal(!critic, run.SkippedRoles?.Contains("Critic") == true);
         Assert.Equal(!judge, run.SkippedRoles?.Contains("Judge") == true);
         var replies = (await api.GetChatAsync(chat.Id)).Value.ActiveConversation.Where(m => m.Role == "assistant");
+        if (expected == "completed")
+            Assert.True(Assert.Single(replies).Generation is { OutputTokens: 3, ElapsedMs: >= 0, FinishReason: "stop" });
         if (remove)
             Assert.Equal(Application.Rag.RagEvidence.Unknown, Assert.Single(replies).Content);
         else if (rag)
@@ -578,7 +590,86 @@ public sealed class OrchestrationWorkerGenerationTests
         }
         else if (expected == "completed") Assert.Equal(answer, Assert.Single(replies).Content);
         else Assert.Empty(replies);
+        if (checkCopies) await CheckRetainedRepliesAsync(api, chat.Id, files.ConnectionString);
         await host.StopAsync();
+    }
+
+    private static async Task CheckRetainedRepliesAsync(LocalApiClient api, string chatId, string connectionString)
+    {
+        var source = (await api.GetChatAsync(chatId)).Value;
+        var answer = source.ActiveConversation.Last();
+        Assert.NotNull(answer.Generation);
+        Assert.Null(source.ActiveConversation.First().Generation);
+
+        async Task<ChatResponseV1> Change(ChatResponseV1 chat, bool fork, string key)
+        {
+            var target = fork ? chat.ActiveConversation.Last() : chat.ActiveConversation.First();
+            var result = (await api.ChangeMessagesAsync(chat.Id, chat.Version, target.Id, fork, key, default)).Value;
+            var changed = (await api.GetChatAsync(result.ChatId)).Value;
+            var copy = changed.ActiveConversation.Last();
+            Assert.NotEqual(chat.ActiveConversation.Last().Id, copy.Id);
+            Assert.Equal(answer.Content, copy.Content);
+            Assert.Equal(answer.Generation, copy.Generation);
+            return changed;
+        }
+
+        var fork = await Change(source, true, "copy");
+        Assert.Empty(await api.ReadModelHistoryAsync(fork.Id, default));
+        var removed = await Change(fork, false, "remove-in-copy");
+        Assert.Single(removed.ActiveConversation);
+        var orphan = await Assert.ThrowsAsync<LocalApiException>(() => api.RegenerateMessageAsync(
+            removed.ActiveConversation.Single().Id, removed.Version, "no-question"));
+        Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, orphan.StatusCode);
+        Assert.Equal("REGENERATION_QUESTION_MISSING", orphan.Error.Code);
+        Assert.Equal(removed.Version, (await api.GetChatAsync(removed.Id)).Version);
+        Assert.Empty(await api.ReadModelHistoryAsync(removed.Id, default));
+        var nested = await Change(removed, true, "copy-again");
+        var direct = await Change(source, false, "remove-in-original");
+        var missing = await Change(direct, true, "expired-fork");
+        using (var repository = new SqliteConversationRepository(connectionString))
+        {
+            var editable = (await repository.GetChatAsync(source.ProjectId, nested.Id, default))!;
+            editable.EditMessage(nested.ActiveConversation.Single().Id, "cbr_test", "msg_edited", "edited", [], DateTimeOffset.UtcNow);
+            Assert.Null(Assert.Single(editable.GetConversation(editable.ActiveBranchId)).Generation);
+        }
+
+        // Simulate an old database with no source table and one expired fork record.
+        await using var db = new SqliteConnection(connectionString);
+        await db.OpenAsync();
+        await using var sql = db.CreateCommand();
+        sql.CommandText = "select count(*) from app_message_generation_sources where source_message_id = @original";
+        sql.Parameters.AddWithValue("@original", answer.Id);
+        Assert.Equal(5L, await sql.ExecuteScalarAsync());
+        sql.CommandText = SqliteConversationRepositoryTests.RemoveGenerationSourcesMigration + """
+            delete from ops_idempotency_records where idempotency_key = 'expired-fork';
+            """;
+        await sql.ExecuteNonQueryAsync();
+        Assert.Equal(22, (await SqliteSchema.InitializeAsync(connectionString)).UserVersion);
+        Assert.Equal("ok", (await SqliteSchema.InitializeAsync(connectionString)).IntegrityResult);
+        sql.CommandText = "pragma foreign_key_check";
+        Assert.Null(await sql.ExecuteScalarAsync());
+        using var reopened = new SqliteConversationRepository(connectionString);
+        foreach (var item in new[] { removed, nested, direct, missing })
+        {
+            var saved = (await reopened.GetChatAsync(source.ProjectId, item.Id, default))!;
+            var reply = Assert.Single(saved.GetConversation(saved.ActiveBranchId));
+            if (item.Id == missing.Id) Assert.Null(reply.Generation);
+            else
+            {
+                Assert.Equal(answer.Id, reply.Generation?.SourceMessageId);
+                Assert.Equal(answer.Generation, (await api.GetChatAsync(item.Id)).Value.ActiveConversation.Single().Generation);
+            }
+        }
+
+        // A second candidate at the exact same instant must not be chosen by row order.
+        sql.CommandText = SqliteConversationRepositoryTests.RemoveGenerationSourcesMigration + """
+            insert into app_messages(id, chat_id, branch_id, parent_message_id, role, public_content, classification, created_at)
+            select 'msg_ambiguous', chat_id, branch_id, parent_message_id, role, public_content, classification, created_at
+            from app_messages where id = @original;
+            """;
+        await sql.ExecuteNonQueryAsync();
+        await SqliteSchema.InitializeAsync(connectionString);
+        Assert.Null((await api.GetChatAsync(nested.Id)).Value.ActiveConversation.Single().Generation);
     }
 
     [Fact]
@@ -645,7 +736,7 @@ public sealed class OrchestrationWorkerGenerationTests
             pragma user_version = 19;
             """;
         await command.ExecuteNonQueryAsync();
-        Assert.Equal(21, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+        Assert.Equal(22, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
         Assert.Equal("worker", Assert.Single(Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default)).Models).Role);
     }
 

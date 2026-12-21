@@ -288,7 +288,7 @@ Unique `(chat_id, version_number)`。既存Versionは更新せず、Runは使用
 | `project_id` | varchar(40) | Denormalized scope |
 | `chat_id` | varchar(40) | Chat |
 | `chat_branch_id` | varchar(40) | Conversation Branch snapshot |
-| `request_message_id` | varchar(40) | Trigger message |
+| `request_message_id` | varchar(40) | 依頼発言。再生成時は分岐点となる質問のIDを保存し、公開回答の親にも使う。旧版の行は変更しない |
 | `system_prompt_version_id` | varchar(40) null | Applied System Prompt Version |
 | `reasoning_mode` | varchar(20) | `model_default`, `enabled`, `disabled` |
 | `state` | varchar(30) | Current state |
@@ -1085,6 +1085,10 @@ Indexは実Queryと`EXPLAIN QUERY PLAN`結果に基づいて変更する。全JS
 - [Operations and maintenance](operations-and-maintenance-guide.md)
 
 Judge 判定は `app_judge_results` に Run ごとに1件保存する。採用時は元の依頼を親とする assistant メッセージ、Chat 版、判定、Run と work の終端、Event と Outbox を同一トランザクションで保存する。
+
+FR-CHT-019では公開回答と同じチャット、ブランチ、親発言、公開時刻に対応する完了Runから、`app_answer_candidates.source_attempt_id` で生成試行の使用量・開始終了時刻・停止理由を読む。Judge使用時は公開メッセージIDも照合する。移行022で `app_message_generation_sources` を追加する。複製した回答の message_id（主キー）と元の公開回答の source_message_id はいずれも app_messages への外部キー。分岐・1件除外はHostの書込トランザクション内で元Chatの版、所有先、有効状態、非終端Run不在を再確認し、新しい会話または分岐・発言と同時に対応を保存する。元の発言と実行記録は更新しない。参照は同じProjectの同一本文・分類のAI回答に限り、編集した回答には付けない。
+
+移行時は旧版の削除元ブランチまたは完了した分岐操作の記録からたどれる範囲に限り、作成時刻・本文・分類が完全一致する元回答を一意に確認できた場合だけ対応を補う。記録が失われた場合や候補が複数ある場合は補わない。
 
 
 ### 保存済みモデルとチャット管理（AO-LIBRARY-CHAT-009）

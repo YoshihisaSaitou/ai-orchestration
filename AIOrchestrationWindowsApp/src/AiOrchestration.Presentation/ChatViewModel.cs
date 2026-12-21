@@ -382,6 +382,9 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         private set => SetProperty(ref _statusMessage, value);
     }
 
+    public void ReportCopyResult(bool copied) =>
+        StatusMessage = copied ? "本文をコピーしました。" : "コピーできませんでした。もう一度お試しください。";
+
     public string ErrorCode
     {
         get => _errorCode;
@@ -1013,7 +1016,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
                 }
 
                 Messages.Clear();
-                foreach (var message in source.Take(targetIndex))
+                foreach (var message in source.Take(target.IsAnswer ? targetIndex : targetIndex + 1))
                 {
                     Messages.Add(message);
                 }
@@ -1311,7 +1314,8 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
                 message.Role,
                 DisplayRole(message.Role),
                 message.Content,
-                message.ReplacesMessageId));
+                message.ReplacesMessageId,
+                message.Generation));
         }
     }
 
@@ -1527,9 +1531,25 @@ public sealed record ChatMessageItemViewModel(
     string Role,
     string DisplayRole,
     string Content,
-    string? ReplacesMessageId)
+    string? ReplacesMessageId,
+    MessageGenerationV1? Generation = null)
 {
     public bool IsEditable => Role is "user" or "assistant";
+    public bool IsAnswer => Role == "assistant";
+    private double? Seconds => Generation?.ElapsedMs is > 0 and < double.PositiveInfinity ? Generation.ElapsedMs / 1000 : null;
+    public string Speed => Seconds is > 0 && Generation?.OutputTokens is >= 0
+        ? FormattableString.Invariant($"{Generation.OutputTokens.Value / Seconds.Value:F2} トークン/秒") : "— トークン/秒";
+    public string Tokens => Generation?.OutputTokens is >= 0 ? $"{Generation.OutputTokens} トークン" : "— トークン";
+    public string Duration => Seconds is { } seconds ? FormattableString.Invariant($"{seconds:F2}s") : "— s";
+    public string StopReason => "停止理由: " + (Generation?.FinishReason switch
+    {
+        "eos" or "eos_token" => "EOSトークン検出",
+        "stop" => "正常終了",
+        "length" => "トークン上限",
+        "content_filter" => "フィルター",
+        "tool_calls" => "ツール呼び出し",
+        _ => "—"
+    });
 }
 
 public sealed record SystemPromptVersionItemViewModel(

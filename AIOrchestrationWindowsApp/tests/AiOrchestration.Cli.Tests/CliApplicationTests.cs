@@ -311,6 +311,9 @@ public sealed class CliApplicationTests
 
     private sealed class FakeLocalApiClient : ILocalApiClient
     {
+        public Task<LocalApiResponse<MessageActionResultV1>> ChangeMessagesAsync(string chatId, long version,
+            string messageId, bool fork, string key, CancellationToken token) => throw new NotSupportedException();
+
         public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) => throw new NotSupportedException();
         public Task<LocalApiResponse<bool>> MoveChatsAsync(string projectId, MoveChatsRequestV1 request, string key, CancellationToken token) => throw new NotSupportedException();
 

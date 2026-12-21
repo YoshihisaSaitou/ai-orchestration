@@ -48,6 +48,38 @@ public sealed class ConversationTests
         Assert.Equal(2, chat.Messages.Count);
     }
 
+    [Theory]
+    [InlineData("msg_q")]
+    [InlineData("msg_a")]
+    public void RegenerationRetainsSelectedQuestionOnceEvenOnRepeat(string target)
+    {
+        var chat = CreateChat();
+        chat.AddMessage("msg_q", MessageRole.User, "question", "internal", [], Now);
+        chat.AddMessage("msg_a", MessageRole.Assistant, "first answer", "internal", [], Now.AddSeconds(1));
+        chat.AddMessage("msg_later", MessageRole.User, "later", "internal", [], Now.AddSeconds(2));
+        var branch = chat.RegenerateFrom(target, "cbr_retry", Now.AddSeconds(3));
+        Assert.Equal("msg_q", Assert.Single(chat.GetConversation(branch)).Id);
+        var answer = chat.AddMessage("msg_retry", MessageRole.Assistant, "new", "internal", [], Now.AddSeconds(4));
+        Assert.Equal("msg_q", answer.ParentMessageId);
+        var next = chat.RegenerateFrom(answer.Id, "cbr_repeat", Now.AddSeconds(5));
+        Assert.Equal("msg_q", Assert.Single(chat.GetConversation(next)).Id);
+        Assert.Equal(["msg_q", "msg_a", "msg_later"], chat.GetConversation("cbr_initial").Select(m => m.Id));
+    }
+
+    [Fact]
+    public void RegenerationCannotSubstituteAnEarlierQuestionForAMissingOne()
+    {
+        var chat = CreateChat();
+        chat.AddMessage("msg_q", MessageRole.User, "unrelated", "internal", [], Now);
+        chat.AddMessage("msg_a", MessageRole.Assistant, "first", "internal", [], Now.AddSeconds(1));
+        chat.AddMessage("msg_orphan", MessageRole.Assistant, "orphan", "internal", [], Now.AddSeconds(2));
+        var version = chat.Version;
+        var error = Assert.Throws<DomainException>(() => chat.RegenerateFrom("msg_orphan", "cbr_retry", Now.AddSeconds(3)));
+        Assert.Equal("REGENERATION_QUESTION_MISSING", error.Code);
+        Assert.Equal(version, chat.Version);
+        Assert.Single(chat.Branches);
+    }
+
     [Fact]
     public void SystemPromptVersionsAreAppendOnlyAndMonotonic()
     {

@@ -191,7 +191,7 @@ public sealed class ChatConversation
         DateTimeOffset createdAt)
     {
         var target = GetEditableMessage(targetMessageId);
-        var branch = CreateDerivedBranch(newBranchId, target, BranchReason.Edit, createdAt);
+        var branch = CreateDerivedBranch(newBranchId, target.BranchId, PreviousMessage(target)?.Id, BranchReason.Edit, createdAt);
         foreach (var attachment in attachments)
         {
             attachment.Validate();
@@ -200,7 +200,7 @@ public sealed class ChatConversation
         var replacement = CreateMessage(
             replacementMessageId,
             branch.Id,
-            target.ParentMessageId,
+            branch.BranchPointMessageId,
             target.Id,
             target.Role,
             replacementContent,
@@ -213,10 +213,65 @@ public sealed class ChatConversation
         return new EditMessageResult(branch.Id, replacement.Id);
     }
 
+    public ChatConversation ForkThrough(string messageId, DateTimeOffset now, Func<string, string> newId)
+    {
+        var (messages, index) = ActiveTarget(messageId);
+        var title = Title.Length <= 295 ? Title : Title[..(char.IsHighSurrogate(Title[294]) ? 294 : 295)];
+        var fork = Create(newId("cht"), ProjectId, $"{title}（分岐）", newId("cbr"), now, ChatFolderId);
+        fork.CopyMessages(messages.Take(index + 1), null, newId);
+        return fork;
+    }
+
+    public void RemoveFromConversation(string messageId, DateTimeOffset now, Func<string, string> newId)
+    {
+        var (messages, index) = ActiveTarget(messageId);
+        var previous = index == 0 ? null : messages[index - 1].Id;
+        var branch = new ChatBranch(newId("cbr"), Id, ActiveBranchId, previous, BranchReason.Fork, now.ToUniversalTime());
+        _branches.Add(branch);
+        ActiveBranchId = branch.Id;
+        CopyMessages(messages.Skip(index + 1), previous, newId);
+        Version++;
+    }
+
+    private (List<ChatMessage> Messages, int Index) ActiveTarget(string messageId)
+    {
+        var messages = GetConversation(ActiveBranchId).ToList();
+        var index = messages.FindIndex(m => m.Id == messageId && m.Role is MessageRole.User or MessageRole.Assistant);
+        if (index < 0) throw new DomainException("MESSAGE_NOT_FOUND", "Message not in the active conversation.");
+        return (messages, index);
+    }
+
+    private void CopyMessages(IEnumerable<ChatMessage> messages, string? parent, Func<string, string> newId)
+    {
+        // Copy the original measurement, not the Run. Preserve ordering even for equal timestamps.
+        DateTimeOffset? previousTime = null;
+        foreach (var source in messages)
+        {
+            var time = source.CreatedAt;
+            if (previousTime is { } last && time <= last) time = last.AddTicks(1);
+            var copy = source with
+            {
+                Id = newId("msg"), ChatId = Id, BranchId = ActiveBranchId, ParentMessageId = parent,
+                ReplacesMessageId = null, CreatedAt = time,
+                Attachments = [.. source.Attachments.Select(a => a with { Id = newId("att") })]
+            };
+            _messages.Add(copy);
+            parent = copy.Id;
+            previousTime = time;
+        }
+    }
+
     public string RegenerateFrom(string targetMessageId, string newBranchId, DateTimeOffset createdAt)
     {
         var target = GetEditableMessage(targetMessageId);
-        var branch = CreateDerivedBranch(newBranchId, target, BranchReason.Regenerate, createdAt);
+        var question = target.Role == MessageRole.User ? target : PreviousMessage(target);
+        if (question?.Role != MessageRole.User)
+        {
+            throw new DomainException("REGENERATION_QUESTION_MISSING",
+                "この回答の直前に質問がありません。質問を入力して送信してください。");
+        }
+
+        var branch = CreateDerivedBranch(newBranchId, target.BranchId, question.Id, BranchReason.Regenerate, createdAt);
         ActiveBranchId = branch.Id;
         Version++;
         return branch.Id;
@@ -245,9 +300,16 @@ public sealed class ChatConversation
         return result;
     }
 
+    private ChatMessage? PreviousMessage(ChatMessage target)
+    {
+        // Older regenerated answers can point to the replaced answer outside the visible branch.
+        return GetConversation(target.BranchId).TakeWhile(message => message.Id != target.Id).LastOrDefault();
+    }
+
     private ChatBranch CreateDerivedBranch(
         string newBranchId,
-        ChatMessage target,
+        string parentBranchId,
+        string? branchPointMessageId,
         BranchReason reason,
         DateTimeOffset createdAt)
     {
@@ -260,8 +322,8 @@ public sealed class ChatConversation
         var branch = new ChatBranch(
             newBranchId,
             Id,
-            target.BranchId,
-            target.ParentMessageId,
+            parentBranchId,
+            branchPointMessageId,
             reason,
             createdAt.ToUniversalTime());
         _branches.Add(branch);

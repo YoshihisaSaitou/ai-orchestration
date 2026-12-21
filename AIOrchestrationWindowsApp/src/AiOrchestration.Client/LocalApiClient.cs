@@ -22,6 +22,9 @@ public sealed class LocalApiException(HttpStatusCode statusCode, ApiErrorV1 erro
 
 public interface ILocalApiClient
 {
+    Task<LocalApiResponse<MessageActionResultV1>> ChangeMessagesAsync(string chatId, long version,
+        string messageId, bool fork, string key, CancellationToken token);
+
     Task<LocalApiResponse<ProjectResponseV1>> CreateProjectAsync(
         CreateProjectRequestV1 request,
         string idempotencyKey,
@@ -229,6 +232,11 @@ public sealed partial class LocalApiClient(HttpClient httpClient, Uri baseAddres
             null,
             expectedVersion,
             cancellationToken);
+
+    public Task<LocalApiResponse<MessageActionResultV1>> ChangeMessagesAsync(string chatId, long version,
+        string messageId, bool fork, string key, CancellationToken token) =>
+        SendAsync<MessageActionResultV1>(HttpMethod.Post, $"chats/{Escape(chatId)}/{(fork ? "forks" : "message-removals")}",
+            new MessageActionRequestV1(messageId), key, version, token);
 
     public Task<LocalApiResponse<ChatResponseV1>> RenameChatAsync(string id, long version, string title, CancellationToken token) =>
         SendAsync<ChatResponseV1>(HttpMethod.Put, $"chats/{Escape(id)}/title", new CreateChatRequestV1(title), null, version, token);

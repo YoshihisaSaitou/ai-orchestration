@@ -338,6 +338,9 @@ public sealed partial class MainWindow : Window
             case nameof(ChatViewModel.SelectedPane):
                 ApplyLayout();
                 break;
+            case nameof(ChatViewModel.ActiveBranchId):
+                EditButton.Flyout.Hide();
+                break;
             case nameof(ChatViewModel.SelectedMessage):
                 EditButton.Visibility = ViewModel.SelectedMessage is null ? Visibility.Collapsed : Visibility.Visible;
                 break;
@@ -365,6 +368,7 @@ public sealed partial class MainWindow : Window
                 break;
             case nameof(ChatViewModel.ChatId):
                 _ = RoleSummary.RefreshAsync(ViewModel.ChatId);
+                SelectActiveTreeNode();
                 SelectActiveHistoryItem();
                 CreateFlyout.Hide();
                 IdFlyout.Hide();

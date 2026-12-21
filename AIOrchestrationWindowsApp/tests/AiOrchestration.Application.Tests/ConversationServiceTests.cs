@@ -163,6 +163,9 @@ public sealed class ConversationServiceTests
 
         public Task MoveChatsAsync(string projectId, MoveChatsRequestV1 request, CancellationToken token) => throw new NotSupportedException();
 
+        public Task SaveMessageActionAsync(string sourceChatId, long version, ChatConversation result, CancellationToken token) =>
+            throw new NotSupportedException();
+
         public Task AddChatAsync(ChatConversation chat, CancellationToken cancellationToken)
         {
             Chat = chat;

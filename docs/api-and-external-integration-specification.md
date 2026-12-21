@@ -200,6 +200,7 @@ Project/Folder/Chat/Assignment更新はResponseの`ETag: "<version>"`を保存�
 | PATCH | `/chats/{chat_id}` | Rename/Pin/Archive |
 | GET/POST | `/chats/{chat_id}/system-prompts` | Version一覧/新Version追加 |
 | POST | `/chats/{chat_id}/forks` | Fork |
+| POST | `/chats/{chat_id}/message-removals` | 現在の会話から1件を除外（FR-CHT-019） |
 | POST | `/chats/{chat_id}/messages` | User message + Run start |
 | POST | `/messages/{message_id}/edits` | 発言編集BranchとRun作成 |
 | POST | `/messages/{message_id}/regenerations` | 指定地点から再生成Branch/Run作成 |
@@ -233,7 +234,11 @@ Project/Folder/Chat/Assignment更新はResponseの`ETag: "<version>"`を保存�
 
 画像Uploadは`multipart/form-data`で単一Fileを受け、JPEG/PNG/静止WebPだけを許可する。Extension、Content-Type、Magic bytes、Decoder結果、Bytes、Dimensions、Pixel/Frame上限を一致検証し、成功時だけ`attachment_id`, `artifact_id`, `media_type`, `width`, `height`, `size_bytes`, `content_hash`, `expires_at`を返す。
 
+Forkとmessage-removalsは `message_id`、If-Match（元Chat版）、Idempotency-Keyを必須とする。アクティブな会話内のユーザー・AI発言のみを対象とし、対象なし404、実行中409、版不一致412。同じキー・要求の再送は同じ結果を返す。成功時は新規Chat（201）または変更後のChat（200）の `chat_id` と `version` を返す。本文はGETで取得する。会話の各回答には任意の `generation`（`output_tokens`, `elapsed_ms`, `finish_reason`、各値は欠測可）を追加する。分岐・削除で残った回答にも元の `generation` を返す。複製元のIDやRunは公開しない。旧Hostの未提供値は未計測とする。
+
 Edit/Regeneration requestは`target_branch_id`, `expected_message_id`, `system_prompt_version_id`, `reasoning_mode`, `execution_profile`を受ける。Editだけ`replacement_content`を必須とする。Responseは`branch_id`, `message_id`, `run_id`を返し、元Message/Runを更新しない。
+
+再生成のパスと `expected_message_id` は選択した発言のID。応答の `message_id` はRunで使う質問のIDで、回答を選んだ場合は同じ分岐で直前に表示されたユーザー発言を指す。直前がユーザー発言でなければ422 `REGENERATION_QUESTION_MISSING` とし、分岐・Runを保存しない。If-Matchと冪等性キーの扱いは共通規則に従う。
 
 Responseは202:
 

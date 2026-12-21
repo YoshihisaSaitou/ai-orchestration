@@ -74,6 +74,11 @@ public sealed record ChatMessage(
     string PublicContent,
     string Classification,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<ImageAttachmentReference> Attachments);
+    IReadOnlyList<ImageAttachmentReference> Attachments)
+{
+    public MessageGeneration? Generation { get; init; }
+}
+
+public sealed record MessageGeneration(int? OutputTokens, double? ElapsedMs, string? FinishReason, string SourceMessageId);
 
 public sealed record EditMessageResult(string BranchId, string ReplacementMessageId);

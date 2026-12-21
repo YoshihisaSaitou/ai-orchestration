@@ -77,6 +77,22 @@ public sealed class ConversationService(
         return Map(chat);
     }
 
+    public async Task<MessageActionResultV1> ChangeMessagesAsync(string chatId, long version, string messageId,
+        bool fork, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        var chat = await LoadAsync(chatId, token);
+        EnsureExpectedVersion(chat, version);
+        if (!chat.GetConversation(chat.ActiveBranchId).Any(m => m.Id == messageId && m.Role is MessageRole.User or MessageRole.Assistant))
+            throw new ResourceNotFoundException("MESSAGE_NOT_FOUND", "現在の会話に対象の発言がありません。");
+        if (fork)
+            chat = chat.ForkThrough(messageId, clock.UtcNow, idGenerator.NewId);
+        else
+            chat.RemoveFromConversation(messageId, clock.UtcNow, idGenerator.NewId);
+        await repository.SaveMessageActionAsync(chatId, version, chat, token);
+        return new(chat.Id, chat.Version);
+    }
+
     public async Task<bool> ArchiveChatAsync(string id, long version, CancellationToken token)
     {
         var chat = await LoadAsync(id, token);
@@ -376,9 +392,10 @@ public sealed class ConversationService(
         ValidateSystemPrompt(chat, request.SystemPromptVersionId);
         var now = clock.UtcNow;
         var branchId = chat.RegenerateFrom(messageId, idGenerator.NewId("cbr"), now);
+        var question = chat.GetConversation(branchId)[^1];
         var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
             chat,
-            messageId,
+            question.Id,
             branchId,
             request.SystemPromptVersionId,
             request.ReasoningMode,
@@ -629,7 +646,11 @@ public sealed class ConversationService(
             message.PublicContent,
             message.Classification,
             message.CreatedAt,
-            [.. message.Attachments.Select(Map)]);
+            [.. message.Attachments.Select(Map)])
+        {
+            Generation = message.Generation is { } data
+                ? new(data.OutputTokens, data.ElapsedMs, data.FinishReason) : null
+        };
 
     private static SystemPromptVersionResponseV1 Map(SystemPromptVersion version) =>
         new(version.Id, version.VersionNumber, version.ContentArtifactId, version.ContentHash, version.CreatedAt);

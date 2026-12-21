@@ -1,0 +1,94 @@
+work_item_id: ao-chat-copy-055
+summary: "チャット内のテキストをコピーできるようにする"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Shared Desktop message template for both roles, appended and restored messages. No API, DB, CLI or runtime changes."]
+profiles: [.agents/profiles/dotnet-winui.md]
+spec_refs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+requirements: [FR-CHT-018]
+acceptance_criteria:
+  - "AC-COPY-1 / FR-CHT-018 / T-COPY-UI, T-COPY-HUMAN: Ctrl+C copies only selected user or AI text with Japanese and line breaks, including history. Preserve draft, history and edit/regenerate row selection."
+test_ids: [T-COPY-UI, T-COPY-HUMAN, T-COPY-SUITE]
+documentation:
+  action: update
+  update_required: true
+  affected_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+  reason: "Desktop conversation interactions, acceptance, design and user instructions."
+  status: complete
+  updated_docs: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+decisions_needed: []
+risks: ["Verify native text selection inside ListView alongside row selection. OS clipboard availability and retry remain native."]
+phase_tasks:
+  specification: [{id: SPEC-001, status: complete, description: "FR-CHT-018 and AC-COPY-1 documented before implementation"}]
+  implementation: [{id: IMP-001, status: complete, description: "Enable native selection and exercise both roles in WinUI"}]
+  review: [{id: REV-001, status: complete, description: "Check displayed text scope, selection behavior and documentation"}]
+  test: [{id: TEST-001, status: complete, description: "Run solution suite and WinUI fixture"}]
+  human_verification: [{id: T-COPY-HUMAN, status: pending, description: "Verify drag, Ctrl+C, paste, row selection and accessibility"}]
+findings: []
+defects: []
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+implementation_evidence:
+  changed_files: [AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml, AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs, docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md, .agents/work-items/ao-chat-copy-055/state.yaml]
+  working_directory: AIOrchestrationWindowsApp
+  commands:
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx'
+    - 'dotnet restore AIOrchestrationWindowsApp.slnx -m:1 -v:minimal'
+    - 'dotnet build AIOrchestrationWindowsApp.slnx -c Debug --no-restore -m:1 -v:q'
+    - 'dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -v:q -p:OutputPath=bin/ChatCopyNative/ "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets"'
+    - '& ./src/AiOrchestration.Desktop/bin/ChatCopyNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+    - 'dotnet test tests/AiOrchestration.Desktop.Tests -c Debug --no-build --no-restore -m:1'
+    - 'git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check'
+  test_results:
+    - "Sandbox restore exited 1 without diagnostics. Normal restore passed. Full Debug build passed, 0 warnings/errors."
+    - "Native fixture initially failed CS1061 (test-only SelectAllText), corrected to SelectAll. Rebuild clean. T-COPY-UI PASS on both roles, selected Japanese text and line breaks, draft and row actions. Desktop tests 112/112 PASS."
+    - "Diff check PASS with tracked CRLF treated as line endings. No package, lock or reference changes."
+  scope: "No state transitions or new dependencies. Both restored and appended messages use the same TextBlock. No clipboard I/O in application code."
+  transition_matrix_refs: []
+  known_limitations: ["Fixture verifies native selection without overwriting the system clipboard. See human_evidence for subsequent interactive Ctrl+C and Ctrl+V checks."]
+review_evidence:
+  reviewed_revision: "944259d + ao-chat-copy-055, MainWindow.xaml 3c97b90, FolderTitles.cs 792c969"
+  documentation_checked: [docs/requirements-specification.md, docs/basic-design.md, docs/detailed-design.md, docs/operations-and-maintenance-guide.md]
+  findings: []
+  recommendation: "Pass to Test. Separate diff review against FR-CHT-018 / AC-COPY-1. Only Content opts in, DisplayRole separate. Wrapping, ListView selection binding, actions and draft paths preserved. Fixture selects real controls. No new state, permissions, clipboard logging, API or dependency edge. Physical interactions reserved for T-COPY-HUMAN."
+test_evidence:
+  build_identity: "944259d + ao-chat-copy-055, x64 Debug unpackaged, MainWindow.xaml 3c97b90"
+  tested_by: "Test role, 2026-12-21 10:25-10:26 JST"
+  commands:
+    - 'dotnet test AIOrchestrationWindowsApp.slnx -c Debug --no-build --no-restore -m:1'
+    - '& ./src/AiOrchestration.Desktop/bin/ChatCopyNative/AiOrchestration.Desktop.exe | Out-Host; exit $LASTEXITCODE'
+  environment: ["Windows 11 10.0.26300 x64", ".NET SDK 10.0.400", "Windows SDK 10.0.26100.0", "WindowsAppSDK 2.4.0", "WinUI 2.3.6", "SDK.BuildTools 10.0.28000.2526"]
+  results:
+    - "FR-CHT-018 / AC-COPY-1 / T-COPY-UI PASS. WinUI fixture rerun, both Japanese bodies selectable, multiline selection matched displayed content, draft preserved and row selection exposed message actions. Existing keyboard and automation checks passed."
+    - "T-COPY-SUITE PASS for affected cases. Application 19, CLI 12, Contract 1, Desktop 112, Domain 25, Integration 386, Security 1. 556 passed, 0 failed. 18 unrelated live model, catalog and RAG integration cases skipped. Includes branch preservation, stream reconnect and cancellation."
+    - "No new input validation, state, authorization, persistence, compatibility or concurrent request behavior. Native clipboard is the only intended external effect, tested manually at the next gate."
+  mandatory_not_run: ["T-COPY-HUMAN (human owner): live chat, visual and accessibility checks and approval. Interactive fixture results below."]
+human_evidence:
+  release_candidate: "944259d + ao-chat-copy-055, x64 Debug unpackaged, MainWindow.xaml 3c97b90"
+  environments: ["Windows 11 x64, 2026-12-21 10:30 JST, agent-driven interactive WinUI with fixture history, not human approval"]
+  measurements:
+    - "T-COPY-HUMAN / AC-COPY-1 interactive subset PASS. Ran AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/bin/ChatCopyNative/AiOrchestration.Desktop.exe --interactive. MainWindow.xbf SHA256 DB918C88590B9521D1DC6FE55046576C18C41D740F4AF0524F574C9554BC7AE2 matches the normal x64 Debug build."
+    - "Opened fixture history, dragged across 回答です and 次の行, Ctrl+C, clicked blank composer and pressed Ctrl+V. Both lines pasted with a line break and no speaker. Selected only 質問 from 質問です, Ctrl+C, clicked end of draft, Ctrl+V. Second line became 次の行質問. Original messages unchanged."
+    - "Selected assistant row and opened edit/regenerate menu. Both actions visible. Dismissed without submitting. Closed isolated test window. Existing Rag049 instance left untouched."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [TEST-001, test_evidence, AC-COPY-1]
+  unresolved: [T-COPY-HUMAN]
+  first_next_action: "Verify live chat and accessibility in the updated Debug app, including focus order, high contrast, 200% scaling, screen reader, streaming and cancel. Record human decision."
+progress_reporting:
+  current: "Interactive copy and paste passed on fixture history for both roles. Live chat, accessibility and human approval pending."
