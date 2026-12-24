@@ -47,6 +47,8 @@ public sealed class QuotePromptWarmupTests
         Assert.InRange(request.Deadline, before.AddSeconds(10), DateTimeOffset.UtcNow.AddSeconds(10));
         Assert.Equal(2, request.Messages.Count);
         Assert.Equal(TaskGenerationExecutor.QuoteSystemPrompt, request.Messages[0].PublicText);
+        Assert.Contains("Tip:", request.Messages[0].PublicText);
+        Assert.Contains("Check:", request.Messages[0].PublicText);
         var prefix = request.Messages[1].PublicText;
         using var json = JsonDocument.Parse(prefix);
         var task = PlanCommitService.DirectTask();

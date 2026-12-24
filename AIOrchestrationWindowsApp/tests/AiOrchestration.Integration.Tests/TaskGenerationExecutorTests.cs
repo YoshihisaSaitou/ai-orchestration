@@ -97,8 +97,8 @@ public sealed class TaskGenerationExecutorTests
         static RecordingRuntime Respond(string output) => new([
             new("output_delta", output, null, null), new("completed", null, null, "stop")]);
         const string text = "「保存期間」は\"90日\"です。";
-        const string instructions = "期間を確認\nCHECK \"日数\"";
-        const string advice = "単位\nADVISE \"確認\"";
+        const string instructions = "期間を確認\nCheck:\"日数\"";
+        const string advice = "単位\nTip:\"確認\"";
         var adviser = Respond(advice);
         var writer = Respond("true");
         var attempt = CreateAttempt() with
@@ -119,11 +119,13 @@ public sealed class TaskGenerationExecutorTests
         Assert.Equal(a.Messages[0], w.Messages[0]);
         var prefix = TaskGenerationExecutor.QuoteObjective(attempt.TaskType!, attempt.AcceptanceCriteria!,
             attempt.Objective) + "\n\"担当 A\"";
-        var assignment = prefix + " ADVISE ";
-        var check = prefix + " CHECK ";
-        Assert.StartsWith(assignment, a.Messages[1].PublicText);
+        var assignment = prefix + " Tip:";
+        var check = prefix + " Check:";
+        Assert.Contains("Tip: output exactly one keyword", a.Messages[0].PublicText);
+        Assert.Contains("Check: Does the source sentence", w.Messages[0].PublicText);
+        Assert.StartsWith(assignment + "\"", a.Messages[1].PublicText);
         Assert.Equal(instructions, JsonSerializer.Deserialize<string>(a.Messages[1].PublicText[assignment.Length..]));
-        Assert.StartsWith(check, w.Messages[1].PublicText);
+        Assert.StartsWith(check + "\"", w.Messages[1].PublicText);
         var lines = w.Messages[1].PublicText[check.Length..].Split('\n');
         Assert.Equal(3, lines.Length);
         Assert.Equal(advice, JsonSerializer.Deserialize<string>(lines[0]));
@@ -191,26 +193,25 @@ public sealed class TaskGenerationExecutorTests
         foreach (var request in new[] { a, b })
         {
             Assert.Equal(final.Messages[0], request.Messages[0]);
-            Assert.Contains("ADVISE: output exactly one keyword, no explanation.", request.Messages[0].PublicText);
-            Assert.StartsWith(prefix + "\nADVISE ", request.Messages[1].PublicText);
+            Assert.Contains("Tip: output exactly one keyword, no explanation.", request.Messages[0].PublicText);
+            Assert.StartsWith(prefix + "\nTip:{", request.Messages[1].PublicText);
             Assert.DoesNotContain(source, request.Messages[1].PublicText);
             Assert.DoesNotContain("提案", request.Messages[1].PublicText);
             Assert.Equal(final.Deadline, request.Deadline);
             Assert.Equal(16, request.MaxOutputTokens);
         }
-        using var assignment = JsonDocument.Parse(a.Messages[1].PublicText.Split('\n')[1]["ADVISE ".Length..]);
+        using var assignment = JsonDocument.Parse(a.Messages[1].PublicText.Split('\n')[1]["Tip:".Length..]);
         var entry = Assert.Single(assignment.RootElement.EnumerateObject());
         Assert.Equal("担当A", entry.Name);
         Assert.Equal("check style", entry.Value.GetString());
         Assert.DoesNotContain("check logic", a.Messages[1].PublicText);
         Assert.Contains("check logic", b.Messages[1].PublicText);
         Assert.DoesNotContain("check style", b.Messages[1].PublicText);
-        Assert.StartsWith(prefix + "\nCHECK ", prompt);
+        Assert.StartsWith(prefix + "\nCheck:tips={", prompt);
         Assert.DoesNotContain("check style", prompt);
         Assert.DoesNotContain("check logic", prompt);
         var tips = prompt.Split('\n')[1];
-        Assert.StartsWith("CHECK tips=", tips);
-        using var data = JsonDocument.Parse(tips["CHECK tips=".Length..]);
+        using var data = JsonDocument.Parse(tips["Check:tips=".Length..]);
         Assert.Equal("提案A\nCHECK", data.RootElement.GetProperty("担当A").GetString());
         Assert.Equal("提案B", data.RootElement.GetProperty("担当B").GetString());
         Assert.False(data.RootElement.TryGetProperty("休止", out _));
