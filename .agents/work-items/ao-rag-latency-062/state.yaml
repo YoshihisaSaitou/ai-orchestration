@@ -1,0 +1,92 @@
+work_item_id: ao-rag-latency-062
+summary: "Reduce search-to-completion latency while preserving retrieval and answers. Repeat 061 real 100k distinct question."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/agent-orchestration.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+
+requirements: ["FR-RAG-003..006","FR-RAG-009","FR-RAG-013","NFR-PER-006"]
+acceptance_criteria: ["AC-SCAN062-01","AC-SCAN062-02"]
+test_ids: ["T-SCAN062-01","T-SCAN062-02"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/detailed-design.md","docs/database-design.md","docs/adr/adr-006-local-rag.md"]
+  reason: "Implementation-level changes to SQLite search reads only. No product scope, model policy, API, schema or ranking change."
+  status: complete
+  updated_docs: ["docs/detailed-design.md","docs/database-design.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["Performance varies with CPU & storage; mmap advisory per private connection; raw blob span must never escape current row."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Optimize SQLite read and row lifetime. Preserve independent scope checks, full coverage and evidence."]
+  review: ["Check integrity, row lifetime, connection isolation, tie order, docs."]
+  test: ["Compare new version to actual 061 measured this session on same 100k isolated DB and model."]
+  human_verification: ["Assess latency and accept timing limitations."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["docs/detailed-design.md","docs/database-design.md","docs/adr/adr-006-local-rag.md","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RagVectors.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagExactSearchTests.cs",".agents/work-items/ao-rag-latency-062/state.yaml",".agents/work-items/ao-rag-latency-062/rag062-results.md"]
+  commands: ["dotnet restore --locked-mode","dotnet build AIOrchestrationWindowsApp.slnx --no-restore -m:1 -p:BaseOutputPath=bin/Rag062/ -c Debug","git diff --check","dotnet test tests/AiOrchestration.Integration.Tests --no-build (RagTests, RagRerankerTests, TaskGenerationExecutorTests, OrchestrationWorkerGenerationTests, SqliteConversationRepositoryTests)"]
+  test_results: ["T-SCAN062-01 Pass: build (0 warnings/errors), 192 passed, 4 skipped, 0 failed. Includes WAL snapshot isolation and corruption after duplicate vectors.","e3f80ed Rag062 Debug + 841C495DEFB6E413D0C79A88C33CE7F9198AB7AC155923E7F51FCAA9401D850B"]
+  transition_matrix_refs: ["Read only: validate scope and limits -> embed -> revalidate in search snapshot -> full scoring -> existing evidence/rerank/answer. No lifecycle or schema change."]
+  known_limitations: ["Mapping limited to x64 address space or equivalent, subject to SQLite and platform limits. No promised hardware-independent speedup."]
+
+review_evidence:
+  reviewed_revision: "e3f80ed Rag062 Debug + F9A997792E90E5A639AA0D6CE989B0E4A12B7DDF9536D27F6FC2E57C889DEC0E"
+  documentation_checked: ["docs/detailed-design.md","docs/database-design.md","docs/adr/adr-006-local-rag.md"]
+  findings: ["RV-062-01 Low resolved. ADR-006 duplicate LAT IDs in 062 disambiguated to SCAN062 for traceability. Documentation-only correction and diff --check passed, no executable changes."]
+  recommendation: "Pass. Separate review pass by same actor. Private reads, per-row blob lifetime, owned cache, document boundaries, hashes, full ordered scoring, WAL, cancellation, strict exclusions, existing recovery/permissions and publication unchanged. No migration or API change."
+
+test_evidence:
+  build_identity: "e3f80ed Rag062 Debug + F9A997792E90E5A639AA0D6CE989B0E4A12B7DDF9536D27F6FC2E57C889DEC0E"
+  environment: ["Windows 11 / .NET 10 / i7-1185G7 / 32 GiB / CPU b10715 / isolated Host+Worker, Qwen3-Embedding-0.6B Q8_0 and Gemma-4-E4B Q4_0, STRICT"]
+  results: ["2026-12-26 Codex T-SCAN062-01 Pass. Targeted 192 pass 4 skip. Full solution 591 pass 12 skipped 0 failed, includes snapshot, cancellation, duplicate and corruption coverage. Skipped scenarios outside modified behavior.","T-SCAN062-02 Pass. SQLite backup 41 PDF + 99959 synthetic DOCX, 100000 distinct normalized texts and vectors. Identical top 5 IDs, order and scores across 6 API searches. All six STRICT runs published exact verified page 12 quote, same full text except retrieval time. Independent Host and Worker stopped.","UI rendering and new installations out of scope. No API, storage format, permission, lifecycle or model policy changes."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "e3f80ed Rag062 Debug + F9A997792E90E5A639AA0D6CE989B0E4A12B7DDF9536D27F6FC2E57C889DEC0E"
+  environments: ["Same Windows 11 machine, preloaded worker, normal app separate."]
+  measurements: ["061 vs 062 seconds: median search 3.415 -> 3.087, median acceptance 3.586 -> 3.195, first completion 8.358 -> 6.717, median completion 4.509 -> 3.851. Three runs per version, CPU/cache variable."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [".agents/work-items/ao-rag-latency-062/rag062-results.md","test_evidence","review_evidence","docs/adr/adr-006-local-rag.md"]
+  unresolved: ["HV-062-01 Human owner to assess the measured improvement and sample scope. No release approval recorded."]
+  first_next_action: "Human: review rag062-results.md and decide whether to accept measured latency and quotation fidelity."
+
+progress_reporting:
+  current: "Automated and real comparison passed, awaiting human verification. Normal installation unchanged."

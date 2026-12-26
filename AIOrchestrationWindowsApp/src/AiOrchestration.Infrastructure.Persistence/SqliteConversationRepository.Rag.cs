@@ -102,15 +102,14 @@ public sealed partial class SqliteConversationRepository
         {
             if (!await HealthyAsync(db, tx, token)) throw RagException.Index();
             await RetireAsync(db, tx, project, id, version, true, token);
+            await ClearPendingAsync(db, tx, project, id, token);
         }, token);
 
     public async Task<RagSourceV1> SaveAsync(string project, RagImportV1 input, string? id,
-        long version, RagPiece[] pieces, CancellationToken token)
+        long version, string hash, RagPiece[] pieces, CancellationToken token)
     {
         var source = id ?? $"src_{Guid.CreateVersion7():N}";
         var document = $"doc_{Guid.CreateVersion7():N}";
-        var dim = pieces[0].Vector.Length;
-        var hash = RagDigest.SourceHash(input);
         var now = FormatDate(DateTimeOffset.UtcNow);
         await ExecuteWriteAsync(async (db, tx) =>
         {
@@ -124,6 +123,12 @@ public sealed partial class SqliteConversationRepository
             }
             else await RetireAsync(db, tx, project, source, version, false, token);
 
+            using var fetch = RagSql(db, tx, """
+                select dimension,embedding,embedding_hash from rag_pending_vectors
+                where project_id=@project and name=@name and profile_id=@profile and content_hash=@hash
+                """, ("project", project), ("name", input.Name), ("profile", input.ProfileId), ("hash", pieces[0].Hash));
+            var dim = Convert.ToInt32(await fetch.ExecuteScalarAsync(token));
+            if (dim is < 1 or > 8192) throw RagException.InvalidData();
             using var init = RagSql(db, tx, """
                 update rag_sources set source_type=@type where id=@source and project_id=@project;
                 insert into rag_documents values(@doc,@source,@version,@hash,@now,1);
@@ -133,77 +138,127 @@ public sealed partial class SqliteConversationRepository
                 ("now", now), ("profile", input.ProfileId), ("dim", dim), ("project", project),
                 ("type", input.VisionModelId == null ? "file" : VisionSource + input.VisionModelId));
             if (Convert.ToInt32(await init.ExecuteScalarAsync(token)) != dim) throw RagException.InvalidData();
+            using var insert = RagSql(db, tx, """
+                insert into rag_chunks values(@id,@doc,@project,@i,@text,@hash,@locator,@terms);
+                insert into rag_fts(rowid,chunk_id,terms) values(last_insert_rowid(),@id,@terms);
+                insert into rag_embeddings values(@id,@project,@profile,@dim,@bytes,@checksum);
+                """, ("doc", document), ("project", project), ("profile", input.ProfileId), ("dim", dim));
+            var key = insert.Parameters.Add("@id", SqliteType.Text);
+            var ordinal = insert.Parameters.Add("@i", SqliteType.Integer);
+            var text = insert.Parameters.Add("@text", SqliteType.Text);
+            var contentHash = insert.Parameters.Add("@hash", SqliteType.Text);
+            var locator = insert.Parameters.Add("@locator", SqliteType.Text);
+            var terms = insert.Parameters.Add("@terms", SqliteType.Text);
+            var data = insert.Parameters.Add("@bytes", SqliteType.Blob);
+            var checksum = insert.Parameters.Add("@checksum", SqliteType.Text);
             for (var i = 0; i < pieces.Length; ++i)
             {
                 token.ThrowIfCancellationRequested();
                 var piece = pieces[i];
-                if (piece.Vector.Length != dim) throw RagException.InvalidData();
-                var bytes = new byte[dim * 4];
-                Buffer.BlockCopy(piece.Vector, 0, bytes, 0, bytes.Length);
-                using var insert = RagSql(db, tx, """
-                    insert into rag_chunks values(@id,@doc,@project,@i,@text,@hash,@locator,@terms);
-                    insert into rag_fts(rowid,chunk_id,terms) values(last_insert_rowid(),@id,@terms);
-                    insert into rag_embeddings values(@id,@project,@profile,@dim,@bytes,@checksum);
-                    """, ("id", $"chk_{Guid.CreateVersion7():N}"), ("doc", document), ("project", project),
-                    ("i", i), ("text", piece.Text), ("hash", RagDigest.Hash(piece.Text)),
-                    ("locator", piece.Locator), ("terms", piece.Terms), ("profile", input.ProfileId),
-                    ("dim", dim), ("bytes", bytes), ("checksum", Convert.ToHexStringLower(SHA256.HashData(bytes))));
+                fetch.Parameters["@hash"].Value = piece.Hash;
+                using var row = await fetch.ExecuteReaderAsync(token);
+                if (!await row.ReadAsync(token) || row.GetInt32(0) != dim) throw RagException.InvalidData();
+                var bytes = (byte[])row[1];
+                var expected = row.GetString(2);
+                if (bytes.Length != dim * 4 || Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
+                    throw RagException.InvalidData();
+                row.Close();
+                key.Value = $"chk_{Guid.CreateVersion7():N}";
+                ordinal.Value = i;
+                text.Value = piece.Text;
+                contentHash.Value = piece.Hash;
+                locator.Value = piece.Locator;
+                terms.Value = piece.Terms;
+                data.Value = bytes;
+                checksum.Value = expected;
                 await insert.ExecuteNonQueryAsync(token);
             }
+            await ClearPendingAsync(db, tx, project, source, token);
         }, token);
         return new(source, input.Name, version + 1, hash, input.ProfileId, pieces.Length) { VisionModelId = input.VisionModelId };
     }
 
     private const string HitColumns = "select c.id,s.id,s.name,s.version,d.content_hash,c.content_hash,c.locator,c.content";
-    private static RagHitV1 ReadHit(SqliteDataReader r, DateTimeOffset now)
+    private sealed record HitSource(string Id, string Name, long Version, string Hash)
     {
-        if (RagDigest.Hash(r.GetString(7)) != r.GetString(5)) throw RagException.InvalidData();
-        return new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), r.GetString(5),
-            r.GetString(6), r.GetString(7), 0, now);
+        public static HitSource Read(SqliteDataReader r) =>
+            new(r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4));
     }
 
-    public async Task<List<RagCandidate>> FindAsync(string project, RagQueryV1 query, string match,
-        DateTimeOffset now, CancellationToken token, bool strict = false)
+    private static RagHitV1 ReadHit(SqliteDataReader r, DateTimeOffset now, HitSource? source = null)
     {
-        using var db = await OpenConnectionAsync(token);
+        var content = r.GetString(7);
+        var hash = r.GetString(5);
+        if (RagDigest.Hash(content) != hash) throw RagException.InvalidData();
+        source ??= HitSource.Read(r);
+        return new(r.GetString(0), source.Id, source.Name, source.Version, source.Hash, hash,
+            r.GetString(6), content, 0, now);
+    }
+
+    private const string SearchScope = Active + " and p.id=@profile and s.id in (select value from json_each(@ids)) ";
+
+    public async Task ValidateSearchAsync(string project, RagQueryV1 query, CancellationToken token)
+    {
+        using var db = await OpenConnectionAsync(token, mapForSearch: true);
         using var tx = db.BeginTransaction(deferred: true);
+        await CheckScopeAsync(db, tx, project, query, JsonSerializer.Serialize(query.SourceIds), token);
+    }
+
+    private static async Task CheckScopeAsync(SqliteConnection db, SqliteTransaction tx, string project,
+        RagQueryV1 query, string ids, CancellationToken token)
+    {
         if (!await HealthyAsync(db, tx, token)) throw RagException.Index();
-        var scope = Active + " and p.id=@profile and s.id in (select value from json_each(@ids)) ";
+        using var count = RagSql(db, tx, "select count(distinct s.id),count(*) " + SearchScope,
+            ("project", project), ("profile", query.ProfileId), ("ids", ids));
+        using var row = await count.ExecuteReaderAsync(token);
+        await row.ReadAsync(token);
+        if (row.GetInt32(0) != query.SourceIds.Length) throw RagException.Scope();
+        if (row.GetInt64(1) > RagFiles.MaxChunks)
+            throw new RagException("rag_index_required", "検索対象が10万区間を超えました。資料を絞ってください。");
+    }
+
+    public async IAsyncEnumerable<RagCandidate> FindAsync(string project, RagQueryV1 query, string match, float[] queryVector,
+        DateTimeOffset now, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token, bool strict = false)
+    {
+        using var db = await OpenConnectionAsync(token, mapForSearch: true);
+        using var tx = db.BeginTransaction(deferred: true);
         var ids = JsonSerializer.Serialize(query.SourceIds);
+        await CheckScopeAsync(db, tx, project, query, ids, token);
+        var scope = SearchScope;
         SqliteCommand Query(string sql) => RagSql(db, tx, sql, ("project", project), ("profile", query.ProfileId),
             ("ids", ids), ("visionLabel", RagHitV1.VisionLabel));
-        using var count = Query("select count(distinct s.id),count(*) " + scope);
-        using (var row = await count.ExecuteReaderAsync(token))
-        {
-            await row.ReadAsync(token);
-            if (row.GetInt32(0) != query.SourceIds.Length) throw RagException.Scope();
-            if (row.GetInt32(1) > 10000) throw new RagException("rag_index_required", "検索する資料を絞ってください。");
-        }
         // Check all selected sources first, then exclude generated passages before either ranking limit.
         if (strict) scope += " and instr(c.locator,@visionLabel)<>1 ";
         var ranks = new Dictionary<string, int>();
         if (match.Length > 0)
         {
-            using var fts = Query("select chunk_id from rag_fts where rag_fts match @match and rowid in (select c.rowid " +
+            // Unary + keeps the integer membership filter but prevents FTS5 from rerunning MATCH per rowid.
+            using var fts = Query("select chunk_id from rag_fts where rag_fts match @match and +rowid in (select c.rowid " +
                 scope + ") order by rank,chunk_id limit 20");
             Add(fts, "@match", match);
             using var words = await fts.ExecuteReaderAsync(token);
             while (await words.ReadAsync(token)) ranks.Add(words.GetString(0), ranks.Count + 1);
         }
-        using var cmd = Query(HitColumns + ",e.embedding,e.embedding_hash,e.dimension,p.dimension " + scope);
+        var scores = new VectorScores(queryVector);
+        using var cmd = Query(HitColumns + ",e.embedding,e.embedding_hash,e.dimension,p.dimension,d.rowid " + scope);
         using var reader = await cmd.ExecuteReaderAsync(token);
-        var candidates = new List<RagCandidate>();
+        long previousDocument = 0;
+        HitSource? source = null;
         while (await reader.ReadAsync(token))
         {
-            var hit = ReadHit(reader, now);
-            var bytes = (byte[])reader[8];
-            if (reader.GetInt32(10) != reader.GetInt32(11) || bytes.Length != reader.GetInt32(11) * 4 ||
-                Convert.ToHexStringLower(SHA256.HashData(bytes)) != reader.GetString(9)) throw RagException.InvalidData();
-            var vector = new float[bytes.Length / 4];
-            Buffer.BlockCopy(bytes, 0, vector, 0, bytes.Length);
-            candidates.Add(new(hit, vector, ranks.TryGetValue(hit.ChunkId, out var rank) ? rank : null));
+            // No ordering assumption: refresh on every document boundary within this snapshot.
+            long document = reader.GetInt64(12);
+            if (source == null || document != previousDocument)
+            {
+                source = HitSource.Read(reader);
+                previousDocument = document;
+            }
+            var hit = ReadHit(reader, now, source);
+            if (reader.GetInt32(10) != queryVector.Length || reader.GetInt32(11) != queryVector.Length)
+                throw RagException.InvalidData();
+            var score = scores.Compare(reader, reader.GetString(9));
+            yield return new(hit, score, ranks.TryGetValue(hit.ChunkId, out var rank) ? rank : null);
         }
-        return candidates;
     }
 
     private static async Task<string> PreparePublicationAsync(SqliteConnection db, SqliteTransaction tx,

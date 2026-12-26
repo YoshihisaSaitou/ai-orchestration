@@ -261,6 +261,54 @@ public sealed class TaskGenerationExecutorTests
         Assert.Equal(RagEvidence.Format(context), RagEvidence.FormatForAnswer(context, "通常の質問", out _, compactQuote: true));
     }
 
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public async Task DefinitionWithWorkRecordsStillRequiresSupportAndKeepsOriginalNumber(string decision, bool supported)
+    {
+        const string definition = "「予備電源」とは、停電時に使う電源をいう。";
+        var context = new RagContextV1("STRICT", [Hit("東館の予備電源を確認しました。"),
+            Hit("解説。\n" + definition), Hit("倉庫の「予備電源」を交換した。")]);
+        var attempt = CreateAttempt() with { Objective = "「予備電源」とは何が該当しますか？ 一文を引用してください。", Rag = context };
+        var runtime = new RecordingRuntime([new("output_delta", decision, null, null), new("completed", null, null, "stop")]);
+        var result = await new TaskGenerationExecutor(runtime, new(true, "local-model")).ExecuteAsync(
+            "worker", "run", 1, attempt, DateTimeOffset.UnixEpoch, default,
+            [new($"agent_{Guid.CreateVersion7():N}", "担当", "check", "default", true)]);
+        Assert.Equal(2, runtime.Requests.Count);
+        Assert.All(runtime.Requests, r => Assert.True(r.IsSingleSentenceQuote));
+        var writer = runtime.Requests[1].Messages[1].PublicText;
+        Assert.Contains(definition, writer);
+        Assert.DoesNotContain("東館", writer);
+        Assert.Equal(supported ? definition + " [2]" : "UNKNOWN", result.PublicOutput);
+        var publication = RagEvidence.Verify(result.PublicOutput!, context);
+        if (supported) Assert.Same(context.Hits[1], Assert.Single(publication.Citations).Hit);
+        else Assert.Equal(RagEvidence.Unknown, publication.Body);
+    }
+
+    [Fact]
+    public void DefinitionShortcutDoesNotDiscardCompetingOrUnsafePassages()
+    {
+        const string question = "「予備電源」の定義を1文引用";
+        const string definition = "予備電源とは、停電時に使う電源をいう。";
+        var context = new RagContextV1("STRICT", [Hit("倉庫の予備電源を点検した。"), Hit(definition)]);
+        static RagEvidence.QuoteCandidate? Select(RagContextV1 data, string prompt)
+        {
+            RagEvidence.FormatForAnswer(data, prompt, out var candidate);
+            return candidate;
+        }
+        Assert.Equal(new RagEvidence.QuoteCandidate(2, definition), Select(context, question));
+        Assert.Null(Select(context, "「予備電源」について一文引用"));
+        Assert.Null(Select(context, "「予備電源」とはどう違いますか。一文引用"));
+        Assert.Null(Select(context with { Hits = [context.Hits[0], Hit("予備電源とは異なる製品です。")] }, question));
+        Assert.Null(Select(context with { Mode = "AUTO" }, question));
+        Assert.Null(Select(context with { Hits = [context.Hits[0] with { Locator = RagHitV1.VisionLabel }, Hit(definition)] }, question));
+        foreach (var other in new[] { definition, "予備電源は別表に従う。", "本書では予備電源とは電池を指す。",
+            "予備電源とは、別の電源をいう[1]。", "予備電源とは、" + new string('あ', 160) + "。",
+            "予備電源を点検した後、予備電源を確認した。", "条件により予備電源を除く。" })
+            Assert.Null(Select(context with { Hits = [.. context.Hits, Hit(other)] }, question));
+        Assert.Null(Select(context with { Hits = [context.Hits[0], Hit("予備電源とは、\n電池のこと。")] }, question));
+    }
+
     [Fact]
     public void SingleQuotationRequiresOneShortUnambiguousSourceSentence()
     {

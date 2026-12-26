@@ -555,7 +555,7 @@ public sealed class OrchestrationWorkerGenerationTests
                 pragma user_version = 17;
                 """;
             await command.ExecuteNonQueryAsync();
-            Assert.Equal(22, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+            Assert.Equal(23, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
             command.CommandText = """
                 select count(*) from app_verification_batches b
                 join app_critic_reviews cr on cr.id = b.source_critic_review_id
@@ -644,7 +644,7 @@ public sealed class OrchestrationWorkerGenerationTests
             delete from ops_idempotency_records where idempotency_key = 'expired-fork';
             """;
         await sql.ExecuteNonQueryAsync();
-        Assert.Equal(22, (await SqliteSchema.InitializeAsync(connectionString)).UserVersion);
+        Assert.Equal(23, (await SqliteSchema.InitializeAsync(connectionString)).UserVersion);
         Assert.Equal("ok", (await SqliteSchema.InitializeAsync(connectionString)).IntegrityResult);
         sql.CommandText = "pragma foreign_key_check";
         Assert.Null(await sql.ExecuteScalarAsync());
@@ -736,7 +736,7 @@ public sealed class OrchestrationWorkerGenerationTests
             pragma user_version = 19;
             """;
         await command.ExecuteNonQueryAsync();
-        Assert.Equal(22, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
+        Assert.Equal(23, (await SqliteSchema.InitializeAsync(files.ConnectionString)).UserVersion);
         Assert.Equal("worker", Assert.Single(Assert.Single(await api.ReadModelHistoryAsync(chat.Id, default)).Models).Role);
     }
 

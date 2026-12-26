@@ -9,6 +9,9 @@ public sealed record RagImportV1(string ChatId, string Name, string Text, string
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? VisionModelId { get; init; }
 }
+public sealed record RagUploadV1(string ChatId, string Name, string ProfileId, string JobId,
+    string? VisionModelId, string? SourceId, int Capacity);
+
 public sealed record RagJobV1(string JobId, string State, int Completed, int Total);
 public sealed record RagSourceV1(string Id, string Name, long Version, string Hash, string ProfileId, int Chunks)
 {

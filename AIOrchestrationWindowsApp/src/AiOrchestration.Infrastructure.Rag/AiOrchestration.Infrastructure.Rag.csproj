@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AiOrchestration.Integration.Tests" />
     <PackageReference Include="PdfPig" />
     <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />

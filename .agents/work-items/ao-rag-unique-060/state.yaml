@@ -1,0 +1,92 @@
+work_item_id: ao-rag-unique-060
+summary: "Independently benchmark the same strict question on 100000 distinct texts and vectors using the unchanged Rag059 build."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/agent-orchestration.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+
+requirements: ["FR-RAG-013","NFR-PER-006"]
+acceptance_criteria: ["AC-FAST-03 extension: count distinct text and embeddings over selected active scope, verify same question, citation and report paired and historical performance without inventing an SLA"]
+test_ids: ["T-UNIQ-01 counts and integrity","T-UNIQ-02 real hybrid and STRICT answers vs 059"]
+
+documentation:
+  action: none
+  update_required: false
+  affected_docs: []
+  reason: "Measurement on unchanged 059 only. No specification, API, operational, acceptance policy or product change."
+  status: not_required
+  updated_docs: []
+
+decisions_needed: []
+risks: ["CPU variance, synthetic corpus and batch rounding. Use local model on each document, no substitute vectors."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Prepare isolated copies and deterministic data and ephemeral driver only."]
+  review: ["Check data, profile and timing validity, scope, no product changes."]
+  test: ["Measure exact 100k selected, repeated question and real answer."]
+  human_verification: ["Judge latency, accuracy and applicability."]
+
+findings: ["HV-060-01: on matched histories one abstention with correct top1 and longer generation for overlapping terms. Observed limitation, no prescribed latency threshold or implementation defect assumed."]
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-rag-unique-060/state.yaml",".agents/work-items/ao-rag-unique-060/rag060-unique-results.md","Synthetic Word and f32le saved locally. Test driver removed. No product delta"]
+  commands: ["git rev-parse --short HEAD; git diff --check and SHA-256 aggregation","dotnet csc.dll /target:exe check.cs referencing installed Rag059 integration output","Python sqlite3 backup, DOCX generation and XML verification, llama-server --embedding --pooling last -np 64 with installed Qwen; 10 batches x64 and single comparison"]
+  test_results: ["Identity matches 059. Prepared local test driver build pass. DOCX SHA-256 be6b1e368838c6c6739a3b7f69ab8cdac4884a198985a0221b551a5fe8947c3d with 99959 distinct paragraphs. Pilot HTTP auth enforced, 64 unique vectors per batch. Single vs batch sample normalized dot 1.00000009."]
+  transition_matrix_refs: ["Local isolated SQLite backup -> checksummed Qwen pending vectors by content -> standard KnowledgeViewModel import -> real strict chat via API. Only stage completed batches. No writer to normal DB."]
+  known_limitations: ["Prefix reuse in local Qwen batching. Registration timing is not a normal single input throughput benchmark. Synthetic combinations, not independent human documents."]
+
+review_evidence:
+  reviewed_revision: "e3f80ed Rag059 E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+  findings: []
+  recommendation: "Pass. Same actor separate read-only review of loader and driver. No product changes. Verified fixture vs XML, actual locally installed model and last pooling, float32 normalization, content key and checksum format, explicit project/profile, 2 active sources only. No query/answer shortcuts. Time starts before API send, citations to be verified from DB. Measure real selected uniqueness after import. No blockers."
+
+test_evidence:
+  build_identity: "Debug Rag059 e3f80ed + E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  environment: ["Windows 11 CPU 4 cores 32 GiB .NET 10 SQLite FTS5 Qwen3-Embedding-0.6B Q8_0 last 1024 Gemma-4-E4B Q4_0 b10715. Actual Host Worker Client with separate DB copies. See report."]
+  results: ["T-UNIQ-01 PASS. 99959 synthetic Word records + 41 OCR. Checked 100000 different texts, normalized texts and embeddings with hashes. No staging leftovers. Normal DB quick_check ok, sources 2 chunks 82.","T-UNIQ-02 required measurements completed. 6/6 top1 unique. Repeated control 3/3 correct. Matched history unique 2/3 cited correctly, 1 abstention. Preliminary Gemma unique also 2/3. Negative outcome for retention of generation speed and final citation rate. HV-060-01. No SLA or code change in scope.","dotnet exec Rag060Check.dll host/import/vector/query/ask in private local endpoint. Real controls. Different model warmup excluded, test settings restored and clean rerun. Test services stopped and DB copies removed."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Debug Rag059 e3f80ed + E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  environments: ["Same PC 059 with separate validation copies. See report for session details, memory, model settings, scope and timings."]
+  measurements: ["Matched history median elapsed 8.816 vs 39.741 seconds. Median task 4.906 vs 35.290 seconds. Stable rank 1. Quotation fallback with overlapping distractors."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: [".agents/work-items/ao-rag-search-059/rag059-100k-results.md",".agents/work-items/ao-rag-unique-060/rag060-unique-results.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["HV-060-01. Human owner to judge observed latency and abstention when multiple candidates contain the focus. Benchmark execution passed, performance retention not demonstrated. No product fix requested."]
+  first_next_action: "Human: assess HV-060-01 from the benchmark before any follow-up change."
+
+progress_reporting:
+  current: "Benchmark-only verification complete. Top 1 retained, generation speed and final citation success not retained. No production changes. Awaiting human assessment."

@@ -13,7 +13,8 @@ internal static class DocumentExtractor
 
     public static async Task<IReadOnlyList<(string Text, string Locator)>> ExtractAsync(string name, byte[] bytes,
         Func<byte[], IPdfOcr>? createOcr, Action<int, int> progress, CancellationToken token,
-        string? visionId = null, Func<byte[], int, int, Task<string>>? describe = null)
+        string? visionId = null, Func<byte[], int, int, Task<string>>? describe = null,
+        int textLimit = RagFiles.MaxBytes)
     {
         var pdf = Path.GetExtension(name).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
         try
@@ -22,7 +23,7 @@ internal static class DocumentExtractor
             var chunks = new List<(string, string)>();
             var buffer = new StringBuilder();
             int? first = null, last = null;
-            int remaining = RagFiles.MaxBytes;
+            int remaining = textLimit;
             string label = "";
             bool recognized = false;
 
@@ -34,7 +35,7 @@ internal static class DocumentExtractor
                 foreach (var (text, line) in RagService.Split(buffer.ToString()))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (chunks.Count >= 10000) throw Limit();
+                    if (chunks.Count >= RagFiles.MaxChunks) throw Limit();
                     chunks.Add((text, $"{location} · {line}"));
                 }
                 buffer.Clear();
@@ -105,7 +106,7 @@ internal static class DocumentExtractor
         if (!bytes.AsSpan().StartsWith("%PDF-"u8)) throw new InvalidDataException();
         using var pdf = PdfDocument.Open(bytes, ParsingOptions.LenientParsingOff);
         if (pdf.IsEncrypted) throw new InvalidDataException();
-        if (pdf.NumberOfPages > 1000) throw Limit();
+        if (pdf.NumberOfPages > RagFiles.MaxPages) throw Limit();
         using var renderer = new WindowsPdfOcr(bytes);
         IPdfOcr? ocr = null;
         try
@@ -113,12 +114,12 @@ internal static class DocumentExtractor
             for (int i = 1; i <= pdf.NumberOfPages; i++)
             {
                 token.ThrowIfCancellationRequested();
+                progress(i - 1, pdf.NumberOfPages);
                 var page = pdf.GetPage(i);
                 var text = ContentOrderTextExtractor.GetText(page);
                 var scanned = string.IsNullOrWhiteSpace(text) && page.NumberOfImages > 0;
                 if (scanned)
                 {
-                    progress(i - 1, pdf.NumberOfPages);
                     try
                     {
                         ocr ??= createOcr?.Invoke(bytes) ?? renderer;

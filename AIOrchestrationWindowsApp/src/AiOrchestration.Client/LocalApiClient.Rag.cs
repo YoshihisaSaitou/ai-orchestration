@@ -13,13 +13,29 @@ public interface IRagClient
     Task RebuildAsync(string project, string chat, CancellationToken token);
 }
 
-public sealed partial class LocalApiClient : IRagClient
+public interface IRagUploadClient
+{
+    Task<RagSourceV1> UploadAsync(string project, RagUploadV1 metadata, long? version, Stream stream, CancellationToken token);
+}
+
+public sealed partial class LocalApiClient : IRagClient, IRagUploadClient
 {
     public async Task<RagLibraryV1> LibraryAsync(string project, string chat, CancellationToken token) =>
         (await SendAsync<RagLibraryV1>(HttpMethod.Get, $"projects/{Escape(project)}/rag/sources?chatId={Escape(chat)}",
             null, null, null, token)).Value;
     public async Task<RagHitV1[]> SearchAsync(string project, RagQueryV1 query, CancellationToken token) =>
         (await SendAsync<RagHitV1[]>(HttpMethod.Post, $"projects/{Escape(project)}/rag/search", query, null, null, token)).Value;
+    public async Task<RagSourceV1> UploadAsync(string project, RagUploadV1 metadata, long? version,
+        Stream stream, CancellationToken token)
+    {
+        using var content = new StreamContent(stream, 128 * 1024);
+        content.Headers.ContentType = new("application/octet-stream");
+        content.Headers.Add("X-Rag-Upload", Convert.ToBase64String(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(metadata, JsonOptions)));
+        return (await SendAsync<RagSourceV1>(HttpMethod.Post, $"projects/{Escape(project)}/rag/upload",
+            content, metadata.JobId, version, token)).Value;
+    }
+
     public async Task<RagSourceV1> ImportAsync(string project, RagImportV1 input, RagSourceV1? original, CancellationToken token) =>
         (await SendAsync<RagSourceV1>(HttpMethod.Post, original == null ? $"projects/{Escape(project)}/rag/sources" :
             $"rag/sources/{Escape(original.Id)}/ingestions", input, input.JobId, original?.Version, token)).Value;
@@ -34,7 +50,7 @@ public sealed partial class LocalApiClient : IRagClient
 
 public static class RagFileReader
 {
-    public static IEnumerable<(string Path, string Name)> Select(string path, bool folder, CancellationToken token)
+    public static IEnumerable<(string Path, string Name)> Select(string path, bool folder, CancellationToken token, int capacity = RagFiles.Large)
     {
         var root = Path.GetFullPath(path);
         if (root.StartsWith(@"\\", StringComparison.Ordinal) ||
@@ -64,7 +80,7 @@ public static class RagFileReader
                 if (file is DirectoryInfo) { pending.Push(file.FullName); continue; }
                 var name = Path.GetRelativePath(parent, file.FullName).Replace('\\', '/');
                 if (!RagFiles.Allowed(name)) continue;
-                if (++count > 256 || (total += ((FileInfo)file).Length) > 16L * RagFiles.MaxBytes) throw new InvalidDataException();
+                if (++count > RagFiles.MaxFiles || (total += ((FileInfo)file).Length) > RagFiles.BatchLimit(capacity)) throw new InvalidDataException();
                 yield return (file.FullName, name);
             }
         }
@@ -78,6 +94,20 @@ public static class RagFileReader
             if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
     }
 
+    public static FileStream OpenImport(string path, string name, int capacity)
+    {
+        CheckPath(path);
+        if (!RagFiles.Allowed(name)) throw new InvalidDataException();
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        try
+        {
+            if (stream.Length < 1 || stream.Length > RagFiles.FileLimit(name, capacity)) throw new InvalidDataException();
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
+    }
+
     public static async Task<RagImportV1> ReadImportAsync(string path, string name, string chat, string profile, CancellationToken token)
     {
         var job = Guid.NewGuid().ToString("N");
@@ -85,7 +115,7 @@ public static class RagFileReader
             return new(chat, name, await ReadAsync(path, token), profile, job);
         return new(chat, name, "", profile, job)
         {
-            Document = await ReadBytesAsync(path, RagFiles.MaxDocumentBytes, token)
+            Document = await ReadBytesAsync(path, RagFiles.FileLimit(name), token)
         };
     }
 

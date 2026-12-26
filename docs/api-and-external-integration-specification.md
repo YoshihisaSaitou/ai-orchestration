@@ -1148,3 +1148,10 @@ RagLibraryV1.visionModels は画像用の保存済み候補。RagImportV1.vision
 
 ## 初回の一文引用に向けた待機時の準備（052）
 内部のモデル要求の `IsPromptWarmup` は固定入力の準備を区別する設定で、モデルへの送信や履歴の保存対象外とする。通常の担当、Run、使用量にひも付けない。検索 API とキューの契約は変更しない。
+
+## 大容量の資料登録と検索（058）
+既存の JSON 登録に加え、認証済み POST /api/v1/projects/{projectId}/rag/upload を使う。本文は application/octet-stream、Content-Length 必須。X-Rag-Upload に UTF-8 JSON を Base64 化して渡す。項目は chatId、name（相対名）、profileId、jobId、visionModelId（省略可）、sourceId（更新時）、capacity（0～2）。絶対パスは送らない。更新時の If-Match、Idempotency-Key、所属検証、応答と進捗照会は既存登録と同じ。冪等性の照合にはメタデータと内容ハッシュを使う。容量超過や不正な形式は拒否し、他の API の受信上限は変更しない。
+
+## 定義文の検索と一文引用（061）
+
+引用語の定義を求める検索では score に定義文の加点を含める。topK の適用順、API の形式と入力制限は従来どおり。回答時の文の選択で検索結果や保存済みの引用番号は変更しない。

@@ -19,7 +19,10 @@ public sealed partial class KnowledgeDialog : ContentDialog
         InitializeComponent();
     }
 
-    private async void LoadLibrary(object sender, RoutedEventArgs args) => await Editor.OpenAsync();
+    private async void LoadLibrary(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button || !Editor.Ready) await Editor.OpenAsync();
+    }
     private async void Search(object sender, RoutedEventArgs args) => await Editor.SearchAsync();
     private async void Rebuild(object sender, RoutedEventArgs args) => await Editor.RebuildAsync();
     private void CancelWork(object sender, RoutedEventArgs args) => Editor.Cancel();

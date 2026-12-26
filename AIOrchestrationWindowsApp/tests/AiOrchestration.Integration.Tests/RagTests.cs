@@ -204,6 +204,16 @@ public sealed partial class RagTests : IAsyncLifetime
                 from rag_embeddings cross join numbers;
             """);
         await _store.RebuildAsync(default);
+        Assert.NotEmpty(await _service.SearchAsync(ProjectId, new(Chat, "test", [item.Id], "test"), default));
+        await Sql("""
+            create temporary table extra as
+                with recursive t(n) as (values(10001) union all select n+1 from t where n<100000) select n from t;
+            insert into rag_chunks select 'copy_'||n,document_id,project_id,n,content,content_hash,locator,terms
+                from (select * from rag_chunks limit 1) cross join extra;
+            insert into rag_embeddings select 'copy_'||n,project_id,profile_id,dimension,embedding,embedding_hash
+                from (select * from rag_embeddings limit 1) cross join extra;
+            """);
+        await _store.RebuildAsync(default);
         var error = await Assert.ThrowsAsync<RagException>(() =>
             _service.SearchAsync(ProjectId, new(Chat, "test", [item.Id], "test"), default));
         Assert.Equal("rag_index_required", error.Code);

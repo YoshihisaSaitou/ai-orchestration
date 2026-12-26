@@ -32,6 +32,27 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
         get => _vision;
         set { if (value != null) _vision = value; }
     }
+    private int _capacity = RagFiles.Large;
+    public int Capacity
+    {
+        get => _capacity;
+        set
+        {
+            if (value is < 0 or > RagFiles.Large || Busy || value == _capacity) return;
+            _capacity = value;
+            PropertyChanged?.Invoke(this, new(nameof(CapacityGuide)));
+        }
+    }
+
+    public string CapacityGuide
+    {
+        get
+        {
+            int Limit(string extension) => RagFiles.FileLimit("file." + extension, Capacity) / RagFiles.MiB;
+            return $"画像 {Limit("png")}、PDF {Limit("pdf")}、Word・Excel {Limit("docx")}、PowerPoint {Limit("pptx")}、" +
+                $"UTF-8 テキストと抽出本文は各 {Limit("txt")} MiB。合計 {RagFiles.BatchLimit(Capacity) / RagFiles.MiB} MiB・{RagFiles.MaxFiles}件まで。";
+        }
+    }
     public int Mode { get; set; } = previous?.Mode switch { "AUTO" => 1, "STRICT" => 2, _ => 0 };
     public string Query { get; set; } = "";
     public string Result { get; private set; } = "";
@@ -97,7 +118,8 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
     {
         if (Model == null) { Status = "モデルを選択してください。"; return; }
         Remember();
-        var files = await Task.Run(() => RagFileReader.Select(path, folder, token).ToArray(), token);
+        var files = await Task.Run(() => RagFileReader.Select(path, folder, token, Capacity).ToArray(), token);
+        long remaining = RagFiles.BatchLimit(Capacity);
         var failures = new List<string>();
         for (int i = 0; i < files.Length; i++)
         {
@@ -105,19 +127,23 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
             var (file, name) = files[i];
             Status = $"登録中 {i + 1} / {files.Length}　{name}";
             Notify();
-            RagImportV1 input;
             try
             {
-                input = await Task.Run(() => RagFileReader.ReadImportAsync(file, name, chat, Model.Id, token), token);
+                await using var stream = RagFileReader.OpenImport(file, name, Capacity);
+                if (stream.Length > remaining) throw new InvalidDataException();
+                remaining -= stream.Length;
+                var input = _api is IRagUploadClient
+                    ? new RagImportV1(chat, name, "", Model.Id, Guid.NewGuid().ToString("N"))
+                    : await Task.Run(() => RagFileReader.ReadImportAsync(file, name, chat, Model.Id, token), token);
                 if (RagFiles.IsDocument(name) && VisionModel.Id.Length > 0)
                     input = input with { VisionModelId = VisionModel.Id };
+                await ImportFileAsync(input, stream, i + 1, files.Length, token);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.DecoderFallbackException)
             {
                 failures.Add($"{name}（サイズ・文字コード・読取権限を確認してください）");
                 continue;
             }
-            try { await ImportFileAsync(input, i + 1, files.Length, token); }
             catch (LocalApiException e) when (e.StatusCode == System.Net.HttpStatusCode.UnprocessableEntity)
             {
                 failures.Add($"{name}（{e.Message}）");
@@ -129,24 +155,39 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
             Status += $" 未登録 {failures.Count} 件\n" + string.Join("\n", failures);
     });
 
-    private async Task ImportFileAsync(RagImportV1 input, int current, int count, CancellationToken token)
+    private async Task ImportFileAsync(RagImportV1 input, Stream stream, int current, int count, CancellationToken token)
     {
         var existing = _all.FirstOrDefault(s => string.Equals(s.Name, input.Name, StringComparison.OrdinalIgnoreCase));
-        var pending = _api!.ImportAsync(project, input, existing, token);
+        var pending = _api is IRagUploadClient upload
+            ? upload.UploadAsync(project, new(chat, input.Name, input.ProfileId, input.JobId, input.VisionModelId,
+                existing?.Id, Capacity), existing?.Version, stream, token)
+            : _api!.ImportAsync(project, input, existing, token);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        string? phase = null;
         while (await Task.WhenAny(pending, Task.Delay(1000, token)) != pending && !token.IsCancellationRequested)
         {
             try
             {
-                var job = await _api.ProgressAsync(input.JobId, token);
+                var job = await _api!.ProgressAsync(input.JobId, token);
+                if (phase != null && phase != job.State) elapsed.Restart();
+                phase = job.State;
                 Status = job.State switch
                 {
+                    "index" => $"索引を保存中 {current} / {count}　{input.Name}",
+                    "extract" => $"本文を抽出中 {current} / {count}　{input.Name}",
                     "vision" => $"写真・図をAIで解析中 {current} / {count}　{input.Name}  ·  {job.Completed + 1} / {job.Total} 点",
                     "ocr" when RagFiles.IsImage(input.Name) => $"画像の文字認識中（OCR） {current} / {count}　{input.Name}",
-                    "ocr" => $"文字認識中（OCR） {current} / {count}　{input.Name}  ·  {job.Completed + 1} / {job.Total} ページ",
+                    "ocr" => $"ページを処理中（OCR含む） {current} / {count}　{input.Name}  ·  {job.Completed + 1} / {job.Total} ページ",
                     _ => $"登録中 {current} / {count}　{input.Name}  ·  {job.Completed} / {job.Total} 区間"
                 };
+                if (job.Completed > 0 && job.Completed < job.Total && elapsed.Elapsed.TotalSeconds >= 1)
+                {
+                    var left = elapsed.Elapsed.TotalSeconds * (job.Total - job.Completed) / job.Completed;
+                    Status += $"　{100 * job.Completed / job.Total}%（この工程の残り約{Math.Ceiling(left)}秒）";
+                }
                 Notify();
             }
+            catch (LocalApiException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound) { continue; }
             catch (Exception e) when (e is LocalApiException or HttpRequestException or OperationCanceledException) { break; }
         }
         var item = await pending;
@@ -170,11 +211,12 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
     public Task SearchAsync() => ExecuteAsync(async token =>
     {
         Result = "";
-        if (string.IsNullOrWhiteSpace(Query) || !TrySelect(out var selection, true))
+        if (string.IsNullOrWhiteSpace(Query))
         {
             Status = "検索語を入力し、資料を選択してください。";
             return;
         }
+        if (!TrySelect(out var selection, true)) return;
         var hits = await _api!.SearchAsync(project, new(chat, Query, selection!.SourceIds, selection.ProfileId), token);
         Result = string.Join("\n\n", hits.Select((h, i) => $"[{i + 1}] {h.Name}  {h.Locator}  ·  第{h.Version}版\n{h.Text}"));
         Status = $"検索候補 {hits.Length} 件";
@@ -186,9 +228,10 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
         if (Busy && !search) return false;
         if (Mode == 0 && !search) return true;
         var ids = Rows.Where(r => r.Included).Select(r => r.Source.Id).ToArray();
-        if (ids.Length is < 1 or > 256 || Model == null)
+        if (ids.Length is < 1 or > RagFiles.MaxFiles || Model == null ||
+            Rows.Where(r => r.Included).Sum(r => (long)r.Source.Chunks) > RagFiles.MaxChunks)
         {
-            Status = "資料を1〜256件選んでください。";
+            Status = "資料を1〜1,000件、合計10万区間以内に絞ってください。";
             Notify();
             return false;
         }
@@ -206,10 +249,10 @@ public sealed class KnowledgeViewModel(Func<CancellationToken, Task<IRagClient>>
             Notify();
             await work(op.Token);
         }
-        catch (OperationCanceledException) { Status = "処理を中断しました。一覧を更新して登録状況を確認してください。"; }
+        catch (OperationCanceledException) { Status = "処理を中断しました。一覧を更新し、同じファイルを選ぶと再開できます。"; }
         catch (LocalApiException e) { Status = e.Message; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
-        { Status = "ファイルの形式・権限・サイズを確認してください。画像・文書16 MiB、UTF-8 テキスト1 MiB、合計16 MiB・256件までです。"; }
+        { Status = "ファイルの形式・権限・サイズを確認してください。" + CapacityGuide; }
         catch (Exception) { Status = "ナレッジを操作できません。一覧を更新して接続を確認してください。"; }
         finally { _operation = null; Notify(); }
     }

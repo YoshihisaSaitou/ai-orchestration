@@ -1,0 +1,92 @@
+work_item_id: ao-rag-search-059
+summary: "Fix HV-058-01 FTS5 retrieval and accelerate exact vector ranking. Keep evidence and generation performance. Retest same 100k question."
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/agent-orchestration.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+
+requirements: ["FR-RAG-013","FR-RAG-001..012","NFR-PER-006"]
+acceptance_criteria: ["AC-FAST-01","AC-FAST-02","AC-FAST-03"]
+test_ids: ["T-FAST-01","T-FAST-02","T-FAST-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/detailed-design.md","docs/adr/adr-006-local-rag.md"]
+  reason: "Document query execution and accuracy/performance regression checks. No new schema or API."
+  status: complete
+  updated_docs: ["docs/detailed-design.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["Debug CPU timing noise, repeated templates. Exact scan remains linear. Same 058 worktree e3f80ed + 1CAC3CBDEAEC3B5A5A03578F11A4662AA54C94CC6719BE8C82931A810A346B9B."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["IMP-01 scoped FTS and exact vector path, IMP-02 regression coverage"]
+  review: ["REV-01 verify boundaries, ranking, docs, integrity, cache lifetime"]
+  test: ["T-FAST-01..03 real isolated 100k"]
+  human_verification: ["Owner evaluates latency without artificial guarantees"]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["docs/detailed-design.md","docs/adr/adr-006-local-rag.md","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagReranker.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagPorts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RagVectors.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagLargeTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagExactSearchTests.cs"]
+  commands: ["AIOrchestrationWindowsApp: dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -m:1","dotnet build AIOrchestrationWindowsApp.slnx @flags -v:q","dotnet test tests/AiOrchestration.Integration.Tests @flags -v:minimal --no-build --filter 'FullyQualifiedName~RagTests|FullyQualifiedName~RagRerankerTests|FullyQualifiedName~SqliteConversationRepositoryTests'","flags -m:1 --no-restore -p:BaseOutputPath=bin/Rag059/ -p:DefaultItemExcludesInProjectFolder=bin/** -c Debug. AO_TEST_STATUS_SERVER=b10715.","git diff --check with core.safecrlf=false core.whitespace=cr-at-eol; SHA256 sorted worktree path:SHA256 excluding state"]
+  test_results: ["Locked restore + build pass 0 warnings/errors. 96 focused tests pass, 4 separate scan/vision opt-in skipped. Includes legacy rank vs new SQL, 1024d x1040 candidates, per-query results, NaN, corruption, cancellation, strict scope and 100001 limit. diff check pass."]
+  transition_matrix_refs: ["T-FAST-01..03. Query scoped count & healthy -> embed with no open read -> reauthorize in snapshot -> strict prefilter -> FTS top 20 + exact vectors -> RRF rerank. Failure before or during scan returns no partial results. New query builds new dictionary. Existing authoritative SQLite writer and commit/publication checks unchanged."]
+  known_limitations: ["Cache limited to 512 vectors or 2 MiB per search. Exact scan reads all selected bytes. Repeated data and CPU variability affect timings."]
+
+review_evidence:
+  reviewed_revision: "e3f80ed with frozen Rag059 tree E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+  findings: []
+  recommendation: "Pass. Separate read-only review by implementation actor. AC-FAST-01 sees same Active filter, query-bound IDs, double scope validation, STRICT exclusion before limiting and order by rank,chunk_id. AC-FAST-02 checked length and checksum, exact bytes on hits, local reader ownership, finite sequential double and ordinal ties, all rows still checked even after top 20. AC-FAST-03 prompt path untouched. Both affected docs align. No schema or HTTP migration. Real timings pending."
+
+test_evidence:
+  build_identity: "Debug Rag059 e3f80ed + E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  environment: ["Windows x64 .NET 10 SQLite FTS5 llama.cpp b10715 CPU Qwen3-Embedding-0.6B Q8_0 1024d Gemma-4-E4B Q4_0","SQLite backup + KnowledgeViewModel large import 99959 + OCR 41. Actual LocalApiClient and isolated Host and Worker. Normal DB quick_check ok after final restart."]
+  results: ["T-FAST-01,02 PASS. 96 focused passed 4 skipped. Locked build no warnings/errors. dotnet test AIOrchestrationWindowsApp.slnx @flags --no-build -v:minimal with local scan and vision: 588 passed 8 opt-in skipped 1 Assert.Contains failure in DocumentVisionRealFolderThroughDesktopHostAndLocalModels. Reran --filter FullyQualifiedName~DocumentVisionRealFolderThroughDesktopHostAndLocalModels alone, PASS unchanged. Initial cause not reproduced.","T-FAST-03 PASS same question and all 5 IDs/order/scores, verified supports page 12 L35-44, 157/2 tokens. HV-058-01 improved. Additional term control on 058 timed out at 480 s, optional old rank not run to completion. Sampled generation timings vary. See rag059-100k-results.md.","Temporary comparison harness dotnet exec modes host, query, vectors and ask. Compared SQLite hashes, usage and task durations. Verified fixture SHA and selected counts. Removed isolated copies after shutdown. Normal 059 Desktop, Host, Worker connected and original STRICT PDF selected. git diff --check pass."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Debug Rag059 E25D2BC276B50FF449233795810FEE42A432BAB6987101D2DFD8414F5C267A44"
+  environments: ["Windows CPU, normal app restored. Local 100k test on isolated backup."]
+  measurements: ["Search 85.868 s to 3.927 s median. Vector path median 5.278 to 3.425 s. First total 93.769 to 10.123 s. Controlled generation medians 10.730 to 10.772 s. CPU load up to 100%, high variance, 130 repeated templates."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/detailed-design.md","docs/adr/adr-006-local-rag.md",".agents/work-items/ao-rag-large-058/rag058-100k-results.md",".agents/work-items/ao-rag-search-059/rag059-100k-results.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human owner to judge observed latency and variability, including repeated templates and incomplete optional 058 term comparison."]
+  first_next_action: "Human: inspect rag059-100k-results.md, confirm original STRICT citation in Desktop and assess latency."
+
+progress_reporting:
+  current: "T-FAST-01..03 passed, same 100k quote verified. Nonmandatory skips and variance recorded. Awaiting human decision."

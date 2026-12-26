@@ -154,15 +154,28 @@ public sealed partial class MainWindow : Window
         await RoleSummary.RefreshAsync(ViewModel.ChatId);
     }
 
+    private readonly Dictionary<string, KnowledgeViewModel> _knowledgeEditors = new();
+    private int _capacity = AiOrchestration.Contracts.Rag.RagFiles.Large;
+
     private async void OpenKnowledge(object sender, RoutedEventArgs args)
     {
         if (!ViewModel.HasChat) return;
         var chat = ViewModel.ChatId;
-        using var editor = new KnowledgeViewModel(async token => (IRagClient)await _catalogConnection(token),
-            ViewModel.ProjectId, chat, ViewModel.Knowledge);
+        if (!_knowledgeEditors.TryGetValue(chat, out var editor))
+        {
+            editor = new KnowledgeViewModel(async token => (IRagClient)await _catalogConnection(token),
+                ViewModel.ProjectId, chat, ViewModel.Knowledge) { Capacity = _capacity };
+            _knowledgeEditors.Add(chat, editor);
+        }
         var dialog = new KnowledgeDialog(editor, this) { XamlRoot = Workspace.XamlRoot };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
             ViewModel.SetKnowledge(chat, dialog.Selection);
+        _capacity = editor.Capacity;
+        if (!editor.Busy)
+        {
+            _knowledgeEditors.Remove(chat);
+            editor.Dispose();
+        }
     }
 
     private void OpenModelSearch(object sender, RoutedEventArgs args)
@@ -407,6 +420,7 @@ public sealed partial class MainWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         EndFolderDrag();
+        foreach (var editor in _knowledgeEditors.Values) editor.Dispose();
         _statusLifetime.Cancel();
         _statusLifetime.Dispose();
         RoleSummary.PropertyChanged -= OnInlineEditorChanged;

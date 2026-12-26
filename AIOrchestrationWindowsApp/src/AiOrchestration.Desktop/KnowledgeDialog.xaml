@@ -21,7 +21,13 @@
                       ItemsSource="{x:Bind Editor.VisionOptions, Mode=OneWay}" SelectedItem="{x:Bind Editor.VisionModel, Mode=TwoWay}"
                       IsEnabled="{x:Bind Editor.Ready, Mode=OneWay}"/>
             <TextBlock Text="単独画像とPDF・Word・Excel・PowerPoint内の写真や図も解析できます。「モデル検索」で画像解析用モデルを保存し、ここで選択します。Officeでは埋め込み画像が対象です。1文書64点まで。AIの説明はAUTOでのみ参照します。" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
-            <TextBlock Text="JPEG・PNG・静止WebPとPDFの画像ページは自動で文字認識します。画像・PDF・Word（.docx）・Excel（.xlsx）・PowerPoint（.pptx）は各16 MiB、UTF-8 テキストと抽出本文は各1 MiBまで。合計16 MiB・256件まで。登録と解除はすぐに反映されます。同じ相対名の登録は既存資料を更新します。" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            <ComboBox Header="登録容量" HorizontalAlignment="Stretch" SelectedIndex="{x:Bind Editor.Capacity, Mode=TwoWay}" IsEnabled="{x:Bind Editor.Ready, Mode=OneWay}">
+                <ComboBoxItem Content="省メモリ"/>
+                <ComboBoxItem Content="標準"/>
+                <ComboBoxItem Content="大容量"/>
+            </ComboBox>
+            <TextBlock Text="{x:Bind Editor.CapacityGuide, Mode=OneWay}" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
+            <TextBlock Text="閉じても登録を続けます。中断後は同じファイルとモデルを選ぶと保存済みの埋め込みを再利用します。同じ相対名の資料は更新されます。" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                 <Button Content="ファイル追加" Click="PickFile" IsEnabled="{x:Bind Editor.Ready, Mode=OneWay}" HorizontalAlignment="Stretch"/>
                 <Button Grid.Column="1" Content="フォルダー追加" Click="PickFolder" IsEnabled="{x:Bind Editor.Ready, Mode=OneWay}" HorizontalAlignment="Stretch"/>

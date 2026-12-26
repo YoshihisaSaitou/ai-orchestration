@@ -27,14 +27,15 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
         return new(sources, embedding.Models(), degraded) { VisionModels = vision?.Models() ?? [] };
     }
 
-    public async Task<RagSourceV1> ImportAsync(string project, RagImportV1 input, string? id, long version, CancellationToken token)
+    public async Task<RagSourceV1> ImportAsync(string project, RagImportV1 input, string? id, long version, CancellationToken token,
+        int capacity = RagFiles.Large)
     {
         await ScopeAsync(project, input.ChatId, token);
-        if (!RagFiles.Allowed(input.Name) || !Guid.TryParseExact(input.JobId, "N", out _) ||
+        if (capacity is < 0 or > RagFiles.Large || !RagFiles.Allowed(input.Name) || !Guid.TryParseExact(input.JobId, "N", out _) ||
             (RagFiles.IsDocument(input.Name)
-                ? input.Text != "" || input.Document is not { Length: > 0 and <= RagFiles.MaxDocumentBytes }
+                ? input.Text != "" || input.Document is not { Length: > 0 } || input.Document.Length > RagFiles.FileLimit(input.Name, capacity)
                 : input.Document != null || string.IsNullOrWhiteSpace(input.Text) || input.Text.Contains('\0') ||
-                  Encoding.UTF8.GetByteCount(input.Text) > RagFiles.MaxBytes))
+                  Encoding.UTF8.GetByteCount(input.Text) > RagFiles.TextLimit(capacity)))
             throw new RagException("RAG_FILE", "ファイル名、文字コード、サイズを確認してください。");
         if (!embedding.Models().Any(m => m.Id == input.ProfileId)) throw RagException.Model();
         if (input.VisionModelId != null && (!RagFiles.IsDocument(input.Name) ||
@@ -51,7 +52,8 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
             if (!_jobs.TryAdd(input.JobId, job)) throw RagException.Conflict();
             try
             {
-                if (existing != null && existing.Hash == RagDigest.SourceHash(input) && existing.ProfileId == input.ProfileId &&
+                var hash = RagDigest.SourceHash(input);
+                if (existing != null && existing.Hash == hash && existing.ProfileId == input.ProfileId &&
                     existing.VisionModelId == input.VisionModelId)
                 {
                     _jobs[input.JobId] = job with { State = "completed", Total = existing.Chunks, Completed = existing.Chunks };
@@ -64,21 +66,34 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
                         {
                             _jobs[input.JobId] = job = new(input.JobId, "vision", completed, total);
                             return vision!.DescribeAsync(input.VisionModelId, jpeg, token);
-                        });
-                var parts = chunks.Take(10001).ToArray();
-                if (parts.Length > 10000) throw new RagException("rag_index_required", "資料を分割してください。");
+                        }, RagFiles.TextLimit(capacity));
+                var parts = chunks.Take(RagFiles.MaxChunks + 1).ToArray();
+                if (parts.Length > RagFiles.MaxChunks) throw new RagException("rag_index_required", "資料を分割してください。");
                 if (parts.Length == 0) throw RagException.InvalidData();
+                var known = await storage.PrepareVectorsAsync(project, input, id, token);
+                var batch = new List<RagVector>(16);
                 var pieces = new RagPiece[parts.Length];
                 for (int i = 0; i < parts.Length; i++)
                 {
                     token.ThrowIfCancellationRequested();
                     _jobs[input.JobId] = job = new(input.JobId, "embed", i, parts.Length);
                     var (text, locator) = parts[i];
-                    pieces[i] = new(text, locator, string.Join(' ', Terms(text)),
-                        Normalize(await embedding.EmbedAsync(input.ProfileId, text, token)));
+                    var key = RagDigest.Hash(text);
+                    pieces[i] = new(text, locator, string.Join(' ', Terms(text)), key);
+                    if (!known.Add(key)) continue;
+                    batch.Add(new(key, Normalize(await embedding.EmbedAsync(input.ProfileId, text, token))));
+                    var memory = GC.GetGCMemoryInfo();
+                    var pressure = memory.HighMemoryLoadThresholdBytes > 0 &&
+                        memory.MemoryLoadBytes > memory.HighMemoryLoadThresholdBytes * .9;
+                    if (i == 0 || batch.Count >= (pressure ? 4 : 16))
+                    {
+                        await storage.StageVectorsAsync(project, input, batch, token);
+                        batch.Clear();
+                    }
                 }
+                if (batch.Count > 0) await storage.StageVectorsAsync(project, input, batch, token);
                 _jobs[input.JobId] = job = job with { State = "index", Completed = parts.Length };
-                var result = await storage.SaveAsync(project, input, id, version, pieces, token);
+                var result = await storage.SaveAsync(project, input, id, version, hash, pieces, token);
                 _jobs[input.JobId] = job with { State = "completed" };
                 return result;
             }
@@ -179,28 +194,16 @@ public sealed partial class RagService(IRagStorage storage, IRagEmbedding embedd
     {
         await ScopeAsync(project, query.ChatId, token);
         if (string.IsNullOrWhiteSpace(query.Query) || query.Query.Length > 32768 || query.TopK is < 1 or > 20 ||
-            query.SourceIds is not { Length: >= 1 and <= 256 } || query.SourceIds.Any(string.IsNullOrWhiteSpace) ||
+            query.SourceIds is not { Length: >= 1 and <= RagFiles.MaxFiles } || query.SourceIds.Any(string.IsNullOrWhiteSpace) ||
             string.IsNullOrWhiteSpace(query.ProfileId)) throw RagException.Scope();
         var terms = Terms(query.Query).Distinct().Take(64).ToArray();
         var match = string.Join(" OR ", terms.Select(t => $"\"{t}\""));
-        var (sources, degraded) = await storage.ListAsync(project, token);
-        if (degraded) throw RagException.Index();
-        if (sources.Count(s => s.ProfileId == query.ProfileId && query.SourceIds.Contains(s.Id)) != query.SourceIds.Length)
-            throw RagException.Scope();
+        await storage.ValidateSearchAsync(project, query, token);
         var shortQuery = string.Concat(query.Query.EnumerateRunes().Take(512));
         var q = Normalize(await embedding.EmbedQueryAsync(query.ProfileId, shortQuery, token));
         // Re-read the authorised version after the potentially long model call.
-        var items = await storage.FindAsync(project, query, match, DateTimeOffset.UtcNow, token, strict);
-        double Cosine(RagCandidate item)
-        {
-            token.ThrowIfCancellationRequested();
-            if (item.Vector.Length != q.Length) throw RagException.InvalidData();
-            double sum = 0;
-            for (int i = 0; i < q.Length; i++) sum += q[i] * (double)item.Vector[i];
-            return double.IsFinite(sum) ? sum : throw RagException.InvalidData();
-        }
-        var ranked = items.OrderByDescending(Cosine).ThenBy(x => x.Hit.ChunkId, StringComparer.Ordinal).ToArray();
-        return RagReranker.Rank(ranked, query, terms, token);
+        var items = storage.FindAsync(project, query, match, q, DateTimeOffset.UtcNow, token, strict);
+        return await RagReranker.RankAsync(items, query, terms, token);
     }
 
     public async Task<RagSnapshot> SnapshotAsync(string project, string chat, string query, RagSelectionV1 selection, CancellationToken token)

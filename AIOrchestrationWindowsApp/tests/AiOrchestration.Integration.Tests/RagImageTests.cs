@@ -98,7 +98,7 @@ public sealed partial class RagTests
         }
         await Assert.ThrowsAsync<RagException>(() => Import("a.jpeg", "fake"));
         await Assert.ThrowsAsync<RagException>(() => _service.ImportAsync(ProjectId,
-            Request("large.png", new byte[RagFiles.MaxDocumentBytes + 1]), null, 0, default));
+            Request("large.png", new byte[RagFiles.MaxImagesBytes + 1]), null, 0, default));
         // Valid 8193 x 1 white PNG, one pixel beyond the maximum width.
         var wide = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAIAEAAAABCAIAAAAW69wJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAL0lEQVR4nO3BIQEAAAACIP+f1hNGIAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHowK2Koj1qAM44AAAAASUVORK5CYII=");
         var error = await Assert.ThrowsAsync<RagException>(() =>

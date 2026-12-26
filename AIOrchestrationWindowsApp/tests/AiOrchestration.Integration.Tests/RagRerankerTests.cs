@@ -6,6 +6,33 @@ namespace AiOrchestration.Integration.Tests;
 public sealed partial class RagTests
 {
     [Fact]
+    public async Task DefinitionSurvivesMoreThanTwentyLiteralMentionsAndKeepsTheOriginalEvidence()
+    {
+        var ids = new List<string>();
+        for (int i = 0; i < 24; i++)
+            ids.Add((await Import($"log{i}.txt", $"別館{i}の「保守対象機器」を点検した。")).Id);
+        _model.Vector = [0, 1];
+        const string definition = "保守対象機器とは、対象表に登録した機器をいう。";
+        var rule = await Import("rules.txt", "説明。\n" + definition);
+        _model.Vector = [1, 0];
+        const string prompt = "「保守対象機器」とは何ですか。一文を引用してください。";
+        var query = new RagQueryV1(Chat, prompt, [.. ids, rule.Id], "test");
+        var hits = await _service.SearchAsync(ProjectId, query, default);
+        Assert.Equal(rule.Id, hits[0].SourceId);
+        Assert.True(hits[0].Score > hits[1].Score);
+        Assert.Equal(hits[0].ChunkId, Assert.Single(await _service.SearchAsync(
+            ProjectId, query with { TopK = 1 }, default)).ChunkId);
+        var snapshot = await _service.SnapshotAsync(ProjectId, Chat, prompt, new("STRICT", query.SourceIds, "test"), default);
+        Assert.Equal(hits.Select(h => h.ChunkId), snapshot.ChunkIds);
+        RagEvidence.FormatForAnswer(new("STRICT", hits), prompt, out var quote);
+        Assert.Equal(new RagEvidence.QuoteCandidate(1, definition), quote);
+        Assert.DoesNotContain(await _service.SearchAsync(ProjectId, query with { SourceIds = [.. ids] }, default),
+            hit => hit.SourceId == rule.Id);
+        Assert.NotEqual(rule.Id, (await _service.SearchAsync(ProjectId,
+            query with { Query = "「保守対象機器」を点検した場所は？" }, default))[0].SourceId);
+    }
+
+    [Fact]
     public async Task RerankFindsWholeSentenceBeforeLimitingAndFreezesTheSameOrder()
     {
         var fragmented = await Import("index.txt", "「鍵の保管場所」\n返却期限。返却期限。返却期限。");

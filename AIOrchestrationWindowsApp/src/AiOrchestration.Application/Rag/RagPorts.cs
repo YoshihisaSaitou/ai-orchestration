@@ -4,18 +4,23 @@ using AiOrchestration.Contracts.Rag;
 
 namespace AiOrchestration.Application.Rag;
 
-public sealed record RagPiece(string Text, string Locator, string Terms, float[] Vector);
-public sealed record RagCandidate(RagHitV1 Hit, float[] Vector, int? KeywordRank);
+public sealed record RagPiece(string Text, string Locator, string Terms, string Hash);
+public sealed record RagVector(string Hash, float[] Vector);
+public sealed record RagCandidate(RagHitV1 Hit, double Similarity, int? KeywordRank);
 public sealed record RagSnapshot(string Mode, string ProfileId, string[] SourceIds, string[] ChunkIds, DateTimeOffset RetrievedAt);
 
 public interface IRagStorage
 {
     Task<string> ScopeAsync(string chatId, CancellationToken token);
     Task<(RagSourceV1[] Sources, bool Degraded)> ListAsync(string project, CancellationToken token);
-    Task<RagSourceV1> SaveAsync(string project, RagImportV1 input, string? id, long version, RagPiece[] pieces, CancellationToken token);
+    Task<HashSet<string>> PrepareVectorsAsync(string project, RagImportV1 input, string? source, CancellationToken token);
+    Task StageVectorsAsync(string project, RagImportV1 input, IReadOnlyList<RagVector> vectors, CancellationToken token);
+    Task<RagSourceV1> SaveAsync(string project, RagImportV1 input, string? id, long version, string hash, RagPiece[] pieces, CancellationToken token);
     Task DeleteAsync(string project, string id, long version, CancellationToken token);
     Task RebuildAsync(CancellationToken token);
-    Task<List<RagCandidate>> FindAsync(string project, RagQueryV1 query, string match, DateTimeOffset now, CancellationToken token, bool strict = false);
+    Task ValidateSearchAsync(string project, RagQueryV1 query, CancellationToken token);
+    IAsyncEnumerable<RagCandidate> FindAsync(string project, RagQueryV1 query, string match, float[] queryVector,
+        DateTimeOffset now, CancellationToken token, bool strict = false);
     Task<RagContextV1?> ContextAsync(string runId, CancellationToken token);
 }
 

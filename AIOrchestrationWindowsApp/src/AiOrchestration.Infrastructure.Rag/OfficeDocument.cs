@@ -9,13 +9,13 @@ namespace AiOrchestration.Infrastructure.Rag;
 
 internal sealed partial class OfficeDocument(ZipArchive zip, DocumentVisuals? visuals, CancellationToken token)
 {
-    private const int MaxXml = 8 * RagFiles.MaxBytes;
+    private const int MaxXml = 32 * RagFiles.MiB;
     private readonly HashSet<string> _read = new(StringComparer.Ordinal);
 
     public static IEnumerable<Block> Read(string extension, ZipArchive zip, DocumentVisuals? visuals, CancellationToken token)
     {
         if (zip.Entries.Count > 4096) throw Limit();
-        long remaining = 64L * RagFiles.MaxBytes;
+        long remaining = 512L * RagFiles.MiB;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in zip.Entries)
         {

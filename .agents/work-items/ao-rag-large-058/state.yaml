@@ -1,0 +1,92 @@
+work_item_id: ao-rag-large-058
+summary: Implement proposed large-file RAG capacity, background, resume and search while preserving quality and answer speed. Retest original question.
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/agent-orchestration.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+
+requirements: ["FR-RAG-001..013","NFR-PER-006"]
+acceptance_criteria: ["AC-LARGE-01","AC-LARGE-02","AC-LARGE-03","AC-LARGE-04"]
+test_ids: ["T-LARGE-01","T-LARGE-02","T-LARGE-03","T-LARGE-04"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+  reason: Large local imports, durable vector reuse, upload API and exact search limits.
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["CPU load and file type affect timing. OCR and image analysis rerun on re-selection. Limit untrusted payload and vector retention."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["IMP-001 Upload and limits","IMP-002 Resume and exact ranking","IMP-003 Desktop and regression tests"]
+  review: ["REV-001 Freeze and check scope, memory, data, lifecycle, migration, docs."]
+  test: ["T-LARGE-01..04 per ADR-006"]
+  human_verification: ["HUM-001 Evaluate UX and machine limits."]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: ["AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagPorts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagContracts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagFiles.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/KnowledgeDialog.xaml.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Host/RagEndpoints.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/AiOrchestration.Infrastructure.Rag.csproj","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/DocumentExtractor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/OfficeDocument.Pictures.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/OfficeDocument.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagReranker.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/KnowledgeViewModel.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagDocumentTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagImageTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs","docs/adr/adr-006-local-rag.md","docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/023_rag_pending_vectors.sql","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.RagVectors.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagLargeTests.cs"]
+  commands: ["dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -m:1","dotnet build AIOrchestrationWindowsApp.slnx @flags -v:q","flags -c Debug -m:1 --no-restore -p:BaseOutputPath=bin/Rag058/ -p:DefaultItemExcludesInProjectFolder=bin/**","dotnet test tests/AiOrchestration.Integration.Tests @flags -v:q --no-build --filter 'FullyQualifiedName~RagTests|FullyQualifiedName~RagRerankerTests|FullyQualifiedName~SqliteConversationRepositoryTests'","git -c core.safecrlf=false -c core.whitespace=cr-at-eol diff --check; SHA256 sorted changed-path:SHA256 LF, excluding state"]
+  test_results: ["Pass restore locked, build 0 warnings/errors and diff check. e3f80ed + 1CAC3CBDEAEC3B5A5A03578F11A4662AA54C94CC6719BE8C82931A810A346B9B","Pass 93 focused Integration, 4 opt-in skipped pending test phase. Real 33 MiB+ DOCX through Desktop client and Kestrel, 4.5M character end retrieval, 11000 full vs streaming rank, 100001 refusal, interrupted restart, isolation, expiry and bad vector replacement. Baseline prior Host 5 ranked hits, 11/11 literal first."]
+  transition_matrix_refs: ["ADR-006 T-LARGE-01/02. Open -> capacity and batch checks -> waiting/upload -> extract/OCR/vision -> embed -> atomic commit -> refresh. Dialog dismissal retains per-chat editor. Cancel, failure, dispose before commit keep old version. Same scope, name, profile and chunk hash after retry reuses valid staged vectors. Expiry after 7 days on next prepare, deletion and commit clear pending. Concurrent stale version rolls back in repository writer.","T-LARGE-03. Scope before query -> revalidate and count in read snapshot -> STRICT exclusions before rank -> exact top 20 per channel -> existing RRF and rerank -> unchanged evidence validation. Over cap fails closed."]
+  known_limitations: ["One raw file in Host RAM plus decoder buffers. No raw file persistence. OCR, rendering and incomplete batches rerun after re-selection. Wall time depends on CPU and exact scan volume."]
+
+review_evidence:
+  reviewed_revision: "e3f80ed + frozen 32-file 1CAC3CBDEAEC3B5A5A03578F11A4662AA54C94CC6719BE8C82931A810A346B9B"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+  findings: []
+  recommendation: "Pass REV-001, separate read-only review by the same actor after handoff. FR-RAG-013 matches new ADR precedence and 7 updated docs. Checked authenticated byte stream cap before allocation, format/zip limits, per-chat dialog lifetimes, scoped SHA-checked pending data and versioned commit/retirement rollback. Keyword ranks limited by SQL. Vector and phrase rank union retains each original top-20, ties and sentence weights. Worker prompt and evidence verification unchanged. No blocking findings. Confirm actual machine timings, UI and scan with opt-ins."
+
+test_evidence:
+  build_identity: "Debug Rag058 e3f80ed + 1CAC3CBDEAEC3B5A5A03578F11A4662AA54C94CC6719BE8C82931A810A346B9B (hash rechecked before live question)"
+  environment: ["2026-12-24 UTC Codex Test. Windows x64 .NET 10 WinUI Debug desktop with bundled Host and freshly built Worker, Microsoft.Data.Sqlite 10.0.11 v23, b10715 local CPU. Original PDF Japanese Qwen3 Embedding 0.6B Q8_0 last 1024. Gemma-4-E4B Q4_0 4b4a2c1d. Balanced custom proofreader and Worker role version 9, STRICT."]
+  results: ["Pass T-LARGE-01..03. 93 focused tests + 4 opt-in initially skipped. Boundary table all three modes, Kestrel binary 33+ MiB DOCX, upload replay and digest conflict, malformed UTF8, old file validation and scope. Separate database with long text 4,500,000 + tail retrieved after 10k chunks, full vs bounded RRF at 11k with ties, 100001 cap. Retry with new repository, changed-only inference, TTL, checksum corruption, multiple projects and profiles, release and rollback. No synthetic raw data added to actual library.","Backup pre-058-20261224T222414Z.db via sqlite3 online backup under LocalAppData app backups. SHA256 c8aa768b532ac2ac0116840ae6e261431b1e734825d343a7c78d8a97816a2aee. Integrity ok and foreign_key_check empty before/after v22->23. WAL. Compared all rows to backup after upgrade 96 runs, 432 messages, 2 sources, 82 chunks/embeddings, 42 citations unchanged.","Old Desktop closed empty draft, host/worker idle graceful Ctrl+C. Rag058 Desktop default large preset observed, reconnect after startup timeout while restoring ~740MB historical logs. Checked existing 41-chunk Japanese profile on same conversation STRICT. Same custom proofreading agent and Worker, no added models.","T-LARGE-01..03 Pass: dotnet test AIOrchestrationWindowsApp.slnx @flags --no-build -v:minimal AO_TEST_STATUS_SERVER, AO_TEST_RAG_SCAN original local PDF, AO_TEST_RAG_QUERY quoted term, AO_TEST_SMOLVLM_ID installed pair, AO_TEST_VISION_LANDSCAPE Windows fixture. 586 passed, 0 failed. Includes scan OCR, real vision, upload. 8 unrelated opt-in hub/download and model/runtime scenarios not run. No downloads. No publishing, schema downgrade, clean machine installation, forced disk-full or maximum-size soak performed.","T-LARGE-04 same question verified before and after via LocalHostDiscovery.SearchAsync. Top 5 identical locators and scores. 12 L35-44 .072939840294757, 4 L1-28 .0717171749802688, 11 L1-16 .050756043992458, 10 L17-32 .0495895436188681, 10 L1-17 .0489095812764301. 11/11 fixed terms top one literal both builds.","T-LARGE-04 accuracy pass. Original Japanese question on non-quasi-noncombustible materials sent in Desktop STRICT with previous PDF only. All 5 new runs (4 updated Worker, 1 prior) same ordered chunk IDs and original quote with opening bracket, p12 OCR L35-44 verified supports; checked public message and chunk hash and locator via SQLite read-only. 157 input, 2 output. quick_check ok, zero pending. Final UI shows latest citation and time. All 3 processes confirmed Rag058.","T-LARGE-04 timing measured, no increase in prompt size or altered generation path. Task/Run seconds prior 057 day 3.253/3.657 controlled. Today 058 cold retrieval 5.586/9.757, repeat 0.990/1.339, after Worker restart 3.673/4.606. Interleaved same-day comparison with 058 Host/Desktop and loaded Qwen, graceful Ctrl+C idle Worker only, same launchSettings, poll after 24s then twice 4s apart, 60s idle. 057 Worker 3.556/3.790 vs 058 Worker 3.615/3.922, generation +0.059s, +1.7%. Comparable in this trial, exact speed retention not established. Prior day and cold-load cases not equivalent. Human to assess variation."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: "Rag058 Windows Debug, updated Desktop Host Worker running locally"
+  environments: ["Windows current user real library backed up before upgrade."]
+  measurements: ["See test_evidence and rag058-100k-results.md. No approval inferred.","2026-12-25 UTC supplemental T-LARGE-03/04: isolated online copy and real Debug Rag058 Host, Worker, KnowledgeViewModel, LocalApiClient. 19,996,000-byte DOCX 99,959 chunks with 130 distinct bodies ingested in 72.066s + existing PDF 41. Actual 100,000 selected vectors 1024d. Same STRICT question 3/3 top 1 and verified quote pass, 3/5 top five retained. Generation 2.973/0.465/0.490s vs 3.330/0.504/0.465/0.467s baseline. End-to-end latency NOT retained 93.769/89.235/90.986s vs 4.144/0.862/0.920/0.873s. Additional PDF-only after import 1.688s. Optional 11 term repeat at scale not run; query batch stopped after first result to prioritize original question.","SQLite 3.53.3 read-only diagnostic, scoped FTS5 query 81.078s, alternate unary plus rowid 0.290s with identical ordered 20 for this query only. Not a product change. Normal Worker restored. Temporary DB and helper binaries removed."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: pass
+  evidence_refs: ["docs/adr/adr-006-local-rag.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Human verification still required. HV-058-01 end-to-end latency unacceptable for responsive 100k search in measured case. Follow-up optimization and evaluation across diverse questions and data recommended."]
+  first_next_action: "Human: assess 100k latency finding HV-058-01 and request optimization or specify acceptable operating limits. No product change in this verification."
+
+progress_reporting:
+  current: "Rag058 100k verification measured. Correct quote and comparable generation, severe retrieval latency. See rag058-100k-results.md. Await human decision."

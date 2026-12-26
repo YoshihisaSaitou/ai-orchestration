@@ -3119,13 +3119,24 @@ public sealed partial class SqliteConversationRepository(string connectionString
         }
     }
 
-    private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
+    private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken, bool mapForSearch = false)
     {
-        var connection = new SqliteConnection(connectionString);
+        // Keep file mappings out of pooled connections, in particular the writer and migration paths.
+        bool mapped = mapForSearch && Environment.Is64BitProcess;
+        var connection = new SqliteConnection(mapped
+            ? new SqliteConnectionStringBuilder(connectionString) { Pooling = false }.ToString()
+            : connectionString);
         try
         {
             await connection.OpenAsync(cancellationToken);
             await SqliteSchema.ConfigureConnectionAsync(connection, cancellationToken);
+            if (mapped)
+            {
+                // Advisory upper bound. SQLite reads unmapped pages through its normal pager.
+                using var command = connection.CreateCommand();
+                command.CommandText = "PRAGMA mmap_size = 1073741824;";
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
             return connection;
         }
         catch

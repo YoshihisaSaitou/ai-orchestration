@@ -1,0 +1,92 @@
+work_item_id: ao-rag-definition-061
+summary: "Improve definition reranking, quote filtering and safe short response. Verify same unique 100k question."
+status: blocked
+current_phase: test
+current_role: test
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/agent-orchestration.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","docs/adr/adr-003-local-model-runtime-adapter.md","docs/adr/adr-002-durable-workflow-engine.md"]
+
+requirements: ["FR-RAG-003..006","FR-RAG-009","NFR-PER-006"]
+acceptance_criteria: ["AC-DEF-01","AC-DEF-02","AC-DEF-03"]
+test_ids: ["T-DEF-01","T-DEF-02","T-DEF-03"]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+  reason: "Definition-specific ranking and safe extension to 043, 049. No schema or HTTP shape change."
+  status: complete
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+
+decisions_needed: []
+risks: ["CPU & memory pressure, synthetic corpus, conservative Japanese syntax and top-k limits."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: ["Shared definition matcher, reranking and quote eligibility. Add regressions."]
+  review: ["Check scope, ambiguity, guards, cost and docs."]
+  test: ["Verify local 060 data, actual strict answers and timings."]
+  human_verification: ["Judge real evidence and latency."]
+
+findings: ["HV-061-01 high end-to-end latency. Similar load control not available; separate rerun blocked by model fallback under resource pressure."]
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "environment_blocker: insufficient available memory for additional same-model timing run, sustained high CPU, latency criterion not met in first set."
+
+implementation_evidence:
+  changed_files: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Rag/RagReranker.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRerankerTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs"]
+  commands: ["dotnet restore AIOrchestrationWindowsApp.slnx --locked-mode -m:1","dotnet build AIOrchestrationWindowsApp.slnx -m:1 --no-restore -p:BaseOutputPath=bin/Rag061/ -p:DefaultItemExcludesInProjectFolder=bin/** -c Debug -v:q","dotnet test tests/AiOrchestration.Integration.Tests with same flags --no-build --filter FullyQualifiedName~RagTests|FullyQualifiedName~RagRerankerTests|FullyQualifiedName~TaskGenerationExecutorTests|FullyQualifiedName~OrchestrationWorkerGenerationTests|FullyQualifiedName~SqliteConversationRepositoryTests","git diff --check with core.safecrlf=false core.whitespace=cr-at-eol. Sorted path and SHA256 of modified and untracked docs and app sources."]
+  test_results: ["Build pass 0 warnings/errors. Initial 189 pass, 4 external OCR / vision skipped and 1 local liveness timeout. After comparison wording guard and polite action regression: 190 passed, 4 skipped, 0 failed. Same timeout case passed. diff --check pass.","Prepared 060 Word and float32 fixture by verifying file hashes and restoring 99959 distinct pending embeddings to local backup."]
+  transition_matrix_refs: ["Authorized scope -> phrase candidates plus vector and keyword -> rerank before limit -> freeze hits -> STRICT checked single quote or full excerpts -> model support -> original publication verification. No persisted contract or prompts changed."]
+  known_limitations: ["Definition and activity recognition limited to explicit Japanese forms. Model can reject. No answer reuse."]
+
+review_evidence:
+  reviewed_revision: "e3f80ed Rag061 Debug + DEDCD32F26EDB12F1CAC225AC428512ABC41679F9C8F880918F456BD24B7C253"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/operations-and-maintenance-guide.md","docs/adr/adr-006-local-rag.md"]
+  findings: []
+  recommendation: "Pass after separate read-only review by same actor. No open findings. Streaming keeps vector and FTS top 20 plus phrase subgroups; only 20 combined phrases earn RRF credit. 0.075 + 1/80 exceeds 3/61 + 0.015 + 0.018. No loss of scope, strict vision exclusion or ordinal tie rules. Original text and number preserved. Multiple definitions, long or marked text, ambiguous mentions fall back; no model support bypass. No changes to storage, API shape or permissions."
+
+test_evidence:
+  build_identity: "e3f80ed Rag061 Debug + DEDCD32F26EDB12F1CAC225AC428512ABC41679F9C8F880918F456BD24B7C253"
+  environment: ["Windows 11, .NET 10 Debug, installed b10715 CPU Qwen3-Embedding-0.6B Q8_0 1024d last + Gemma-4-E4B Q4_0, model version 9 balanced STRICT, real isolated Client Host Worker, 060 fixture."]
+  results: ["T-DEF-01,02 PASS. 190 passed; 4 separate image/OCR opt-in skipped; see implementation evidence. SHA-256 and diff check verified after tests.","T-DEF-03 partial: imported Word via KnowledgeViewModel. Rechecked 100000 distinct normalized texts and embedding hashes and SQLite integrity. Rank 1 in 6 searches and all 3 answers. All verified supports page 12. Median generation 35.290 to 2.033 s. Total median target FAIL 39.741 to 47.397 s. No causal attribution due to high CPU variability.","Python sqlite3 backup + precomputed vectors verified, dotnet exec Rag061Check.dll host/import/vector/query/ask. Only test services stopped. Temporary copies removed, normal 059 processes preserved."]
+  mandatory_not_run: []
+
+human_evidence:
+  release_candidate: null
+  environments: []
+  measurements: ["3/3 exact vs 2/3. Generation 14.287, 2.033, 1.520 s; end-to-end 47.397, 72.913, 9.901 s. 157 input, 2 output each."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: test
+  gate_result: blocked
+  evidence_refs: [".agents/work-items/ao-rag-unique-060/rag060-unique-results.md",".agents/work-items/ao-rag-definition-061/rag061-results.md","implementation_evidence","review_evidence","test_evidence"]
+  unresolved: ["Test owner: total latency criterion still open. Do not claim end-to-end acceleration. Repeat on the same PC with sufficient memory and matched low background load; investigate pre-acceptance time if reproduced."]
+  first_next_action: "Test: repeat matched low-load measurements on this build once available; route any confirmed implementation defect to implementation."
+
+progress_reporting:
+  current: "Changes and requested 100k run completed. Test blocked on full timing gate AC-DEF-03, no release approval."

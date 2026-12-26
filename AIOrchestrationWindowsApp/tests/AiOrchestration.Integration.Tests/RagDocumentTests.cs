@@ -160,7 +160,7 @@ public sealed partial class RagTests
         Assert.Equal("RAG_DOCUMENT_LIMIT", (await Assert.ThrowsAsync<RagException>(() =>
             Update(Word(new string('漢', RagFiles.MaxBytes / 3))))).Code);
         Assert.Equal("RAG_DOCUMENT_LIMIT", (await Assert.ThrowsAsync<RagException>(() =>
-            Update(Word(new string('x', 8 * RagFiles.MaxBytes))))).Code);
+            Update(Word(new string('x', 32 * RagFiles.MiB))))).Code);
         var empty = Request("blank.pdf", Pdf(true));
         var error = await Assert.ThrowsAsync<RagException>(() => _service.ImportAsync(ProjectId, empty, null, 0, default));
         Assert.Contains("OCR", error.Message);

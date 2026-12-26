@@ -61,7 +61,7 @@ public static partial class RagEvidence
         {
             var request = objective.Replace(focus.Literal, " ", StringComparison.Ordinal);
             if (request.Contains("引用", StringComparison.Ordinal) && OneSentence().IsMatch(request)
-                && focus.UniqueSentence(context) is { } match)
+                && focus.UniqueSentence(context, IsDefinitionQuestion(objective, focus.Literal)) is { } match)
             {
                 candidate = match;
                 if (format == QuoteFormat.NumberAndText)
@@ -101,6 +101,51 @@ public static partial class RagEvidence
         return focus != null && focus.Value != focus.Literal ? (focus.Value, focus.Literal) : null;
     }
 
+    public static bool IsDefinitionQuestion(string question, string literal)
+    {
+        int index = question.IndexOf(literal, StringComparison.Ordinal);
+        if (index < 0) return false;
+        var tail = question.AsSpan(index + literal.Length).TrimStart();
+        if (tail.StartsWith("の定義") || tail.StartsWith("の意味")) return true;
+        if (!tail.StartsWith("とは")) return false;
+        tail = tail[2..].TrimStart(" 、，　");
+        return tail.StartsWith("何") || tail.StartsWith("なに") || tail.StartsWith("どの")
+            || tail.StartsWith("どんな") || tail.StartsWith("どういう")
+            || tail.StartsWith("？") || tail.StartsWith("?");
+    }
+
+    // Retrieval uses normalized text. Quotation always calls the same rule on the untouched source.
+    public static bool ContainsDefinition(string text, (string Value, string Literal) term)
+    {
+        var rest = text.AsSpan();
+        while (TryReadSentence(ref rest, out var sentence))
+            if (IsDefinition(sentence, term.Value, term.Literal)) return true;
+        return false;
+    }
+
+    private static bool IsDefinition(ReadOnlySpan<char> sentence, string value, string literal)
+    {
+        if (sentence.IsEmpty || sentence[^1] != '。') return false;
+        int length = sentence.StartsWith(literal) ? literal.Length : sentence.StartsWith(value) ? value.Length : 0;
+        if (length == 0) return false;
+        var predicate = sentence[length..^1].Trim();
+        int prefix = predicate.StartsWith("とは") ? 2 :
+            predicate.StartsWith("の定義は") || predicate.StartsWith("の意味は") ? 4 : 0;
+        if (prefix == 0) return false;
+        var body = predicate[prefix..].TrimStart(" 、，　");
+        // 「用語」とは異なる… is a comparison, not a definition.
+        return !body.IsEmpty && !body.StartsWith("何") && !body.StartsWith("どの")
+            && !body.StartsWith("異な") && !body.StartsWith("違") && !body.StartsWith("無関係");
+    }
+
+    private static bool TryReadSentence(ref ReadOnlySpan<char> rest, out ReadOnlySpan<char> sentence)
+    {
+        int end = rest.IndexOfAny("。！？\r\n");
+        sentence = rest[..(end + 1)].Trim();
+        rest = rest[(end + 1)..];
+        return end >= 0;
+    }
+
     // Only the writer's input is shortened. Review and publication use the original hits.
     private sealed record FocusTerm(string Value, string Literal)
     {
@@ -129,28 +174,51 @@ public static partial class RagEvidence
             return new(term.ToString(), span.Slice(start, end + 2).ToString());
         }
 
-        // Count all matching sentences, even when a second one would be too long to send.
-        public QuoteCandidate? UniqueSentence(RagContextV1 context)
+        // Only discard a simple completed action. A second clause may contain a competing definition.
+        private bool IsWorkRecord(ReadOnlySpan<char> sentence)
+        {
+            int start = sentence.IndexOf(Value, StringComparison.Ordinal);
+            var prefix = sentence[..start];
+            if (prefix.IndexOfAny("、，,：:；;") >= 0 || prefix.Contains("とは", StringComparison.Ordinal))
+                return false;
+            var tail = sentence[(start + Value.Length)..];
+            if (prefix.EndsWith(Literal.AsSpan(0, 1)))
+            {
+                if (!tail.StartsWith(Literal.AsSpan(^1))) return false;
+                tail = tail[1..];
+            }
+            if (tail.EndsWith("しました。")) tail = tail[..^5];
+            else if (tail.EndsWith("した。")) tail = tail[..^3];
+            else return false;
+            return tail is "を点検" or "を確認" or "を交換" or "を記録" or "を検査" or "を清掃" or "を修理" or "を設置";
+        }
+
+        public QuoteCandidate? UniqueSentence(RagContextV1 context, bool definitionQuestion)
         {
             QuoteCandidate? found = null;
+            bool ignoredRecord = false;
             for (int i = 0; i < context.Hits.Length; i++)
             {
                 var hit = context.Hits[i];
                 if (hit.IsVision) return null;
                 var rest = hit.Text.AsSpan();
-                int end;
-                while ((end = rest.IndexOfAny(Boundaries)) >= 0)
+                while (TryReadSentence(ref rest, out var sentence))
                 {
-                    var sentence = rest[..(end + 1)].Trim();
-                    rest = rest[(end + 1)..];
                     if (sentence.IsEmpty || sentence[^1] != '。' || !sentence.Contains(Value, StringComparison.Ordinal))
                         continue;
-                    if (found != null || sentence.Length > 160 || Marker().IsMatch(sentence) ||
+                    if (sentence.Length > 160 || Marker().IsMatch(sentence)) return null;
+                    if (definitionQuestion && IsWorkRecord(sentence))
+                    {
+                        ignoredRecord = true;
+                        continue;
+                    }
+                    if (found != null ||
                         !(sentence.StartsWith(Literal, StringComparison.Ordinal) || sentence.StartsWith(Value, StringComparison.Ordinal)))
                         return null;
                     found = new(i + 1, sentence.ToString());
                 }
             }
+            if (ignoredRecord && found != null && !IsDefinition(found.Text, Value, Literal)) return null;
             return found;
         }
 

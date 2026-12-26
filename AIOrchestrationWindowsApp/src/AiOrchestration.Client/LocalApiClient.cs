@@ -729,7 +729,7 @@ public sealed partial class LocalApiClient(HttpClient httpClient, Uri baseAddres
 
         if (body is not null)
         {
-            request.Content = JsonContent.Create(body, body.GetType(), options: JsonOptions);
+            request.Content = body as HttpContent ?? JsonContent.Create(body, body.GetType(), options: JsonOptions);
         }
 
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);

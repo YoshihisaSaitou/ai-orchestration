@@ -80,7 +80,7 @@ internal sealed partial class OfficeDocument
             var part = RelatedPart(owner, id, "image", "media");
             if (part == null || !RagFiles.IsImage(part)) continue;
             var entry = zip.GetEntry(part) ?? throw new InvalidDataException();
-            if (entry.Length > RagFiles.MaxDocumentBytes) throw Limit();
+            if (entry.Length > RagFiles.MaxImagesBytes) throw Limit();
             var crop = CropOf(picture.Parent?.Elements().FirstOrDefault(e => e.Name.LocalName == "srcRect"));
             if (!_pictures.TryGetValue((part, crop), out var image))
                 _pictures[(part, crop)] = image = new(ct => ReadPictureAsync(entry, crop, ct));
