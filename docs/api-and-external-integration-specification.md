@@ -1155,3 +1155,8 @@ RagLibraryV1.visionModels は画像用の保存済み候補。RagImportV1.vision
 ## 定義文の検索と一文引用（061）
 
 引用語の定義を求める検索では score に定義文の加点を含める。topK の適用順、API の形式と入力制限は従来どおり。回答時の文の選択で検索結果や保存済みの引用番号は変更しない。
+
+## ローカルモデル作成（063）
+
+GET /api/v1/training は履歴と選択可能なベースを返す。POST /api/v1/training は Idempotency-Key 必須、202 で受付時の状態を返す。POST /api/v1/training/{id}/cancel は同じジョブへの重複取消を許容する。既存の認証・Origin・エラー規約を適用。
+詳細と受入条件は[モデル作成仕様](fine-tuning.md)に従う。

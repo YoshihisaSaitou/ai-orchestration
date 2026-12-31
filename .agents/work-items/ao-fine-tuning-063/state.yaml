@@ -1,0 +1,175 @@
+work_item_id: ao-fine-tuning-063
+summary: "承認済み教師データ、LoRA/QLoRA、GGUF登録、比較評価と継続学習を段階実装"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: []
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [dotnet-winui, local-api, local-model-runtime, sqlite-local-storage, windows-msix-operations]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/fine-tuning.md"]
+
+requirements: [FR-FT-01, FR-FT-02, FR-FT-03, FR-FT-04, FR-FT-05]
+acceptance_criteria: [AC-FT-01, AC-FT-02, AC-FT-03, AC-FT-04, AC-FT-05]
+test_ids: [T-FT-01, T-FT-02, T-FT-03, T-FT-04, T-FT-05]
+
+documentation:
+  action: update  # create | update | none
+  update_required: true
+  affected_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/fine-tuning.md"]
+  reason: "Post-MVP local training changes scope, desktop, API, schema, operations and tests."
+  status: complete  # pending | in_progress | complete | not_required
+  updated_docs: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/fine-tuning.md"]
+
+decisions_needed: []
+risks: [Python training has no specific profile, CUDA and model compatibility, protected training data and resource limits]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [IMP-063]
+  review: [REV-063]
+  test: [TEST-063]
+  human_verification: [HV-063]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files:
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/AiOrchestration.Host.csproj
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/SqliteConversationRepositoryTests.cs
+    - docs/api-and-external-integration-specification.md
+    - docs/basic-design.md
+    - docs/database-design.md
+    - docs/detailed-design.md
+    - docs/operations-and-maintenance-guide.md
+    - docs/requirements-specification.md
+    - .agents/work-items/ao-fine-tuning-063/state.yaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ITrainingEngine.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/TrainingFailure.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Application/Training/TrainingPlan.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Client/LocalApiClient.Training.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/Training.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/TrainingWindow.xaml
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/TrainingWindow.xaml.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/TrainingService.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Host/train_local.py
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/LocalTrainingEngine.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/Migrations/024_model_training.sql
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Training.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/TrainingData.cs
+    - AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/TrainingViewModel.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/TrainingEditorTests.cs
+    - AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TrainingTests.cs
+    - AIOrchestrationWindowsApp/tests/training/create_tiny_base.py
+    - docs/fine-tuning.md
+  commands:
+    - "dotnet restore --locked-mode -p:NuGetAudit=false -p:Platform=x64"
+    - "dotnet build --no-restore -p:Platform=x64 -m:3 -v:minimal"
+    - "dotnet vstest <integration.dll> <desktop.dll> --TestCaseFilter:FullyQualifiedName~Training"
+    - "dotnet test --no-build --no-restore -p:Platform=x64 -m:2 -v:minimal"
+    - "python -I tests/training/create_tiny_base.py <temp>/tiny"
+    - "python -I train_local.py <tiny> cpu 1 <data-sha256> [<prior>] (two rounds)"
+    - "python -E -s convert_hf_to_gguf.py <merged> --outfile test.gguf --outtype f16"
+    - "llama-quantize.exe test.gguf test-q4.gguf Q4_K_M"
+    - "llama-completion.exe -m test-q4.gguf -t 2 -c 128 -p <synthetic> -n 3 --no-warmup -no-cnv --seed 63"
+    - "dotnet test tests/AiOrchestration.Integration.Tests --no-restore -p:BuildProjectReferences=false --filter FullyQualifiedName~TrainingTests -v:minimal"
+    - "git -c core.whitespace=cr-at-eol diff --check"
+  test_results:
+    - "PASS locked restore, SDK 10.0.400, WinAppSDK 2.4.0, Windows SDK 10.0.28000.2526, SQLite provider 10.0.11"
+    - "Sandbox build unavailable. First Windows build omitted newly created window during file discovery. Fixed WMC0011 by disabling ContentControl. Rebuilt x64 Debug with 0 errors and warnings. Bundled Host script SHA256 matches."
+    - "PASS focused 7/7, full suite before opt-in case 591 passed 19 environment skipped 0 failed, then 6/6 integration including authenticated CPU train to model library."
+    - "PASS synthetic Llama CPU LoRA then continued adapter, F16 conversion and Q4_K_M generation b10715. Evaluation loss 3.3660 -> 3.3673 -> 3.3688. No quality gain. Synthetic tokenizer lacks newline token, runtime warned and generated."
+    - "PASS AST, XAML compilation, whitespace. No new project or package references. Test logs in ignored artifacts/ft-{final,test,cpu,load}.log"
+  transition_matrix_refs: [docs/fine-tuning.md]
+  known_limitations: [CUDA and QLoRA not run, actual task quality unknown, manual WinUI and signed package verification pending, training tools require separate setup]
+
+review_evidence:
+  reviewed_revision: "4e1bd0f + implementation_evidence.changed_files, 2026-12-29 x64 Debug"
+  documentation_checked: ["docs/requirements-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/api-and-external-integration-specification.md","docs/database-design.md","docs/operations-and-maintenance-guide.md","docs/fine-tuning.md"]
+  findings: []
+  recommendation: "Pass to Test. Separate review pass by same agent, no external sign-off. Checked FR-FT-01..05 vs seven documents, request validation, public-only pairs, no remote-code loading, local subprocess arguments and cancellation, type boundaries, immutable versions and publication recovery. Independent in-memory SQLite 23 to 24 check passed integrity, single active and all six cancel/progress/publish orderings. No dependency edges or lock drift."
+
+test_evidence:
+  build_identity: "4e1bd0f + listed files, Debug Windows x64, .NET 10.0.400, migration 024, 2026-12-29"
+  environment: ["Windows x64 CPU only", "Python 3.12.14 torch 2.8.0 transformers 4.57.6 peft 0.18.1 accelerate 1.16.0 synthetic Llama 1 layer 256 hidden 1024 context, b10715 CPU, single job"]
+  results:
+    - "2026-12-29 Codex. PASS automated gate: AO_TEST_TRAIN_BASE and AO_TRAIN_PYTHON, AO_TRAIN_CONVERTER, AO_TRAIN_QUANTIZER configured for isolated test only. dotnet test --no-build --no-restore -p:Platform=x64 -m:2 -v:minimal. 592 passed, 0 failed, 19 existing opt-in integration skips. artifacts/ft-verify.log"
+    - "T-FT-01 PASS CSV and TXT to JSONL, public pairs, required approval, invalid and overlapping examples. Changed snapshot rejected with exit 14 and no metrics or adapter via python -I train_local.py <tiny> cpu 1 <invalid-hash>."
+    - "T-FT-02 PASS authenticated Host CPU, replay and conflict, queued and running cancellation, delayed claim and interrupted publication."
+    - "T-FT-03 PASS real training POST to Q4_K_M installation, resolution and checksums. Staged visibility and tamper rejection fixtures. Standalone synthetic converted model generated locally."
+    - "T-FT-04 PASS before and after loss recorded; no claim of improvement."
+    - "T-FT-05 PASS two offline CPU rounds with adapter inheritance, daily UTC boundary, incompatible parent rejection. No automatic assignment."
+  mandatory_not_run:
+    - "CUDA LoRA/QLoRA, GPU OOM and resource measurements require compatible GPU."
+    - "Manual WinUI keyboard, high contrast, focus, scaling and reader, actual model role switch and answer quality."
+    - "Clean signed MSIX install/update and backup restore; 19 existing live or large integration cases lack configured prerequisites."
+
+human_evidence:
+  release_candidate: "4e1bd0f + listed changes. Debug x64 only; no release approval."
+  environments:
+    - "HV-063 setup 2026-12-29, agent observation only. Windows x64 i7-1185G7 / Intel Iris Xe, 32 GiB RAM, CPU LoRA. No CUDA claim."
+    - "App-private uv managed CPython 3.12.16, torch 2.8.0+cpu, transformers 4.57.6, peft 0.18.1, accelerate 1.16.0, llama.cpp b10715."
+  measurements:
+    - "Requested PC setup for existing feature only. No product behavior or docs change. Created LOCALAPPDATA/AiOrchestration/training (python, venv, setup, requirements-cpu.txt, llama-b10715, bases, manifest and launcher), desktop shortcut and three AO_TRAIN_* user paths. No PATH change."
+    - "PASS uv python install 3.12 --no-bin --no-registry --system-certs, uv venv --managed-python, uv pip install -r requirements-cpu.txt --only-binary :all:, uv pip check (31 packages). Python -I torch tensor smoke, user setting readback and start-training.pyw --check passed."
+    - "PASS HTTPS download Qwen/Qwen2.5-0.5B-Instruct revision 7ae557604adf67be50417f59c2c2f167def9a775, Apache-2.0. 9 flat files 999602607 bytes, Git blob checks and safetensors SHA256 fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe verified. Local base Qwen2_5-0_5B-Instruct."
+    - "PASS sqlite3 online backup pre-ft063-20261229T195859.db schema 23 integrity ok SHA256 3eab49212c6d952b4e8c59341a045526ff09deabf15801e1675f2a4e06a1e451, no active runs at check. Production DB not migrated by this setup."
+    - "PASS dotnet test tests/AiOrchestration.Integration.Tests --no-build --no-restore --filter FullyQualifiedName~CpuJobPublishesQuantizedModelThroughAuthenticatedHost -v:minimal using new local tools, real Qwen base and isolated test DB. 1/1, about 4 min, 1 synthetic train pair and 1 eval pair, loss 5.12295 to 2.61460. Q4_K_M install and hash resolution passed. No production model assigned or quality conclusion."
+    - "HV-063 / AC-FT-03,04 agent measurement only, 4e1bd0f + local changes. Study.exe invoked local authenticated Host with isolated experiment DB and shared model library. verify-input.py confirmed 16 train and 8 evaluation pairs equal to original JSONL and no repeated prompt. CPU LoRA, 1 epoch, Qwen2_5-0_5B-Instruct, 214 s from request to successful local/SupportAI-01 Q4_K_M registration. ResolveAsync PASS. No role reassigned or production history edited."
+    - "assess.py before and after via offline llama-completion b10715 Q4_K_M, same chat tokens, temperature 0, seed 63, limit 80. Loss before quantization 3.84532 to 0.23812. Exact 0/8 to 4/8, allowed format 0/8 to 6/8. Two baseline responses capped. Both delivery examples misclassified as payment and both product questions assigned invalid labels. make-report.py and validate.py PASS after normalizing CLI end marker and CRLF, 16 outputs checked against HTML and comparison.json. No product or specification changes. Human quality review pending."
+    - "HV-063 / AC-FT-02..04 measurement only 2026-12-30, 4e1bd0f + same Debug build. make-data.py and verify-input.py PASS. Retained 16 prior pairs, added 84 for 25 per category. Verified actual Host snapshot, previous GGUF, identical base fingerprint, distinct prompts across 100 train, 8 repeated and 16 additional evaluation pairs. No product or spec change."
+    - "Study.exe PASS isolated DB, CPU LoRA fresh base 3 epochs 300 steps. About 549 seconds request to registration, observed peak Python working set 3871 MiB. ResolveAsync PASS local/SupportAI-02 Q4_K_M 397807456 bytes SHA256 e3ab061efff69c3d30772c2ee64e621611c49c759804adcf22691be00e5b8e2e. No change to active assignments. Same 8-pair unquantized loss 0.23812 for 01 and 0.10052 for 02."
+    - "assess.py before/after offline llama-completion b10715 temperature 0 seed 63 limit 80, identical tokens. Reproduced prior 8/8 outputs. 01 vs 02 exact on original 4/8 vs 6/8 and additional 7/16 vs 12/16. Of 24, 9 improved, 2 payment regressions, all 6 errors for 02 predicted returns. score.py, view.py and validate.py PASS for 48 replies and 30 score cells in SupportAI-02 HTML and comparison.json. Small synthetic sets, no release signoff."
+    - "HV-063 / AC-FT-02..04 measurement only 2026-12-30, 4e1bd0f + same Debug build. make-data.py, verify.py PASS. Retained prior 100 training examples plus 25 per class for 200, separate 100 evaluation pairs (previous 24 and 76 new). No repeated prompts. Verified job data and shared base fingerprint, each category 50 train and 25 eval. Prior errors informed additional examples. No behavior or specification changes."
+    - "Study.exe PASS via isolated Host DB. Fresh Qwen CPU LoRA 3 epochs 600 steps. About 2118 s including concurrent inference on older versions. Peak observed Python working set 3736 MiB. Loss on 100 pairs 3.87627 to 0.03436. ResolveAsync PASS local/SupportAI-03 Q4_K_M 397807456 bytes SHA256 a3bf97a6bbfcda5078445d5d3123ef83863541fcce616a5c2ee6f83845c00263. No role reassigned."
+    - "assess.py offline loopback llama-server b10715, no prompt cache, identical tokens, temperature 0 seed 63 limit 80. Prior outputs reproduced 48/48. Exact 01/02/03 full 50/73/93 of 100, new 39/55/72 of 76. 02 to 03 improved 26 regressed 6 both wrong 1. False returns 24 to 0 but 03 missed 5 true returns. score.py view.py validate.py PASS 300 responses and 28 summary cells for SupportAI-03 HTML and JSON. Synthetic data only. Human quality and release review pending."
+    - "HV-063 / AC-FT-02..04 measurement only 2026-12-30, 4e1bd0f + same Debug build. make-data.py and verify.py PASS for 300 training and 200 evaluation questions, 75 and 50 per class, no duplicates. Retained prior 200 training samples and added 100 informed by prior errors. Host loss capped at prior 100, all 200 evaluated separately via actual generation. No product or spec change."
+    - "Study.exe isolated DB CPU LoRA from same fresh Qwen base, 3 epochs 900 steps. High system CPU load, about 8075 seconds to registration. Prior 100 loss 3.87627 to 0.01453. ResolveAsync PASS local/SupportAI-04 Q4_K_M 397807456 bytes SHA256 9c971c2d65bf4552440f44e79ec1bc508f567a9890c4185a9b623ab07314fc6d. Existing model assignments unchanged."
+    - "assess.py offline loopback llama-server b10715 no cache, identical tokens temperature 0 seed 63 max 80. Prior outputs matched 300/300. Exact 01/02/03/04 full 99/145/181/184 of 200, new 49/72/88/88 of 100. 03 to 04 improved 9 regressed 6 both wrong 10. 04 missed 12/50 returns, 7 as delivery, 4 as product and 1 as payment. No new-set gain. score.py view.py validate.py PASS for 800 answers, 35 summary cells, HTML CSV JSON and split JSONL. Synthetic data only. Manual quality and release approval pending."
+    - "HV-063 / AC-FT-02..04 local experiment only 2026-12-30 to 31, 4e1bd0f + previous Debug host assemblies. No product code, specifications or active assignments changed. data.py, probe.py, verify.py PASS 300 reviewed, 204 retained, 24 four-way contrast groups, 75 per class, 200 fixed and 40 separate synthetic questions. Classification guide and row-level audit in SupportAI-05."
+    - "Experiment-only Study.csproj build initially NU1101, pinned cached WindowsSdkPackageVersion 10.0.26100.57, PASS. Study.exe, dedicated copy of training script with safetensors checkpoints in isolated experiment, no production DB access. CPU LoRA one trajectory, parameters, AdamW and RNG state restored. unit.py PASS split vs uninterrupted toy tensors. Host snapshots, base, optimizer chain and hash resolution verified. SupportAI-05-E2/E3/E5 published Q4_K_M at 600/900/1500 steps. Prior 100 loss 0.02385/0.06880/0.01833."
+    - "assess.py b10715 offline: verified previous 800 outputs and GGUF hashes, generated 880. E5 request timeout after 25 answers, resumed at 26 and verified all. score.py view.py validate.py and node filter.cjs PASS 1680 responses, 134 HTML summary cells, CSV, JSON and 36 filter checks. 01..04 and E2/E3/E5 exact scores 99/145/181/184/191/171/184 of 200 and 17/25/33/29/35/31/34 of 40. E2 returns 49/50, product 43/50 below goal. All five E2 probe errors predicted returns. No universal epoch or release conclusion."
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: automated_pass_human_pending
+  evidence_refs: [docs/fine-tuning.md]
+  unresolved: ["Human owner must verify mandatory_not_run and decide release. Existing Rag059 session left untouched; restart Windows before using the training shortcut."]
+  first_next_action: "Save work and restart Windows, open AI Orchestration - モデル作成 shortcut, verify UI and role selection, then remaining hardware and release checks."
+
+progress_reporting:
+  current: "Local SupportAI-05 E2/E3/E5 comparison verified. E2 191/200 and 35/40. Product category 86 percent. Manual UI, quality and release decision remain with human."
+
+
+
+
+
+

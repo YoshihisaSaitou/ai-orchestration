@@ -10,6 +10,8 @@ namespace AiOrchestration.Integration.Tests;
 public sealed class SqliteConversationRepositoryTests
 {
     internal const string RemoveGenerationSourcesMigration = """
+        drop table model_training_jobs;
+        delete from app_schema_migrations where migration_id = '024_model_training';
         drop table rag_pending_vectors;
         delete from app_schema_migrations where migration_id = '023_rag_pending_vectors';
         drop table app_message_generation_sources;
@@ -50,7 +52,7 @@ public sealed class SqliteConversationRepositoryTests
         Assert.Equal("wal", secondHealth.JournalMode, ignoreCase: true);
         Assert.True(secondHealth.ForeignKeysEnabled);
         Assert.Equal(2, secondHealth.SynchronousMode);
-        Assert.Equal(23, secondHealth.UserVersion);
+        Assert.Equal(24, secondHealth.UserVersion);
         Assert.Equal("ok", secondHealth.IntegrityResult, ignoreCase: true);
 
         using (var writer = new SqliteConversationRepository(database.ConnectionString))
@@ -112,7 +114,7 @@ public sealed class SqliteConversationRepositoryTests
                 """;
             await downgrade.ExecuteNonQueryAsync();
         }
-        Assert.Equal(23, (await SqliteSchema.InitializeAsync(database.ConnectionString)).UserVersion);
+        Assert.Equal(24, (await SqliteSchema.InitializeAsync(database.ConnectionString)).UserVersion);
         Assert.Equal("ok", (await SqliteSchema.InitializeAsync(database.ConnectionString)).IntegrityResult);
         Assert.Empty((await repo.ReadModelHistoryAsync(chat.Id, default))!);
     }
@@ -141,7 +143,7 @@ public sealed class SqliteConversationRepositoryTests
             await downgrade.ExecuteNonQueryAsync();
         }
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
-        Assert.Equal(23, health.UserVersion);
+        Assert.Equal(24, health.UserVersion);
         Assert.Equal("ok", health.IntegrityResult);
         var settings = await repo.ReadRoleModelsAsync(default);
         Assert.Equal(Contracts.Models.RoleModelsV1.Defaults, settings.Models);
@@ -173,7 +175,7 @@ public sealed class SqliteConversationRepositoryTests
         }
 
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
-        Assert.Equal(23, health.UserVersion);
+        Assert.Equal(24, health.UserVersion);
         Assert.Equal("ok", health.IntegrityResult);
         var workspace = await repo.ReadWorkspaceAsync(default);
         Assert.Equal(chat.ProjectId, Assert.Single(workspace.Projects).Id);
@@ -214,7 +216,7 @@ public sealed class SqliteConversationRepositoryTests
             await legacy.ExecuteNonQueryAsync();
         }
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
-        Assert.Equal(23, health.UserVersion);
+        Assert.Equal(24, health.UserVersion);
         Assert.Null(Assert.Single(await repo.ListChatFoldersAsync(chat.ProjectId, default)).ParentFolderId);
         var row = Assert.Single(await repo.ReadHistoryAsync(null, 50, default));
         Assert.Equal(chat.Id, row.Id);
@@ -290,8 +292,8 @@ public sealed class SqliteConversationRepositoryTests
         var health = await SqliteSchema.InitializeAsync(database.ConnectionString);
         var repeatedHealth = await SqliteSchema.InitializeAsync(database.ConnectionString);
 
-        Assert.Equal(23, health.UserVersion);
-        Assert.Equal(23, repeatedHealth.UserVersion);
+        Assert.Equal(24, health.UserVersion);
+        Assert.Equal(24, repeatedHealth.UserVersion);
         await using var verification = new SqliteConnection(database.ConnectionString);
         await verification.OpenAsync();
         await using var command = verification.CreateCommand();
@@ -494,7 +496,7 @@ public sealed class SqliteConversationRepositoryTests
         }
     }
 
-    private sealed class TempSqliteDatabase : IAsyncDisposable
+    internal sealed class TempSqliteDatabase : IAsyncDisposable
     {
         private TempSqliteDatabase(string directory, string connectionString)
         {

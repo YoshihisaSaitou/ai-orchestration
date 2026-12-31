@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
     private bool? _compact;
     private readonly CancellationTokenSource _statusLifetime = new();
     private ModelSearchWindow? _modelSearch;
+    private TrainingWindow? _training;
     private readonly Func<CancellationToken, Task<IModelSearchClient>> _catalogConnection;
 
     public MainWindow(Func<CancellationToken, Task<ILocalApiClient>> connectionFactory,
@@ -176,6 +177,17 @@ public sealed partial class MainWindow : Window
             _knowledgeEditors.Remove(chat);
             editor.Dispose();
         }
+    }
+
+    private void OpenTraining(object sender, RoutedEventArgs args)
+    {
+        if (_training == null)
+        {
+            _training = new TrainingWindow(async token => (ITrainingClient)await _catalogConnection(token),
+                () => ViewModel.Messages.ToArray());
+            _training.Closed += (_, _) => _training = null;
+        }
+        _training.Activate();
     }
 
     private void OpenModelSearch(object sender, RoutedEventArgs args)
@@ -426,6 +438,7 @@ public sealed partial class MainWindow : Window
         RoleSummary.PropertyChanged -= OnInlineEditorChanged;
         RoleSummary.Dispose();
         _modelSearch?.Close();
+        _training?.Close();
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _ = ViewModel.DisposeAsync().AsTask();
     }

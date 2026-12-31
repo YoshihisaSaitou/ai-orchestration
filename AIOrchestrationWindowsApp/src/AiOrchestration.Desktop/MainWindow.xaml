@@ -235,6 +235,7 @@
                         <Button Content="ナレッジ" HorizontalAlignment="Stretch" Click="OpenKnowledge" IsEnabled="{x:Bind ViewModel.HasChat, Mode=OneWay}"
                                 ToolTipService.ToolTip="チャットを開いて参照資料を管理"/>
                         <Button Content="モデル検索" HorizontalAlignment="Stretch" Click="OpenModelSearch"/>
+                        <Button Content="モデル作成" HorizontalAlignment="Stretch" Click="OpenTraining"/>
                         <Button Content="役割別モデル" HorizontalAlignment="Stretch" Click="OpenRoleModels" IsEnabled="{x:Bind RoleSummary.ShowSummary, Mode=OneWay}"
                                 AutomationProperties.Name="共通の役割別モデルの設定" ToolTipService.ToolTip="共通設定を使うチャットの役割とモデルを変更"/>
                         <Button Content="フォルダーを管理" HorizontalAlignment="Stretch">

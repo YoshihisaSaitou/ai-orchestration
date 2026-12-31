@@ -25,6 +25,11 @@ public static class LocalHostApplication
         builder.Services.AddSingleton(new RuntimeModelRegistry(TimeProvider.System));
         builder.Services.AddSingleton(s => new ModelSwitchQueue(TimeProvider.System, s.GetRequiredService<RuntimeModelRegistry>()));
         builder.Services.AddSingleton(new InstalledModelLibrary(options.ModelDirectory));
+        builder.Services.AddSingleton<ITrainingEngine>(s => new LocalTrainingEngine(
+            Path.Combine(Path.GetDirectoryName(options.ModelDirectory)!, "training"),
+            options.ModelDirectory, s.GetRequiredService<InstalledModelLibrary>()));
+        builder.Services.AddSingleton<TrainingService>();
+        builder.Services.AddHostedService(s => s.GetRequiredService<TrainingService>());
         builder.Services.AddSingleton(_ => new HubTransport(HubTransport.CreateClient()));
         builder.Services.AddSingleton<IModelCatalogPort>(s => new HubCatalog(s.GetRequiredService<HubTransport>(), HubCatalog.AvailablePhysicalMemory));
         builder.Services.AddSingleton<IModelDownloadPort>(s => new HubDownload(s.GetRequiredService<IModelCatalogPort>(),
@@ -103,6 +108,7 @@ public static class LocalHostApplication
         WorkerEndpoints.Map(app);
         OperationsEndpoints.Map(app);
         ModelCatalogEndpoints.Map(app);
+        TrainingService.Map(app);
         app.MapGet("/api/v1/model-runtime/status", (RuntimeModelRegistry registry) => registry.Read());
         app.MapPut("/api/v1/model-runtime/workers/{id:guid}", (Guid id, AiOrchestration.Contracts.Models.WorkerModelReportV1 report, RuntimeModelRegistry registry) =>
         {
