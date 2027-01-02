@@ -1,0 +1,92 @@
+work_item_id: ao-web-reference-links-066
+summary: "Web検索で参照したURLをクリックすると既定の外部ブラウザで開く"
+status: "awaiting_human"
+current_phase: "human_verification"
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["New Desktop behavior following 064. Previous work items left intact."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/tool-mcp-security.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+requirements: ["FR-WEB-001","FR-TOL-002"]
+acceptance_criteria: ["AC-WEB-05 safe clickable source URLs in new and historical Web answers, external default browser only on explicit action."]
+test_ids: ["T-WEB-05","T-WEB-03"]
+
+documentation:
+  action: "update"
+  update_required: true
+  affected_docs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  reason: "Add an explicit user navigation action from Web source URLs. No database change."
+  status: "complete"
+  updated_docs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+decisions_needed: []
+risks: ["Untrusted text must not grant launch capabilities. Browser settings control subsequent navigation. Manual keyboard, scale and default-browser experience require human verification."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{"id":"IMP-066","description":"Implement link extraction, render inlines, defaults, failure status and coverage.","status":"complete"}]
+  review: [{"id":"REV-066","description":"Verified 5 documents, trigger and safety, implementation and UI test evidence.","status":"complete"}]
+  test: [{"id":"TEST-066","description":"T-WEB-03/T-WEB-05 desktop, integration, release and WinUI fixture passed.","status":"complete"}]
+  human_verification: [{"id":"HV-066","description":"Check browser destination and accessibility with actual settings.","status":"pending"}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: null
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-web-reference-links-066/state.yaml","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/WebReferenceLink.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.Messages.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/WebReferenceLinkTests.cs","AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs","docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  commands: ["dotnet restore AIOrchestrationWindowsApp.slnx -p:Platform=x64 -p:NuGetAudit=false -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -m:2 -v:minimal","dotnet build AIOrchestrationWindowsApp.slnx -p:Platform=x64 --no-restore -m:2 -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -v:minimal","dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Desktop.Tests.dll","dotnet build src/AiOrchestration.Desktop --no-restore --no-dependencies -m:1 -p:BaseOutputPath=bin/RapidStart/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets\" -v:minimal \"-p:DefaultItemExcludesInProjectFolder=bin/**\"","./src/AiOrchestration.Desktop/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/win-x64/AiOrchestration.Desktop.exe","dotnet publish --no-restore src/AiOrchestration.Desktop -c Debug -r win-x64 -p:Platform=x64 --self-contained true -p:PublishReadyToRun=true -p:Optimize=true -p:NuGetAudit=false -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -m:1 -v:minimal -o artifacts/WebLinks","Copy-Item -LiteralPath artifacts/Generated/AiOrchestration.Start.exe -Destination artifacts/WebLinks -ErrorAction Stop;./New-LocalDesktop.ps1 -PublishedDirectory ./artifacts/WebLinks -DestinationName WebLinksDesktop","git -c core.whitespace=cr-at-eol diff --check (touched paths), git status --short -- *packages.lock.json","dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Contract.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Contract.Tests.dll tests/AiOrchestration.Security.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Security.Tests.dll tests/AiOrchestration.Application.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Application.Tests.dll","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:(FullyQualifiedName~.WebSearchTests.&FullyQualifiedName!~WebSearchLive)|FullyQualifiedName~.ProjectReferenceTests.\"","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:(FullyQualifiedName~.RagTests.WebSearch&FullyQualifiedName!~WebSearchLive)\"","./src/AiOrchestration.Desktop/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/win-x64/AiOrchestration.Desktop.exe","Compare SHA256 of 8 launcher, executable, PRI, presentation and Host files vs published WebLinks. Inspect deployment for real launch API and absence of fixture entry point."]
+  test_results: ["5f82b0b worktree 68da39c4bc85317dcdbe34e3352225377c503ab568e9b00105e1170a798ea038. SDK 10.0.400 Windows App SDK 2.4.0 BuildTools 10.0.28000.2526. PASS restore no lock drift, x64 full build 0 warnings or errors, 145 Desktop tests (18 new), isolated WinUI fixture 0 warnings/errors PASS invoke specific URL with fake launcher, denied launch, keyboard focus, selection/draft, editing, branching. artifacts/web066-{restore,build,desktop,fixturebuild,fixture}.log. Diff check clean."]
+  transition_matrix_refs: ["Recorded Web answer + final numbered footer -> validated links. Text elsewhere, malformed or unsafe -> selectable plain text. Rebind clears all old inlines. Single manual invocation -> OS default browser, denial or exception -> status, no automatic retry. No persistence, app-initiated network I/O, launch on display or change to settings and search routing."]
+  known_limitations: ["User-initiated navigation is outside the agent tool gateway. Browser handles network and redirects. No site opened during tests. Optional generation data required, missing metadata stays plain text."]
+
+review_evidence:
+  reviewed_revision: "68da39c4bc85317dcdbe34e3352225377c503ab568e9b00105e1170a798ea038"
+  documentation_checked: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  findings: []
+  recommendation: "Pass REV-066. Checked RagEvidence final heading and line pairs against body extraction, recorded engine/assistant gate, original query and line endings, reuse removal, UI Automation name and invocation, URL allowlist and no programmatic shell. Legacy missing data is inert. No new dependencies, privileges, DTOs, schema or automatic network request. No actionable findings. Check packaged binaries, Web integration and surrounding tests."
+
+test_evidence:
+  build_identity: "5f82b0b + worktree 68da39c4bc85317dcdbe34e3352225377c503ab568e9b00105e1170a798ea038 Windows x64 Debug standalone R2R WebLinksDesktop, Desktop.dll SHA256 3596b0789f25c27d02743e115883a05cae45fbb07d0cd4a30830fae28a436000"
+  environment: ["Windows x64, .NET 10.0.400, Windows App SDK 2.4.0. Isolated WinUI fixture with intercepted launch and synthetic history."]
+  results: ["PASS T-WEB-03/05. 215 automated checks: 145 Desktop, 19 application, 1 security, 1 contract, 1 assembly and 48 offline Web search integration. Initial class filter selected only assembly check, corrected to RagTests.WebSearch. 0 failed. PASS native WinUI tests incl UIA invocation, copy selection, focus, denial, message transition and branch. PASS optimized publish and 8/8 SHA256 comparisons, no standalone XBF expected per baseline, PRI verified. artifacts/web066-{regression,integration,websearch,ui,publish}.log."]
+  mandatory_not_run: ["HV-066 user click in installed default browser and visual checks at 200%, high contrast and screen reader. Live search provider tests outside UI-only scope."]
+
+human_evidence:
+  release_candidate: "5f82b0b + worktree 68da39c4bc85317dcdbe34e3352225377c503ab568e9b00105e1170a798ea038 Windows x64 Debug standalone R2R WebLinksDesktop, Desktop.dll SHA256 3596b0789f25c27d02743e115883a05cae45fbb07d0cd4a30830fae28a436000"
+  environments: ["WebLinksDesktop local build ready. Existing running app left intact.","WebLinksDesktop running. Human verification pending."]
+  measurements: ["HV-066 2027-01-02 06:34 UTC. User requested restart QuickDesktopI to WebLinksDesktop. Both processes replaced, CPU 100%. Stopwatch before Start-Process window 4491ms, TCP established + responding 6916ms (above 5s target). Native connected 8852ms plus launcher offset 260ms = approx 9112ms to history. Host process to entry 2523ms. Follow-up: desktop responsive, 4 established connections, healthy Host, binary matches. UI helper timed out on list_apps. No browser click attempted. artifacts/web066-restart-20270102-063401.log.json."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: "test"
+  to_role: "human"
+  gate_result: "pass"
+  evidence_refs: ["test_evidence"]
+  unresolved: ["Human verification of default browser and preferred display settings pending"]
+  first_next_action: "Use WebLinksDesktop/AiOrchestration.Start.exe and click a recorded Web reference to verify external navigation and accessibility."
+
+progress_reporting:
+  current: "Use WebLinksDesktop/AiOrchestration.Start.exe and click a recorded Web reference to verify external navigation and accessibility."

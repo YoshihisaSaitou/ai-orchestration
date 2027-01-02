@@ -384,6 +384,9 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         private set => SetProperty(ref _statusMessage, value);
     }
 
+    public void ReportWebReferenceFailure() =>
+        StatusMessage = "参照先を開けませんでした。既定のブラウザの設定を確認してください。";
+
     public void ReportCopyResult(bool copied) =>
         StatusMessage = copied ? "本文をコピーしました。" : "コピーできませんでした。もう一度お試しください。";
 

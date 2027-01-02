@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 
 namespace AiOrchestration.Desktop;
@@ -99,7 +100,7 @@ public partial class App : Application
                 "/api/v1/chats/cht_fork" or "/api/v1/chats/cht_a" or "/api/v1/chats/cht_c" => new ChatResponseV1(
                     request.RequestUri.Segments.Last(), "prj_a", "共通のタイトル", "branch", null, 1, default, [], [],
                     [new("msg_1", "branch", null, null, "user", "質問です", "public", default, []),
-                     new("msg_2", "branch", "msg_1", null, "assistant", "回答です\n次の行", "public", default, [])
+                     new("msg_2", "branch", "msg_1", null, "assistant", "回答です\n\nWeb検索の参照先（2026-12-01 01:23 UTC 取得・内容は未検証）\n[W1] 公式情報\nhttps://example.org/news?q=first&lang=ja", "public", default, [])
                      { Generation = new(1588, 191800, "eos") { WebSearchEngine = "DuckDuckGo" } }]),
                 "/api/v1/chats/cht_a/model-role-assignments" => new RoleModelSettingsV1(1,
                     RoleModelsV1.Defaults with { Enabled = false, SingleModel = new('a', 64), UseJudge = false },
@@ -175,7 +176,30 @@ public sealed partial class MainWindow
         Workspace.UpdateLayout();
         foreach (var message in ViewModel.Messages)
         {
-            var body = Descendants(list).OfType<TextBlock>().Single(text => text.Text == message.Content);
+            var body = Descendants(list).OfType<TextBlock>().Single(text =>
+                ReferenceEquals(text.DataContext, message) && text.IsTextSelectionEnabled);
+            if (message.HasWebSearch)
+            {
+                var link = body.Inlines.OfType<Hyperlink>().Single();
+                const string url = "https://example.org/news?q=first&lang=ja";
+                if (link.Inlines.OfType<Run>().Single().Text != url ||
+                    !AutomationProperties.GetName(link).Contains(url) || !link.Focus(FocusState.Keyboard))
+                    throw new InvalidOperationException("Source link text, accessible name or keyboard focus missing.");
+                var launched = new List<string>();
+                _openWebReference = uri =>
+                {
+                    launched.Add(uri.OriginalString);
+                    return Task.FromResult(false);
+                };
+                var peer = FrameworkElementAutomationPeer.CreatePeerForElement(body) ?? new TextBlockAutomationPeer(body);
+                var source = peer.GetChildren().Single(p => p.GetAutomationControlType() == AutomationControlType.Hyperlink);
+                ((IInvokeProvider)source.GetPattern(PatternInterface.Invoke)).Invoke();
+                if (!launched.SequenceEqual([url]) || !ViewModel.StatusMessage.Contains("開けませんでした"))
+                    throw new InvalidOperationException("Expected one explicit browser request and a failure notice.");
+                Console.WriteLine("PASS - Web reference focus, name, explicit URL and launch failure");
+            }
+            else if (body.Inlines.OfType<Hyperlink>().Any())
+                throw new InvalidOperationException("Unexpected link in a user message.");
             var actions = Descendants(body.Parent).OfType<Button>().Where(b => b.ActualWidth > 0).ToArray();
             if (!actions.TakeLast(4).Select(b => AutomationProperties.GetName(b))
                 .SequenceEqual(["ここから分岐", "本文をコピー", "編集", "削除"]) || !actions[^3].Focus(FocusState.Keyboard))

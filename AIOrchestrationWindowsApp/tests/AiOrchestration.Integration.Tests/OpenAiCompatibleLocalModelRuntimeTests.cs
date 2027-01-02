@@ -338,9 +338,11 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task PromptWarmupUsesManagedQuoteTemplateWithoutRoleOrSchema(bool managed)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task WebAnswerAndPromptWarmupUseOnlyManagedSettingsWithoutSchema(bool managed, bool web)
     {
         using var handler = new StubHandler(async (request, ct) =>
         {
@@ -359,12 +361,13 @@ public sealed class OpenAiCompatibleLocalModelRuntimeTests
             }
             Assert.False(root.TryGetProperty("response_format", out _));
             Assert.False(root.TryGetProperty("grammar", out _));
+            Assert.DoesNotContain("IsWebAnswer", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("IsPromptWarmup", json, StringComparison.OrdinalIgnoreCase);
             return SseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n");
         });
         using var runtime = new OpenAiCompatibleLocalModelRuntime(new Uri("http://127.0.0.1:1234/v1/"),
             handler, new OpenAiCompatibleRuntimeOptions { UseManagedRoleFormats = managed });
-        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { IsPromptWarmup = true, MaxOutputTokens = 1 }, default));
+        await ReadAllAsync(runtime.GenerateAsync(CreateRequest() with { IsPromptWarmup = !web, IsWebAnswer = web, MaxOutputTokens = 1 }, default));
     }
 
     [Theory]

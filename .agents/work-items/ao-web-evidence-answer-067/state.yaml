@@ -1,0 +1,92 @@
+work_item_id: ao-web-evidence-answer-067
+summary: "Web検索で取得した根拠を実際の回答に反映する。検索非対応Workerの混在を解消する。"
+status: "awaiting_human"
+current_phase: "human_verification"
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Existing 064 and 066 cover retrieval, labels and links. Separate new issue in generation and deployment."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/agent-orchestration.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+requirements: ["FR-WEB-001","FR-TOL-002"]
+acceptance_criteria: ["AC-WEB-06 Use matching retrieved text and source labels, preserve date and delay distinctions, no unsupported claims, one bounded writer retry for missing Web citations."]
+test_ids: ["T-WEB-06","T-WEB-03"]
+
+documentation:
+  action: "update"
+  update_required: true
+  affected_docs: ["docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  reason: "Ground Worker answers on the existing Run web snapshot, including operational version checks. No schema, provider or API changes."
+  status: "complete"
+  updated_docs: ["docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+decisions_needed: []
+risks: ["An older Worker can ignore newer optional fields.","A valid reference alone cannot guarantee semantic accuracy.","Retry consumes remaining generation time."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{"id":"IMP-067","description":"Grounded web writer with bounded citation retry, delay label and managed runtime coverage.","status":"complete"}]
+  review: [{"id":"REV-067","description":"Reviewed frozen revision separately against requirements, evidence and failure paths.","status":"complete"}]
+  test: [{"id":"TEST-067","description":"Verified automated tests, actual local model, artifact match and live runtime after replacement.","status":"complete"}]
+  human_verification: [{"id":"HV-067","description":"Compare fresh chat with retrieved sources","status":"pending"}]
+
+findings: []
+defects: ["WEB-067-01 Older Worker lacked Web snapshot support. Replace with tested Worker.","WEB-067-02 Uncited response and missing delay qualification. Covered by writer, retry, delay label and adapter tests."]
+
+loop_control:
+  phase_return_count: 0
+  same_cause_failure_count: 0
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: "Former Worker did not bind web evidence. Synthetic real-model runs under the initial configuration failed twice without public text, including once on retry. Resolved after managed output budget adjustment."
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-web-evidence-answer-067/state.yaml","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/RagRuntimeTests.cs","docs/basic-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Ports/ILocalModelRuntime.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Models/OpenAiCompatibleLocalModelRuntime.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OpenAiCompatibleLocalModelRuntimeTests.cs"]
+  commands: ["Read-only snapshot check matched the reported search. Inspected prior Worker assemblies and matching running executable. No query/body persisted in logs.","dotnet build src/AiOrchestration.Orchestrator.Worker --no-dependencies --no-restore -m:1 -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -v:minimal","dotnet build tests/AiOrchestration.Integration.Tests --no-dependencies --no-restore -m:1 -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -v:minimal","dotnet build AIOrchestrationWindowsApp.slnx -p:Platform=x64 --no-restore -m:2 -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -v:minimal","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.TaskGenerationExecutorTests.|(FullyQualifiedName~.RagTests.WebSearch&FullyQualifiedName!~WebSearchLive)|FullyQualifiedName~.OrchestrationWorkerGenerationTests.WebSearchFreezesEvidence|FullyQualifiedName~.ProjectReferenceTests.|FullyQualifiedName~.QuotePromptWarmupTests.\"","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.OrchestrationWorkerGenerationTests.WebSearchFreezesEvidence\"","dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Desktop.Tests.dll tests/AiOrchestration.Contract.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Contract.Tests.dll tests/AiOrchestration.Security.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Security.Tests.dll tests/AiOrchestration.Application.Tests/bin/RapidStart/Debug/net10.0/AiOrchestration.Application.Tests.dll","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.RagRuntimeTests.RealWebWriterUsesThirdPage\" \"--Logger:console;verbosity=detailed\"","git -c core.whitespace=cr-at-eol diff --check -- affected files","No dependencies changed. Existing solution restore reused. No separate formatter. Build analyzers enabled.","dotnet build AIOrchestrationWindowsApp.slnx -p:Platform=x64 --no-restore -m:2 -nr:false -p:UseSharedCompilation=false -p:BaseOutputPath=bin/RapidStart/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -v:minimal","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/RapidStart/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~.TaskGenerationExecutorTests.|FullyQualifiedName~.OpenAiCompatibleLocalModelRuntimeTests.|(FullyQualifiedName~.RagTests.WebSearch&FullyQualifiedName!~WebSearchLive)|FullyQualifiedName~.OrchestrationWorkerGenerationTests.WebSearchFreezesEvidence|FullyQualifiedName~.ProjectReferenceTests.|FullyQualifiedName~.QuotePromptWarmupTests.\""]
+  test_results: ["Pass Worker + integration build zero warnings or errors, git diff check.","Focused 125/127 initially. LocalHostDiscovery liveness timeout before generation in two fixture hosts. All 6/6 Web publishing cases passed in isolation unchanged. Desktop 145, Application 19, Security 1, Contract 1 all passed.","Optional Gemma fixture first attempt returned failed under concurrent build and memory pressure. Retest pending.","Initial optional Gemma test repeated failed result (~3 min after ~8.5 min), no public answer. Different load, exact first error code not captured. Added ErrorCode assertion for diagnostics. AC-WEB-06 implementation adjustment reserves managed free-text generation for public web answer under same limits.","Superseded concurrent original solution build stopped. Final dotnet build with no shared compiler passed, 0 warnings/errors. Diff check passed with existing line-ending notices.","After managed generation adjustment, 177/177 targeted tests passed, Gemma returned synthetic value, time, change and [W3] but omitted the delay. Implemented bounded cited delay label preservation within the existing public output limit. Added tests against copying from uncited pages or duplicating the delay.","Pass 166/166 Desktop, Application, Security and Contract checks on updated dependencies.","Final focused 180/180 pass including Web answer and adapter boundary. All three changed binaries match between Worker and integration test output. Gemma final delay check and activation pending."]
+  transition_matrix_refs: ["AC-WEB-06 Host owns Run snapshot and persistence. Writer only reads original evidence. Ordinary/mixed -> original single pass; Web only -> cited output or explicit insufficiency, otherwise one retry under original deadline -> cited output or uncertainty. Cancellation/failure -> original cancellation/failure path, no extra search, advice or commit.","Only managed Web final writer and bounded correction set web flag. Managed adapter reserves output tokens for final text, no schema. Advice, warmup, single-quote, nonweb and unmanaged requests preserve existing settings. No API field or persistent state."]
+  known_limitations: ["Source IDs constrain citation syntax, not semantic accuracy. Timeouts and cancellation remain in force. No live external search or mutation of historical answers."]
+
+review_evidence:
+  reviewed_revision: "5f82b0b+dirty, scoped SHA256 5301464c5ee8303ea7804715d1c6ead17774e1d1ab8313da86e63713ade5df46"
+  documentation_checked: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  findings: []
+  recommendation: "Pass to test. Rechecked AC-WEB-06 against original snapshot source, writer-only untrusted data, local-only tuning, one retry inside deadline with cancellation, mixed hits, citation bounds, delay label allowlist and public size. Unchanged persistence and link route. No release-blocking findings. Real-world relevance still needs human review."
+
+test_evidence:
+  build_identity: "5f82b0b dirty / scoped 5301464c5ee8303ea7804715d1c6ead17774e1d1ab8313da86e63713ade5df46 / WebAnswerWorker SHA256 0d83872f7a9f856cacc33a2c675c345d3322229125b3849f41304f29d9d1fe6f"
+  environment: ["Windows x64, .NET 10, existing WinUI WebLinksDesktop and Host, isolated and deployed managed llama.cpp, Gemma 4 E4B Q4_0.","Synthetic frozen Web pages only. Read-only check of reported snapshot. No new user messages or outbound searches."]
+  results: ["T-WEB-06 and surrounding integration 180/180 pass. T-WEB-03 Web publication and single retrieval across six cases included.","Desktop 145/145, Application 19/19, Security and Contract 1/1 each passed after runtime settings update. Final delay-only change covered by focused tests.","RealWebWriterUsesThirdPage 1/1 pass. Same local model with synthetic sources. Reported exact fixture value, 15:30, change, [W3], cited 15-minute delay. No distractor values. Initial missing-label case now covered.","Deployment pass: checked active count zero, stopped only matching stale Worker and its runtime. Started verified WebAnswerWorker with saved model and process-only startup allowance. Desktop and Host retained. LocalHostDiscovery and ReadRuntimeStatusAsync returned loaded after launcher exit. One Worker and child model process. All three changed DLLs match test output. Preflight empty path was corrected before shutdown.","Full solution final build 0 warnings/errors, scoped diff check clean. UI edits, schema migration, external provider changes and recovery changes not applicable. Live end-to-end search left to user."]
+  mandatory_not_run: ["Human verification of fresh search relevance, source trust and chat display."]
+
+human_evidence:
+  release_candidate: "5f82b0b dirty / scoped 5301464c5ee8303ea7804715d1c6ead17774e1d1ab8313da86e63713ade5df46 / WebAnswerWorker SHA256 0d83872f7a9f856cacc33a2c675c345d3322229125b3849f41304f29d9d1fe6f"
+  environments: ["Existing Windows app and Host with WebAnswerWorker, saved Gemma model."]
+  measurements: ["Integration 180 passed. Additional regressions 166 passed. Gemma synthetic local 1 passed. No live market values asserted.","Restart WebLinksDesktop and Host, retained verified WebAnswerWorker. AiOrchestration.Start.exe AO_STARTUP_TIMING, endpoint PID change, TCP and responsive window, health/live and ReadRuntimeStatusAsync. Single run from launcher start: window 790 ms, Host publish 1512 ms, TCP with UI responding 1664 ms, app connected after initial history 1940 ms. First positive Gemma loaded check 5518 ms (polled after app connected). Health healthy, all three processes responsive. No live Web generation requested. Evidence artifacts/web067-restart-20270102-093605.log.json."]
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: "test"
+  to_role: "human"
+  gate_result: "pass"
+  evidence_refs: ["test_evidence"]
+  unresolved: ["Human owns verification of live Web response and final acceptance."]
+  first_next_action: "Web検索をオンにして同じ質問を再生成し、値・時点・遅延表示・引用先を確認する。既存回答は保持する。"
+
+progress_reporting:
+  current: "Web検索をオンにして同じ質問を再生成し、値・時点・遅延表示・引用先を確認する。既存回答は保持する。"

@@ -17,6 +17,16 @@ public sealed class RagLocalFactAttribute : FactAttribute
     }
 }
 
+public sealed class WebWriterFactAttribute : FactAttribute
+{
+    public WebWriterFactAttribute()
+    {
+        if (!File.Exists(Environment.GetEnvironmentVariable("AO_TEST_STATUS_SERVER")) ||
+            !File.Exists(Environment.GetEnvironmentVariable("AO_TEST_WEB_GGUF")))
+            Skip = "Requires local llama-server and a Japanese instruction model.";
+    }
+}
+
 public class RagRuntimeTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
@@ -91,6 +101,42 @@ public class RagRuntimeTests(Xunit.Abstractions.ITestOutputHelper output)
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => RagRuntimeStartup.WaitAsync(runtime, LocalRagVision.Alias, deadline.Token));
         Assert.Equal(1, runtime.Calls);
+    }
+
+    [WebWriterFact]
+    public async Task RealWebWriterUsesThirdPage()
+    {
+        var server = Environment.GetEnvironmentVariable("AO_TEST_STATUS_SERVER")!;
+        var model = Environment.GetEnvironmentVariable("AO_TEST_WEB_GGUF")!;
+        var root = Path.Combine(Path.GetTempPath(), $"web-writer-{Guid.NewGuid():N}");
+        int port;
+        using (var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            listener.Start();
+            port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        }
+        try
+        {
+            await using var runtime = new SwitchableRuntime(new(server, model, "web-writer", root, port,
+                ContextSize: 4096, BatchThreads: 8, DisableBatchPolling: true), new(root), TimeSpan.FromSeconds(240));
+            await runtime.StartAsync(default);
+            var worker = new TaskGenerationExecutor(runtime, new(true, "web-writer", 256));
+            var attempt = TaskGenerationExecutorTests.WebQuoteAttempt();
+            var answer = await worker.ExecuteAsync("worker", "run_test", 1, attempt, DateTimeOffset.UtcNow, default);
+            Assert.Null(answer.ErrorCode);
+            Assert.Equal("succeeded", answer.Outcome);
+            output.WriteLine("Synthetic example: {0}", answer.PublicOutput);
+            Assert.Contains("12,345.67", answer.PublicOutput!.Replace("12345.67", "12,345.67"));
+            Assert.Contains("15:30", answer.PublicOutput);
+            Assert.Contains("15分", answer.PublicOutput);
+            Assert.Contains("[W3]", answer.PublicOutput);
+            Assert.DoesNotContain("87,654", answer.PublicOutput);
+            Assert.DoesNotContain("999円", answer.PublicOutput);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
     }
 
     [RagLocalFact]

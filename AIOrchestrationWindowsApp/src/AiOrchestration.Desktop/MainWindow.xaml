@@ -375,7 +375,7 @@
                                                    Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
                                     </Border>
                                 </Grid>
-                                <TextBlock Text="{Binding Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                <TextBlock DataContextChanged="RenderMessageBody" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                 <local:MessageMetricsPanel Visibility="{x:Bind IsAnswer}" Margin="0,4,0,0">
                                     <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="生成統計の説明" ToolTipService.ToolTip="生成統計の説明">
                                         <FontIcon Glyph="&#xEA80;" FontSize="12"/>

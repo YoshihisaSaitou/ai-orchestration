@@ -419,6 +419,13 @@ public sealed class OpenAiCompatibleLocalModelRuntime : ILocalModelRuntime, ILoc
                 };
             }
         }
+        else if (_options.UseManagedRoleFormats && request.IsWebAnswer && request.AgentId == null)
+        {
+            // Reserve the generation budget for the public answer and its inline references.
+            body["reasoning_budget_tokens"] = 0;
+            body["chat_template_kwargs"] = new { enable_thinking = false };
+            body["temperature"] = 0;
+        }
         else if (_options.UseManagedRoleFormats && (request.AgentId != null || request.HasAgentAdvice))
         {
             // The advisers and the answer writer share a deadline. Reserve time for usable text.

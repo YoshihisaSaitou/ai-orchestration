@@ -1171,6 +1171,8 @@ Firecrawl が利用上限（HTTP 429 または 402）を返した場合に限り
 
 会話応答の `generation.web_search_engine` は、その回答の根拠を得た検索エンジンの表示名（DuckDuckGo、Firecrawl、Exa、旧記録の Tavily）。Host が生成元の記録から判定し、未使用・不明時はキーを省略する。質問や切替履歴、内部IDを追加公開しない。
 
+Desktop での参照先の表示は既存の回答本文と generation.web_search_engine を使う。利用者の明示操作時だけ表示した参照 URL を Windows の既定ブラウザに渡す。質問・セッショントークン・会話情報の追加送信、Host での再検索やリンクの先読みは行わない。
+
 ## Host 起動時のログ復元（AO-HOST-LOG-STARTUP-065）
 
 Host の再起動後も、ログ照会と追従は復元した直近の有効な記録を sequence 昇順で返す。after_sequence は指定番号を含まない。古い記録の全件検索や新しい API は追加しない。
