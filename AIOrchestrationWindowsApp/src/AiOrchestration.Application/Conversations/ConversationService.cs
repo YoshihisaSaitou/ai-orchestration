@@ -17,7 +17,8 @@ public sealed class ConversationService(
     IConversationRepository repository,
     IClock clock,
     IEntityIdGenerator idGenerator,
-    Rag.IRagSearch? ragSearch = null)
+    Rag.IRagSearch? ragSearch = null,
+    Rag.IWebSearch? webSearch = null)
 {
     private const int DefaultMaxRevisions = 2;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -295,7 +296,7 @@ public sealed class ConversationService(
             request.Classification,
             [.. request.Attachments.Select(Map)],
             now);
-        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
+        var runStart = await CreateRunStartAsync(request.Rag, request.WebSearch, cancellationToken,
             chat,
             message.Id,
             message.BranchId,
@@ -350,7 +351,7 @@ public sealed class ConversationService(
             request.ReplacementContent,
             [.. request.Attachments.Select(Map)],
             now);
-        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
+        var runStart = await CreateRunStartAsync(request.Rag, request.WebSearch, cancellationToken,
             chat,
             result.ReplacementMessageId,
             result.BranchId,
@@ -393,7 +394,7 @@ public sealed class ConversationService(
         var now = clock.UtcNow;
         var branchId = chat.RegenerateFrom(messageId, idGenerator.NewId("cbr"), now);
         var question = chat.GetConversation(branchId)[^1];
-        var runStart = await CreateRunStartAsync(request.Rag, cancellationToken,
+        var runStart = await CreateRunStartAsync(request.Rag, request.WebSearch, cancellationToken,
             chat,
             question.Id,
             branchId,
@@ -456,7 +457,7 @@ public sealed class ConversationService(
         }
     }
 
-    private async Task<RunStartTransaction> CreateRunStartAsync(Contracts.Rag.RagSelectionV1? selection,
+    private async Task<RunStartTransaction> CreateRunStartAsync(Contracts.Rag.RagSelectionV1? selection, bool searchWeb,
         CancellationToken token,
         ChatConversation chat,
         string messageId,
@@ -471,6 +472,7 @@ public sealed class ConversationService(
         DateTimeOffset now)
     {
         var systemPromptVersionId = requestedSystemPromptVersionId ?? chat.CurrentSystemPromptVersionId;
+        var query = searchWeb ? Rag.WebSearch.Question(RequireMessage(chat, messageId), selection) : null;
         Rag.RagSnapshot? rag = null;
         if (selection != null && selection.Mode != "OFF")
         {
@@ -478,6 +480,8 @@ public sealed class ConversationService(
             if (ragSearch == null || source.Classification != "internal") throw Rag.RagException.Scope();
             rag = await ragSearch.SnapshotAsync(chat.ProjectId, chat.Id, source.PublicContent, selection, token);
         }
+        var web = query == null ? null : await (webSearch ??
+            throw new Rag.RagException("WEB_UNAVAILABLE", "Web検索が利用できません。", 503)).SearchAsync(query, token);
         var configId = idGenerator.NewId("cfg");
         var configJson = JsonSerializer.Serialize(
             new RunConfigSnapshotV1(
@@ -489,7 +493,7 @@ public sealed class ConversationService(
                 roleOverrides,
                 clientRequestId,
                 sourceOperation,
-                DefaultMaxRevisions, rag),
+                DefaultMaxRevisions, rag, web),
             JsonOptions);
         var config = new ConfigSnapshot(
             configId,
@@ -606,7 +610,8 @@ public sealed class ConversationService(
         string? ClientRequestId,
         string SourceOperation,
         int MaxRevisions,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Rag.RagSnapshot? Rag);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Rag.RagSnapshot? Rag,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Contracts.Rag.WebEvidenceV1? Web);
 
     private sealed record RunAcceptedEventV1(
         [property: JsonPropertyName("run_id")] string RunId,
@@ -649,7 +654,17 @@ public sealed class ConversationService(
             [.. message.Attachments.Select(Map)])
         {
             Generation = message.Generation is { } data
-                ? new(data.OutputTokens, data.ElapsedMs, data.FinishReason) : null
+                ? new(data.OutputTokens, data.ElapsedMs, data.FinishReason)
+                {
+                    WebSearchEngine = data.WebSearchProvider switch
+                    {
+                        "web.duckduckgo.v1" => "DuckDuckGo",
+                        "web.firecrawl.fallback.v1" or "web.firecrawl.v1" => "Firecrawl",
+                        "web.exa.fallback.v1" => "Exa",
+                        "web.tavily.v1" => "Tavily",
+                        _ => null
+                    }
+                } : null
         };
 
     private static SystemPromptVersionResponseV1 Map(SystemPromptVersion version) =>

@@ -52,6 +52,10 @@
                                     <FontIcon Glyph="&#xE72C;" FontSize="14"/>
                                 </Button>
                             </Grid>
+                            <CheckBox Content="Web検索" AutomationProperties.Name="このチャットのWeb検索"
+                                      IsEnabled="{x:Bind CanSearchWeb, Mode=OneWay}" IsChecked="{x:Bind WebSearch, Mode=TwoWay}"/>
+                            <TextBlock Text="登録不要・無料で、アプリの回数制限はありません。質問を DuckDuckGo に送信します。制限時は Firecrawl、さらに利用上限時は Exa に自動で切り替えます。検索結果のサイトにも接続します。機密情報は入力しないでください。"
+                                       TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/>
                             <TextBlock Text="{x:Bind Message, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                                        Style="{ThemeResource CaptionTextBlockStyle}"/>
                             <ComboBox HorizontalAlignment="Stretch" AutomationProperties.Name="有効なすべてのAIのモデル"
@@ -358,7 +362,19 @@
                         </Grid>
                         <ListView Grid.Row="1" AutomationProperties.Name="会話メッセージ" ItemsSource="{x:Bind ViewModel.Messages}" SelectedItem="{x:Bind ViewModel.SelectedMessage, Mode=TwoWay}">
                             <ListView.ItemTemplate><DataTemplate x:DataType="vm:ChatMessageItemViewModel"><StackPanel Margin="0,8" Spacing="4">
-                                <TextBlock FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="{Binding DisplayRole}"/>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                               VerticalAlignment="Center" Text="{Binding DisplayRole}"/>
+                                    <Border Grid.Column="1" Style="{StaticResource MetricBadge}" Margin="0"
+                                            HorizontalAlignment="Left" Visibility="{x:Bind HasWebSearch}">
+                                        <TextBlock Text="{x:Bind WebSearchLabel}" TextWrapping="Wrap"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
+                                    </Border>
+                                </Grid>
                                 <TextBlock Text="{Binding Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                 <local:MessageMetricsPanel Visibility="{x:Bind IsAnswer}" Margin="0,4,0,0">
                                     <Button Style="{StaticResource MessageAction}" AutomationProperties.Name="生成統計の説明" ToolTipService.ToolTip="生成統計の説明">
@@ -424,6 +440,9 @@
                                 <TextBlock Text="送信するには Local Host に接続してください。" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 <Button Grid.Column="1" Content="接続" AutomationProperties.Name="Local Host に接続" Command="{x:Bind ViewModel.ConnectCommand}"/>
                             </Grid>
+                            <TextBlock Visibility="{x:Bind RoleSummary.WebSearch, Mode=OneWay}" TextWrapping="Wrap"
+                                       Style="{ThemeResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite"
+                                       Text="質問を DuckDuckGo に送信します。制限時は Firecrawl、さらに利用上限時は Exa に自動で切り替えます。検索結果のサイトにも接続します。個人情報や機密情報は入力しないでください。"/>
                             <TextBlock Visibility="{x:Bind ViewModel.IsConnected, Mode=OneWay}" AutomationProperties.LiveSetting="Polite" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextWrapping="Wrap"/>
                             <TextBlock Visibility="{x:Bind ViewModel.HasRunFailure, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"
                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" IsTextSelectionEnabled="True"
@@ -437,6 +456,10 @@
                                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
                                     <Button Content="{x:Bind ViewModel.KnowledgeLabel, Mode=OneWay}" Click="OpenKnowledge"
                                             IsEnabled="{x:Bind ViewModel.HasChat, Mode=OneWay}" AutomationProperties.Name="この会話で参照する資料"/>
+                                    <CheckBox Content="Web検索" MinWidth="0" AutomationProperties.Name="Web検索（制限時は DuckDuckGo、Firecrawl、Exa の順で検索）"
+                                              ToolTipService.ToolTip="制限時は DuckDuckGo、Firecrawl、Exa の順に同じ質問を送ります。設定の再読み込みで保存値に戻ります。"
+                                              IsEnabled="{x:Bind RoleSummary.CanSearchWeb, Mode=OneWay}"
+                                              IsChecked="{x:Bind RoleSummary.WebSearch, Mode=TwoWay}"/>
                                     <TextBlock Text="{x:Bind ViewModel.RunStateLabel, Mode=OneWay}" VerticalAlignment="Center"/>
                                     <Button Visibility="{x:Bind ViewModel.IsRunActive, Mode=OneWay}" Command="{x:Bind ViewModel.CancelRunCommand}" Content="キャンセル"/>
                                 </StackPanel>

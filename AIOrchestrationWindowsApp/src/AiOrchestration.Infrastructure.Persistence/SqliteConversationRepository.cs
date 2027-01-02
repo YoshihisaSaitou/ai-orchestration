@@ -3617,7 +3617,8 @@ public sealed partial class SqliteConversationRepository(string connectionString
                    m.role, m.public_content, m.classification, m.created_at,
                    a.id, a.artifact_id, a.media_type, a.size_bytes, a.width, a.height,
                    a.frame_count, a.content_hash,
-                   json_extract(t.usage_json, '$.output_tokens'), t.started_at, t.finished_at, t.finish_reason, origin.id
+                   json_extract(t.usage_json, '$.output_tokens'), t.started_at, t.finished_at, t.finish_reason, origin.id,
+                   case when json_valid(s.config_json) then json_extract(s.config_json, '$.web.provider') end
             from app_messages m
             left join app_message_attachments a on a.message_id = m.id and a.validation_status = 'valid'
             left join app_message_generation_sources link on link.message_id = m.id
@@ -3632,6 +3633,7 @@ public sealed partial class SqliteConversationRepository(string connectionString
             left join app_answer_candidates c on c.run_id = r.id and c.project_id = r.project_id
                 and (j.run_id is null or j.message_id = origin.id)
             left join app_task_attempts t on t.id = c.source_attempt_id and t.run_id = r.id and t.state = 'succeeded'
+            left join app_config_snapshots s on s.id = r.config_snapshot_id and t.id is not null
             where m.chat_id = @chat_id
             order by m.created_at, m.id, a.id
             """;
@@ -3665,6 +3667,9 @@ public sealed partial class SqliteConversationRepository(string connectionString
                             _ => null
                         },
                         reader.GetString(21))
+                    {
+                        WebSearchProvider = reader.IsDBNull(22) ? null : reader.GetString(22)
+                    }
                 };
                 rows.Add(messageId, row);
             }

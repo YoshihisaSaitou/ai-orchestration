@@ -54,6 +54,7 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
     private RoleModelSettingsV1? saved;
     private bool disposed;
     private bool useGlobal;
+    private bool webSearch;
     private bool useRoleModels = true;
     private bool usePlanner = true, useCritic = true, useJudge = true;
     private RoleModelOption? planner, worker, critic, judge, singleModel;
@@ -125,6 +126,18 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
     public bool Busy { get; private set; }
     public bool CanReload => !Busy && !disposed;
     public bool CanEdit => CanReload && saved != null && !UseGlobal;
+    public bool CanSearchWeb => CanEdit && saved!.SupportsWebSearch;
+    public bool WebSearch
+    {
+        get => Preview?.WebSearch ?? webSearch;
+        set
+        {
+            if (!CanSearchWeb || webSearch == value) return;
+            webSearch = value;
+            Notify(nameof(WebSearch));
+            Notify(nameof(CanSave));
+        }
+    }
     public bool CanToggle => CanEdit && saved!.SupportsToggle;
     public bool CanSelect => CanEdit && UseRoleModels;
     public bool ShowSingleModel => !UseRoleModels;
@@ -216,7 +229,7 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
             : SingleModel.Available)
         ? new(Planner.Id, Worker.Id, Critic.Id, Judge.Id)
         {
-            Enabled = UseRoleModels, SingleModel = SingleModel.Id,
+            WebSearch = WebSearch, Enabled = UseRoleModels, SingleModel = SingleModel.Id,
             UsePlanner = UsePlanner, UseCritic = UseCritic, UseJudge = UseJudge,
             UserAgents = agents.Count == 0 && saved?.Models.UserAgents == null ? null : Definitions
         } : null;
@@ -269,6 +282,7 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
             saved = settings;
             // In the chat header, inherited values seed an editable copy, never a global write.
             useGlobal = !chatOnly && IsChat && settings.InheritsGlobal;
+            webSearch = settings.Models.WebSearch;
             useRoleModels = settings.Models.Enabled;
             usePlanner = settings.Models.UsePlanner;
             useCritic = settings.Models.UseCritic;
@@ -366,7 +380,7 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
     private void NotifySelections()
     {
         foreach (var name in new[] { nameof(Agents), nameof(UseGlobal), nameof(AgentHint), nameof(UsePlanner), nameof(UseCritic),
-            nameof(UseJudge), nameof(UseRoleModels), nameof(UsageHint), nameof(SingleModel), nameof(Planner), nameof(Worker),
+            nameof(WebSearch), nameof(UseJudge), nameof(UseRoleModels), nameof(UsageHint), nameof(SingleModel), nameof(Planner), nameof(Worker),
             nameof(Critic), nameof(Judge) }) Notify(name);
     }
 
@@ -376,6 +390,7 @@ public sealed class RoleModelsViewModel : INotifyPropertyChanged, IDisposable
         Notify(nameof(CanReload));
         Notify(nameof(CanEdit));
         Notify(nameof(CanToggle));
+        Notify(nameof(CanSearchWeb));
         Notify(nameof(CanChooseAgents));
         NotifyPickers();
         Notify(nameof(CanSave));

@@ -17,8 +17,8 @@ public static class OperationsEndpoints
         app.MapGet("/api/v1/logs/events", StreamLogsAsync);
     }
 
-    private static IResult QueryLogs(HttpContext context, IRedactedLogStore logs) =>
-        Results.Ok(logs.Query(ReadQuery(context, streaming: false)));
+    private static async Task<IResult> QueryLogs(HttpContext context, IRedactedLogStore logs) =>
+        Results.Ok(await logs.QueryAsync(ReadQuery(context, streaming: false), context.RequestAborted));
 
     private static async Task StreamLogsAsync(
         HttpContext context,
@@ -26,6 +26,7 @@ public static class OperationsEndpoints
         LocalHostOptions options)
     {
         var query = ReadQuery(context, streaming: true);
+        var page = await logs.QueryAsync(query, context.RequestAborted);
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache, no-store";
@@ -35,7 +36,6 @@ public static class OperationsEndpoints
         var lastHeartbeat = DateTimeOffset.UtcNow;
         while (!context.RequestAborted.IsCancellationRequested)
         {
-            var page = logs.Query(query);
             foreach (var record in page.Items)
             {
                 await context.Response.WriteAsync(
@@ -60,6 +60,7 @@ public static class OperationsEndpoints
             }
 
             await Task.Delay(options.SsePollInterval, context.RequestAborted);
+            page = await logs.QueryAsync(query, context.RequestAborted);
         }
     }
 

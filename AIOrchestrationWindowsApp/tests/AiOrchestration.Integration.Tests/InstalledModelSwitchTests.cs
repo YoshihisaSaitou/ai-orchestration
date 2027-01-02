@@ -283,7 +283,7 @@ public sealed class InstalledModelSwitchTests
                 await host.StartAsync();
                 await using var endpoint = await LocalHostEndpointPublisher.PublishAsync(host, options);
                 var api = await LocalHostDiscovery.ConnectAsync(http, options.EndpointFilePath, default);
-                Assert.Equal(new RoleModelSettingsV1(0, RoleModelsV1.Defaults, true, true, SupportsSingleModel: true, SupportsUserAgents: true), await api.ReadRoleModelsAsync(default));
+                Assert.Equal(new RoleModelSettingsV1(0, RoleModelsV1.Defaults, true, true, SupportsSingleModel: true, SupportsUserAgents: true, SupportsWebSearch: true), await api.ReadRoleModelsAsync(default));
                 foreach (var invalid in new[] { "../model.gguf", auxiliary, new string('f', 64) })
                 {
                     var error = await Assert.ThrowsAsync<LocalApiException>(() =>
@@ -322,7 +322,7 @@ public sealed class InstalledModelSwitchTests
                 await host.StartAsync();
                 await using var endpoint = await LocalHostEndpointPublisher.PublishAsync(host, options);
                 var api = await LocalHostDiscovery.ConnectAsync(http, options.EndpointFilePath, default);
-                Assert.Equal(new RoleModelSettingsV1(2, selected with { Enabled = false }, true, true, SupportsSingleModel: true, SupportsUserAgents: true), await api.ReadRoleModelsAsync(default));
+                Assert.Equal(new RoleModelSettingsV1(2, selected with { Enabled = false }, true, true, SupportsSingleModel: true, SupportsUserAgents: true, SupportsWebSearch: true), await api.ReadRoleModelsAsync(default));
                 Assert.Null((await api.AcquireWorkerWorkAsync(new("old_worker", 30))).Value.WorkItem);
                 var work = (await api.AcquireWorkerWorkAsync(new("new_worker", 30, SupportsRoleModels: true))).Value.WorkItem!;
                 Assert.Equal(selected, work.RoleModels);

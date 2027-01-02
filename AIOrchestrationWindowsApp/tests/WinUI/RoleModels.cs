@@ -27,7 +27,7 @@ public partial class App : Application
         {
             await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await CheckAsync(root).WaitAsync(TimeSpan.FromSeconds(30));
-            Console.WriteLine("PASS - two user-defined agents, live default names, single model, shared and chat settings, three independent agents, four role selectors, keyboard targets, save, disable, reopen and re-enable");
+            Console.WriteLine("PASS - Web search shared and chat settings, two user-defined agents, live default names, single model, shared and chat settings, three independent agents, four role selectors, keyboard targets, save, disable, reopen and re-enable");
         }
         catch (Exception error)
         {
@@ -131,6 +131,11 @@ public partial class App : Application
             var checks = Children((DependencyObject)dialog.Content).OfType<CheckBox>().ToList();
             var scope = checks.Single(c => c.Content as string == "共通設定を使う");
             checks.Remove(scope);
+            var web = checks.Single(c => AutomationProperties.GetName(c) == "Web検索");
+            checks.Remove(web);
+            if (!web.IsTabStop || web.IsEnabled != (!chat || pass == 5) ||
+                web.IsChecked != (pass != 0 && pass != 5))
+                throw new InvalidOperationException($"Invalid Web search checkbox on pass {pass}.");
             if (chat)
             {
                 if (!scope.IsEnabled || !scope.IsTabStop || scope.ActualWidth < 10 ||
@@ -144,6 +149,7 @@ public partial class App : Application
                     if (pass == 4)
                     {
                         boxes[1].SelectedIndex = 1;
+                        web.IsChecked = false;
                         checks[2].IsChecked = false;
                         toggle.IsOn = false;
                         single.SelectedIndex = 0;
@@ -172,6 +178,9 @@ public partial class App : Application
                 throw new InvalidOperationException("Wrong initial selection or Save state.");
             if (pass == 0)
             {
+                web.IsChecked = true;
+                if (!dialog.IsPrimaryButtonEnabled || !editor.WebSearch)
+                    throw new InvalidOperationException("Web search did not enable Save.");
                 boxes[0].SelectedIndex = 1;
                 boxes[3].SelectedIndex = 1;
             }
@@ -217,15 +226,15 @@ public partial class App : Application
     private sealed class Fixture : IRoleModelClient
     {
         public static readonly string Id = new('a', 64);
-        public RoleModelSettingsV1 State = new(0, RoleModelsV1.Defaults, true, true, SupportsSingleModel: true, SupportsUserAgents: true);
+        public RoleModelSettingsV1 State = new(0, RoleModelsV1.Defaults, true, true, SupportsSingleModel: true, SupportsUserAgents: true, SupportsWebSearch: true);
         public Task<RoleModelSettingsV1> ReadRoleModelsAsync(CancellationToken token) => Task.FromResult(State);
         public Task<RoleModelSettingsV1> SaveRoleModelsAsync(long version, RoleModelsV1 models, CancellationToken token) =>
-            Task.FromResult(State = new(version + 1, models, true, true, SupportsSingleModel: true, SupportsUserAgents: true));
+            Task.FromResult(State = new(version + 1, models, true, true, SupportsSingleModel: true, SupportsUserAgents: true, SupportsWebSearch: true));
         private RoleModelSettingsV1? chat;
         public Task<RoleModelSettingsV1> ReadChatRoleModelsAsync(string chatId, CancellationToken token) =>
             Task.FromResult(chat ?? State with { InheritsGlobal = true, GlobalModels = State.Models });
         public Task<RoleModelSettingsV1> SaveChatRoleModelsAsync(string chatId, long version, ChatRoleModelUpdateV1 update, CancellationToken token) =>
-            Task.FromResult(chat = new(version + 1, update.Models ?? State.Models, true, true, update.InheritGlobal, State.Models, SupportsSingleModel: true, SupportsUserAgents: true));
+            Task.FromResult(chat = new(version + 1, update.Models ?? State.Models, true, true, update.InheritGlobal, State.Models, SupportsSingleModel: true, SupportsUserAgents: true, SupportsWebSearch: true));
         public Task<InstalledModelV1[]> InstalledAsync(CancellationToken token) =>
             Task.FromResult<InstalledModelV1[]>([new(Id, "test/model", new('b', 40), "local-model.gguf", "Q4", 2000000000)]);
     }

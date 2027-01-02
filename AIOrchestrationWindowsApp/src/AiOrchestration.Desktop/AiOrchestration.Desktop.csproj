@@ -11,6 +11,7 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <PublishProfile>win-$(Platform).pubxml</PublishProfile>
     <UseWinUI>true</UseWinUI>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <WinUISDKReferences>false</WinUISDKReferences>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType Condition="'$(Configuration)' == 'Debug'">None</WindowsPackageType>
@@ -42,6 +43,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\AiOrchestration.Host\DesktopLaunch.cs" Link="DesktopLaunch.cs" />
+    <Compile Include="..\AiOrchestration.Host\StartupPriority.cs" Link="StartupPriority.cs" />
     <ProjectReference Include="..\AiOrchestration.Client\AiOrchestration.Client.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
     <ProjectReference Include="..\AiOrchestration.Presentation\AiOrchestration.Presentation.csproj" />
@@ -51,7 +54,7 @@
 
   <Target Name="IncludeBundledHost" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
     <MSBuild Projects="..\AiOrchestration.Host\AiOrchestration.Host.csproj" Targets="GetDesktopHostFiles"
-             RemoveProperties="OutputPath;OutDir;TargetFramework;PublishProfile;PublishDir;PublishTrimmed;PublishReadyToRun;PublishSingleFile"
+             RemoveProperties="OutputPath;OutDir;TargetFramework;PublishProfile;PublishDir;PublishTrimmed;PublishSingleFile"
              Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=win-x64;SelfContained=true">
       <Output TaskParameter="TargetOutputs" ItemName="_DesktopHostFile" />
     </MSBuild>

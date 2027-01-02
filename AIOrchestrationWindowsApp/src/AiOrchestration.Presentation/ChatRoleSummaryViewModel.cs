@@ -26,6 +26,29 @@ public sealed class ChatRoleSummaryViewModel : INotifyPropertyChanged, IDisposab
     public string Heading { get; private set; } = "";
     public string Details { get; private set; } = "";
 
+    private bool webSearch;
+    public bool CanSearchWeb { get; private set; }
+    public bool WebSearch
+    {
+        get => webSearch;
+        set
+        {
+            if (!CanSearchWeb || value == webSearch) return;
+            webSearch = value;
+            PropertyChanged?.Invoke(this, new(nameof(WebSearch)));
+        }
+    }
+
+    public bool SearchEnabledFor(string chatId) => !disposed && selectedChatId == chatId && WebSearch;
+
+    private void ApplyWebSearch(RoleModelSettingsV1? settings)
+    {
+        CanSearchWeb = settings?.SupportsWebSearch == true;
+        webSearch = CanSearchWeb && settings!.Models.WebSearch;
+        PropertyChanged?.Invoke(this, new(nameof(CanSearchWeb)));
+        PropertyChanged?.Invoke(this, new(nameof(WebSearch)));
+    }
+
     private string selectedChatId = "";
     public RoleModelsViewModel? Editor { get; private set; }
     public bool IsEditing => Editor != null;
@@ -75,6 +98,7 @@ public sealed class ChatRoleSummaryViewModel : INotifyPropertyChanged, IDisposab
             SetEditor(null);
         }
         CancelPending();
+        ApplyWebSearch(null);
         effective = null;
         installed = [];
         if (string.IsNullOrEmpty(chatId))
@@ -102,6 +126,7 @@ public sealed class ChatRoleSummaryViewModel : INotifyPropertyChanged, IDisposab
 
             var scope = settings.InheritsGlobal ? "共通設定" : "個別設定";
             var mode = models.Enabled ? "役割別モデル" : "単一モデル";
+            ApplyWebSearch(settings);
             effective = models;
             installed = files;
             Show($"次回のAI　{scope} · {mode}", Describe(models));

@@ -253,21 +253,35 @@ public sealed partial class ChatViewModel
             }
             if (refreshActiveOutline && activeProject.Length > 0) projects.Add(activeProject);
             else projects.Remove(activeProject);
-            foreach (var project in projects)
+            // Only initial connection batches independent reads. Refresh keeps its existing order.
+            foreach (var batch in projects.Chunk(connectingClient is null ? 1 : 4))
+            {
+                linked.Token.ThrowIfCancellationRequested();
+                var results = await Task.WhenAll(batch.Select(ReadOutlineAsync));
+                for (var i = 0; i < batch.Length; i++)
+                {
+                    if (results[i] is { } folders)
+                        outlines[batch[i]] = CreateFolderChoices(folders);
+                    else
+                        incompleteOutline = true;
+                }
+            }
+
+            async Task<ChatFolderListResponseV1?> ReadOutlineAsync(string project)
             {
                 try
                 {
-                    var response = await client.ListChatFoldersAsync(project, linked.Token);
-                    outlines[project] = CreateFolderChoices(response.Value);
+                    return (await client.ListChatFoldersAsync(project, linked.Token).ConfigureAwait(false)).Value;
                 }
                 catch (Exception ex) when (!linked.IsCancellationRequested &&
                     (ex is HttpRequestException or OperationCanceledException ||
                      ex is LocalApiException { StatusCode: System.Net.HttpStatusCode.NotFound }))
                 {
-                    // The chat page is usable even if a project was removed or its outline timed out.
-                    incompleteOutline = true;
+                    // A missing or timed-out outline must not hide the rest of the history.
+                    return null;
                 }
             }
+
             await _dispatcher.EnqueueAsync(() =>
             {
                 if (version != Volatile.Read(ref _historyReadVersion) || linked.IsCancellationRequested)

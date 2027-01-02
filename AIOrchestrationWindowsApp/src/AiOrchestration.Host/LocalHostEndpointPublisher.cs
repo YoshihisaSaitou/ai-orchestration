@@ -7,11 +7,6 @@ namespace AiOrchestration.Host;
 
 public static class LocalHostEndpointPublisher
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-    };
-
     public static async Task<LocalHostEndpointRegistration> PublishAsync(
         WebApplication app,
         LocalHostOptions options,
@@ -47,7 +42,7 @@ public static class LocalHostEndpointPublisher
         var previousTokenPath = TryResolveExistingTokenPath(endpointPath, endpointDirectory);
         try
         {
-            var json = JsonSerializer.Serialize(endpoint, JsonOptions);
+            var json = JsonSerializer.Serialize(endpoint, LocalHostEndpointJsonContext.Default.LocalHostEndpointV1);
             await WriteProtectedFileAtomicallyAsync(endpointPath, json, cancellationToken);
         }
         catch
@@ -120,7 +115,7 @@ public static class LocalHostEndpointPublisher
                 return null;
             }
 
-            var endpoint = JsonSerializer.Deserialize<LocalHostEndpointV1>(File.ReadAllText(endpointPath), JsonOptions);
+            var endpoint = JsonSerializer.Deserialize(File.ReadAllText(endpointPath), LocalHostEndpointJsonContext.Default.LocalHostEndpointV1);
             return endpoint is not null && IsSafeTokenReference(endpoint.TokenRef)
                 ? Path.Combine(endpointDirectory, endpoint.TokenRef)
                 : null;

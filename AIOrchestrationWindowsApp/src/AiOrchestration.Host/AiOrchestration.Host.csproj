@@ -3,10 +3,14 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <!-- A single-user loopback server shares the machine with the desktop and model workers. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AiOrchestration.Integration.Tests" />
     <Content Include="train_local.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />

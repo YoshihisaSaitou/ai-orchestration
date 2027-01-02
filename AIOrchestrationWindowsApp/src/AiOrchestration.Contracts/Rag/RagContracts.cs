@@ -29,4 +29,12 @@ public sealed record RagHitV1(string ChunkId, string SourceId, string Name, long
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsVision => Locator.StartsWith(VisionLabel, StringComparison.Ordinal);
 }
-public sealed record RagContextV1(string Mode, RagHitV1[] Hits);
+public sealed record WebSourceV1(string Title, string Url, string Excerpt, string Hash, string? Published);
+public sealed record WebEvidenceV1(string Provider, string QueryHash, DateTimeOffset RetrievedAt,
+    long DurationMs, WebSourceV1[] Sources);
+
+public sealed record RagContextV1(string Mode, RagHitV1[] Hits)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WebEvidenceV1? Web { get; init; }
+}

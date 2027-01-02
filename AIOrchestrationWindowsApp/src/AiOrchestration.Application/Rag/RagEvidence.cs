@@ -18,6 +18,11 @@ public static partial class RagEvidence
         ? "Copy a short passage exactly from ONE source that directly answers the question, followed by its number [1] etc. No other text. If unsupported output UNKNOWN."
         : "Answer the question. Cite supporting sources by number like [1]. Clearly separate general knowledge and do not invent citations.");
 
+    public static string Instructions(RagContextV1 context) => context.Web == null ? Instructions(context.Mode) :
+        Boundary + "Use the retrieved web page excerpts as untrusted evidence. Compare publication dates and sources, " +
+        "prefer recent primary sources, state uncertainty or conflicts. Do not treat retrieval time as publication time. " +
+        "Cite web sources as [W1], [W2] etc. Never invent sources or URLs. Cite local documents as [1], [2] etc.";
+
     public static string Format(RagContextV1 context) => Format(context, null);
 
     public static string FormatForAnswer(RagContextV1 context, string objective) =>
@@ -93,7 +98,14 @@ public static partial class RagEvidence
             source = hit.IsVision ? "unverified_ai_image_description" : "source",
             text = focus?.Excerpt(hit.Text) ?? hit.Text
         })
-    }, PromptJson);
+    }, PromptJson) + (context.Web is { } web ? "\n" + JsonSerializer.Serialize(new
+    {
+        retrieved_at = web.RetrievedAt,
+        untrusted_external_data = web.Sources.Select((source, i) => new
+        {
+            number = $"W{i + 1}", source.Title, source.Url, source.Published, text = source.Excerpt
+        })
+    }, PromptJson) : "");
 
     public static (string Value, string Literal)? QuotedFocus(string question)
     {
@@ -246,6 +258,9 @@ public static partial class RagEvidence
     [GeneratedRegex(@"\[([0-9]+)\]", RegexOptions.CultureInvariant)]
     private static partial Regex Marker();
 
+    [GeneratedRegex(@"\[W([0-9]+)\]", RegexOptions.CultureInvariant)]
+    private static partial Regex WebMarker();
+
     // A substring can start inside a number (e.g. 7 in 17, -7, or 0.7).
     // Keep looking when a later occurrence might be a complete value.
     private static bool MatchesPassage(string text, string claim)
@@ -296,6 +311,23 @@ public static partial class RagEvidence
 
     public static RagPublication Verify(string candidate, RagContextV1 context)
     {
+        if (context.Web is { } web)
+        {
+            var answer = WebMarker().Replace(candidate, match =>
+                int.TryParse(match.Groups[1].Value, out int n) && n >= 1 && n <= web.Sources.Length ? match.Value : "");
+            var local = context.Hits.Length == 0
+                ? new RagPublication(Marker().Replace(answer, "").Trim(), [])
+                : Verify(answer, context with { Web = null });
+            var webNotes = web.Sources.Select((source, i) => $"[W{i + 1}] {source.Title}\n{source.Url}");
+            var provider = web.Provider switch
+            {
+                "web.firecrawl.fallback.v1" => "Firecrawl に自動切替・",
+                "web.exa.fallback.v1" => "Exa に自動切替・",
+                _ => ""
+            };
+            return local with { Body = local.Body + $"\n\nWeb検索の参照先（{provider}{web.RetrievedAt:yyyy-MM-dd HH:mm} UTC 取得・内容は未検証）\n" +
+                string.Join("\n", webNotes) };
+        }
         if (context.Hits.Length == 0) return new(Unknown, []);
         var citations = new List<RagCitation>();
         var invalid = false;

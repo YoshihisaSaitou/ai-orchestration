@@ -140,6 +140,139 @@ public sealed class LogApiTests
         Assert.True(appended.Sequence > sequence);
     }
 
+    [Fact]
+    public async Task StartupRestoresRecentSequencesWithoutReadingLockedHistory()
+    {
+        using var files = new TemporaryHostFiles();
+        var path = WriteLog(files, "20260101",
+            string.Join("\r\n", Enumerable.Range(1, 4000).Select(n => LogLine(n))) + "\r\n");
+        using var store = new RedactedLogStore(files.LogDirectory, capacity: 3);
+        using var history = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        history.Lock(0, 65536);
+        try
+        {
+            await Task.WhenAll(store.InitializeAsync(), store.InitializeAsync());
+            var page = store.Query(new ApplicationLogQueryV1());
+            Assert.Equal(new long[] { 3998, 3999, 4000 }, page.Items.Select(item => item.Sequence));
+        }
+        finally
+        {
+            history.Unlock(0, 65536);
+        }
+    }
+
+    [Fact]
+    public async Task StartupMergesDateRollbackAndSkipsInvalidLinesAcrossBlocks()
+    {
+        using var files = new TemporaryHostFiles();
+        WriteLog(files, "20260102", "\uFEFF" + LogLine(2) + "\n" + LogLine(4) + "\n" + LogLine(6));
+        var last = LogLine(7, "日本語 token=private");
+        var suffix = last[last.IndexOf('日')..] + "\n";
+        // Force the start of the final block into the middle of the first UTF-8 character.
+        var padding = 65536 + 1 - System.Text.Encoding.UTF8.GetByteCount(suffix);
+        var contents = LogLine(1) + "\n" + LogLine(5) + "\n" + new string('x', 140000)
+            + "\n{}\n{\"sequence\":99,\"level\":null}\n" + last + "\n" + new string('{', padding);
+        var path = WriteLog(files, "20260101", contents);
+        using var store = new RedactedLogStore(files.LogDirectory, capacity: 4);
+        await store.InitializeAsync();
+
+        var page = store.Query(new ApplicationLogQueryV1());
+        Assert.Equal(new long[] { 4, 5, 6, 7 }, page.Items.Select(item => item.Sequence));
+        Assert.Equal("日本語 token=[redacted]", page.Items[^1].Message);
+        Assert.Equal(contents, File.ReadAllText(path));
+        var added = await store.AppendAsync(new RedactedLogWrite(
+            DateTimeOffset.UnixEpoch, "information", "test", "append", "safe"));
+        Assert.Equal(8, added.Sequence);
+        Assert.Equal(8, Assert.Single(store.Query(new ApplicationLogQueryV1(AfterSequence: 7)).Items).Sequence);
+    }
+
+    [Fact]
+    public async Task FailedStartupPublishesNothingAndCanRetryAfterAccessIsRepaired()
+    {
+        using var files = new TemporaryHostFiles();
+        WriteLog(files, "20260102", LogLine(2));
+        var unprotected = Path.Combine(files.LogDirectory, "host-20260101.jsonl");
+        File.WriteAllText(unprotected, "\uFEFF" + LogLine(3));
+        using var store = new RedactedLogStore(files.LogDirectory, capacity: 1);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.InitializeAsync(canceled.Token));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => store.InitializeAsync());
+        Assert.Empty(store.Query(new ApplicationLogQueryV1()).Items);
+        CurrentUserFileAccess.ProtectFile(unprotected);
+        await store.InitializeAsync();
+        Assert.Equal(3, Assert.Single(store.Query(new ApplicationLogQueryV1()).Items).Sequence);
+    }
+
+    [Fact]
+    public async Task StartupAndAppendOnlyNeedTheTailUntilFirstHistoryQuery()
+    {
+        using var files = new TemporaryHostFiles();
+        var path = WriteLog(files, "20260101",
+            string.Join("\n", Enumerable.Range(1, 4000).Select(n => LogLine(n))) + "\n");
+        WriteLog(files, "20260102", LogLine(3000) + "\n");
+        using var store = new RedactedLogStore(files.LogDirectory);
+        using var history = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        // Only the final 4 KiB are available at startup, even though capacity exceeds history.
+        var lockedLength = history.Length - 4096;
+        history.Lock(0, lockedLength);
+        try
+        {
+            await store.InitializeAsync();
+            var added = await store.AppendAsync(new RedactedLogWrite(
+                DateTimeOffset.UnixEpoch, "information", "test", "appended", "safe"));
+            Assert.Equal(4001, added.Sequence);
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                store.QueryAsync(new ApplicationLogQueryV1(), canceled.Token));
+            await Assert.ThrowsAsync<IOException>(() => store.QueryAsync(new ApplicationLogQueryV1()));
+        }
+        finally
+        {
+            history.Unlock(0, lockedLength);
+        }
+
+        var first = store.QueryAsync(new ApplicationLogQueryV1(Limit: 1));
+        var end = store.QueryAsync(new ApplicationLogQueryV1(AfterSequence: 3998));
+        var next = store.AppendAsync(new RedactedLogWrite(
+            DateTimeOffset.UnixEpoch, "information", "test", "concurrent", "safe"));
+        Assert.Equal(1, Assert.Single((await first).Items).Sequence);
+        Assert.Equal(new long[] { 3999, 4000, 4001 }, (await end).Items.Take(3).Select(r => r.Sequence));
+        Assert.Equal(4002, (await next).Sequence);
+        var final = await store.QueryAsync(new ApplicationLogQueryV1(AfterSequence: 3998));
+        Assert.Equal(new long[] { 3999, 4000, 4001, 4002 }, final.Items.Select(r => r.Sequence));
+    }
+
+    [Fact]
+    public async Task FirstHistoryReadRechecksPermissionsAndRetainsTheConfiguredWindow()
+    {
+        using var files = new TemporaryHostFiles();
+        WriteLog(files, "20260101", string.Join("\n", LogLine(1), LogLine(2), LogLine(3)));
+        using var store = new RedactedLogStore(files.LogDirectory, capacity: 3);
+        await store.InitializeAsync();
+        await store.AppendAsync(new RedactedLogWrite(
+            DateTimeOffset.UnixEpoch, "information", "test", "new", "safe"));
+        var unprotected = Path.Combine(files.LogDirectory, "host-20260102.jsonl");
+        File.WriteAllText(unprotected, "");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => store.QueryAsync(new ApplicationLogQueryV1()));
+        CurrentUserFileAccess.ProtectFile(unprotected);
+        var page = await store.QueryAsync(new ApplicationLogQueryV1());
+        Assert.Equal(new long[] { 2, 3, 4 }, page.Items.Select(item => item.Sequence));
+    }
+
+    private static string LogLine(int sequence, string message = "sample") =>
+        $$"""{"sequence":{{sequence}},"level":"information","component":"test","eventId":"startup","message":"{{message}}"}""";
+
+    private static string WriteLog(TemporaryHostFiles files, string date, string contents)
+    {
+        CurrentUserFileAccess.EnsureProtectedDirectory(files.LogDirectory);
+        var path = Path.Combine(files.LogDirectory, $"host-{date}.jsonl");
+        File.WriteAllText(path, contents);
+        CurrentUserFileAccess.ProtectFile(path);
+        return path;
+    }
+
     private static async Task<WebApplication> StartHostAsync(TemporaryHostFiles files)
     {
         var options = new LocalHostOptions(

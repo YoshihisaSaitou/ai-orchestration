@@ -443,13 +443,38 @@ public sealed class OrchestrationWorkerGenerationTests
     public Task RetainedRepliesKeepGenerationAfterForkRemovalAndUpgrade(bool judge) =>
         CheckRunAsync(false, false, judge, "9 / 3 = 3", "completed", checkCopies: true);
 
-    private static async Task CheckRunAsync(bool planner, bool critic, bool judge, string answer, string expected,
-        bool rag = false, bool remove = false, bool checkCopies = false)
+    [Theory]
+    [InlineData(false, "web.duckduckgo.v1", "DuckDuckGo")]
+    [InlineData(true, "web.firecrawl.fallback.v1", "Firecrawl")]
+    [InlineData(false, "web.exa.fallback.v1", "Exa")]
+    [InlineData(true, "web.firecrawl.v1", "Firecrawl")]
+    [InlineData(false, "web.tavily.v1", "Tavily")]
+    [InlineData(false, "unknown", null)]
+    public Task WebSearchFreezesEvidenceAndPublishesSourcesWithOrWithoutJudge(bool judge, string provider, string? engine) =>
+        CheckRunAsync(false, judge, judge, "発表済みです [W1]", "completed",
+            checkCopies: engine == "DuckDuckGo", provider: provider, engine: engine);
+
+    private sealed class Search(string? provider) : Application.Rag.IWebSearch
     {
+        public int Calls;
+        public Task<WebEvidenceV1> SearchAsync(string query, CancellationToken token)
+        {
+            Assert.Equal("最新の発表は？", query);
+            Calls++;
+            return Task.FromResult(new WebEvidenceV1(provider!, "hash", DateTimeOffset.UnixEpoch, 1,
+                [new("発表", "https://example.org/news", "発表済みです", "hash", null)]));
+        }
+    }
+
+    private static async Task CheckRunAsync(bool planner, bool critic, bool judge, string answer, string expected,
+        bool rag = false, bool remove = false, bool checkCopies = false, string? provider = null, string? engine = null)
+    {
+        var web = provider != null;
+        var search = new Search(provider);
         using var files = new TemporaryHostFiles();
         var options = new LocalHostOptions(files.ConnectionString, Token, endpointFilePath: files.EndpointPath);
         await using var host = await LocalHostApplication.BuildAsync(options, rag ?
-            ["--Rag:ExecutablePath", Environment.GetEnvironmentVariable("AO_TEST_STATUS_SERVER")!] : null);
+            ["--Rag:ExecutablePath", Environment.GetEnvironmentVariable("AO_TEST_STATUS_SERVER")!] : null, webSearch: search);
         await host.StartAsync();
         await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
         using var http = new HttpClient();
@@ -458,7 +483,7 @@ public sealed class OrchestrationWorkerGenerationTests
         Assert.True((await api.SaveRoleModelsAsync(0, roles, default)).SupportsAgentSelection);
         var project = (await api.CreateProjectAsync(new("Roles"), "roles-project")).Value;
         var chat = (await api.CreateChatAsync(project.Id, new("Roles"), "roles-chat")).Value;
-        var prompt = "Original request " + new string('x', 4040);
+        var prompt = web ? "最新の発表は？" : "Original request " + new string('x', 4040);
         RagSelectionV1? selection = null;
         RagSourceV1? selected = null;
         if (rag)
@@ -474,7 +499,10 @@ public sealed class OrchestrationWorkerGenerationTests
             selected = source;
             selection = new("STRICT", [source.Id], model.Id);
         }
-        var id = (await api.AppendMessageAsync(chat.Id, 0, new("user", prompt, "internal", []) { Rag = selection }, "roles-request")).Value.RunId;
+        var message = new AppendMessageRequestV1("user", prompt, "internal", []) { Rag = selection, WebSearch = web };
+        var id = (await api.AppendMessageAsync(chat.Id, 0, message, "roles-request")).Value.RunId;
+        if (web) Assert.Equal(id, (await api.AppendMessageAsync(chat.Id, 0, message, "roles-request")).Value.RunId);
+        Assert.Equal(web ? 1 : 0, search.Calls);
         await api.SaveRoleModelsAsync(1, RoleModelsV1.Defaults, default);
         if (!planner || !critic || !judge)
             Assert.Null((await api.AcquireWorkerWorkAsync(new("legacy", 30, SupportsRoleModels: true))).Value.WorkItem);
@@ -491,6 +519,7 @@ public sealed class OrchestrationWorkerGenerationTests
         var task = (await api.AcquireWorkerTaskAsync(work.WorkItemId, new(owner, id, plan.RunVersion))).Value.TaskAttempt!;
         Assert.Equal(planner ? "Planned task" : prompt, task.Objective);
         if (rag) Assert.Equal("backup.md", Assert.Single(task.Rag!.Hits).Name);
+        else if (web) Assert.Equal("発表済みです", Assert.Single(task.Rag!.Web!.Sources).Excerpt);
         else Assert.Null(task.Rag);
         await api.CompleteWorkerTaskAsync(work.WorkItemId, task.AttemptId, new(owner, id, task.TaskId, plan.RunVersion,
             task.TaskVersion, "task-generation-result-v1", "succeeded", "MODEL_GENERATION_COMPLETED", null,
@@ -500,11 +529,12 @@ public sealed class OrchestrationWorkerGenerationTests
         if (critic)
         {
             var review = await Acquire("run.review.v1");
-            if (rag)
+            if (rag || web)
             {
                 var data = (await api.GetWorkerCriticContextAsync(review.WorkItemId,
                     new(owner, id, review.RunVersion, "critic-context-v1"))).Value;
-                Assert.Equal(task.Rag!.Hits.Single().ChunkId, Assert.Single(data.Rag!.Hits).ChunkId);
+                if (web) Assert.Equal(task.Rag!.Web!.Sources, data.Rag!.Web!.Sources);
+                else Assert.Equal(task.Rag!.Hits.Single().ChunkId, Assert.Single(data.Rag!.Hits).ChunkId);
             }
             await api.CommitWorkerCriticResultAsync(review.WorkItemId, new(owner, id, review.RunVersion,
                 outcome.AnswerCandidateId!, outcome.AnswerCandidateOutputHash!, "critic-result-v1", "accepted",
@@ -537,6 +567,7 @@ public sealed class OrchestrationWorkerGenerationTests
                 var final = await Acquire("run.judge.v1");
                 var input = (await api.ReadJudgeContextAsync(final.WorkItemId, new(owner, id, final.RunVersion), default)).Value;
                 Assert.Equal(!critic, input.Findings.Contains("skipped", StringComparison.Ordinal));
+                if (web) Assert.Equal(task.Rag!.Web!.Sources, input.Rag!.Web!.Sources);
                 if (rag) Assert.Equal(task.Rag!.Hits.Single().ChunkId, Assert.Single(input.Rag!.Hits).ChunkId);
                 await api.CommitJudgeAsync(final.WorkItemId, new(owner, id, final.RunVersion, new(1, 1, 1, true, true), null), default);
             }
@@ -588,8 +619,17 @@ public sealed class OrchestrationWorkerGenerationTests
             query.CommandText = "select count(*) from rag_citations where verification='verified' and relation='supports'";
             Assert.Equal(1L, await query.ExecuteScalarAsync());
         }
+        else if (web)
+        {
+            var body = Assert.Single(replies).Content;
+            Assert.Contains(answer, body);
+            Assert.Contains("https://example.org/news", body);
+            Assert.Contains("未検証", body);
+            Assert.Equal(1, search.Calls);
+        }
         else if (expected == "completed") Assert.Equal(answer, Assert.Single(replies).Content);
         else Assert.Empty(replies);
+        if (expected == "completed") Assert.Equal(engine, Assert.Single(replies).Generation?.WebSearchEngine);
         if (checkCopies) await CheckRetainedRepliesAsync(api, chat.Id, files.ConnectionString);
         await host.StopAsync();
     }

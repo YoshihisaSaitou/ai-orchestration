@@ -28,7 +28,10 @@ public sealed partial class MainWindow : Window
         _catalogConnection = catalogConnection;
         CurrentModel = new(readStatus);
         RoleSummary = new(async token => await _catalogConnection(token), CurrentModel);
-        ViewModel = new ChatViewModel(connectionFactory, new DispatcherQueueUiDispatcher(DispatcherQueue));
+        ViewModel = new ChatViewModel(connectionFactory, new DispatcherQueueUiDispatcher(DispatcherQueue))
+        {
+            SearchEnabledFor = RoleSummary.SearchEnabledFor
+        };
         InitializeComponent();
         WindowIcon.Apply(AppWindow);
         ConfigureFolderTree();
@@ -89,7 +92,25 @@ public sealed partial class MainWindow : Window
     {
         Workspace.Loaded -= StartStatusMonitor;
         var lifetime = _statusLifetime.Token;
-        await ViewModel.ConnectCommand.ExecuteAsync(lifetime);
+        try
+        {
+            await ViewModel.ConnectCommand.ExecuteAsync(lifetime);
+        }
+        finally
+        {
+            Program.EndStartup();
+        }
+#if DEBUG
+        if (!lifetime.IsCancellationRequested && ViewModel.IsConnected &&
+            Environment.GetEnvironmentVariable("AO_STARTUP_TIMING") == "1")
+        {
+            Program.Launch?.ReportConnected();
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var elapsed = DateTime.UtcNow - process.StartTime.ToUniversalTime();
+            try { Console.WriteLine($"desktop_connected_ms={elapsed.Ticks / TimeSpan.TicksPerMillisecond}"); }
+            catch (IOException) { /* A closed diagnostic pipe must not stop the status monitor. */ }
+        }
+#endif
         if (!lifetime.IsCancellationRequested)
             await CurrentModel.MonitorAsync(lifetime);
     }

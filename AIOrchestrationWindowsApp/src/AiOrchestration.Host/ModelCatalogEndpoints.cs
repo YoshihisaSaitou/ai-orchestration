@@ -36,7 +36,7 @@ internal static class ModelCatalogEndpoints
         {
             var settings = await repository.ReadRoleModelsAsync(token, chatId);
             context.Response.Headers.ETag = $"\"{settings.Version}\"";
-            return settings with { SupportsToggle = true, SupportsAgentSelection = true, SupportsSingleModel = true, SupportsUserAgents = true };
+            return settings with { SupportsToggle = true, SupportsAgentSelection = true, SupportsSingleModel = true, SupportsUserAgents = true, SupportsWebSearch = true };
         }
 
         app.MapPut("/api/v1/model-role-assignments", (HttpContext context, RoleModelsV1 models,
@@ -85,7 +85,7 @@ internal static class ModelCatalogEndpoints
             }
             var saved = await repository.SaveRoleModelsAsync(expected, models, token, chatId, inherit);
             context.Response.Headers.ETag = $"\"{saved.Version}\"";
-            return saved with { SupportsToggle = true, SupportsAgentSelection = true, SupportsSingleModel = true, SupportsUserAgents = true };
+            return saved with { SupportsToggle = true, SupportsAgentSelection = true, SupportsSingleModel = true, SupportsUserAgents = true, SupportsWebSearch = true };
         }
         app.MapGet("/api/v1/model-installations", (Infrastructure.Models.InstalledModelLibrary library) => library.List());
         app.MapPost("/api/v1/model-installations/{id}/load", (string id, Infrastructure.Models.InstalledModelLibrary library,

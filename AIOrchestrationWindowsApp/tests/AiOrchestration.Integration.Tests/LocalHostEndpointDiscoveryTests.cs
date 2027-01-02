@@ -17,6 +17,194 @@ public sealed class LocalHostEndpointDiscoveryTests
     private const string SecondToken = "second-test-session-token-with-at-least-256-bits";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    [Theory]
+    [InlineData(true, 1, true, 2)]
+    [InlineData(true, 2, false, 2)]
+    [InlineData(true, 0, false, 1)]
+    [InlineData(false, 1, false, 1)]
+    public async Task OnlyNewHostRetriesFirstLivenessTimeout(
+        bool launch, int timeouts, bool succeeds, int expectedProbes)
+    {
+        using var files = new TemporaryHostFiles();
+        CurrentUserFileAccess.EnsureProtectedDirectory(files.DirectoryPath);
+        using var process = Process.GetCurrentProcess();
+        var endpoint = new LocalHostEndpointV1("http://127.0.0.1:5111/api/v1/", process.Id,
+            process.StartTime.ToUniversalTime(), $"session-{Guid.NewGuid():N}.token", "v1");
+        var tokenPath = Path.Combine(files.DirectoryPath, endpoint.TokenRef);
+        File.WriteAllText(tokenPath, FirstToken);
+        CurrentUserFileAccess.ProtectFile(tokenPath);
+        void Publish()
+        {
+            File.WriteAllText(files.EndpointPath, JsonSerializer.Serialize(endpoint, JsonOptions));
+            CurrentUserFileAccess.ProtectFile(files.EndpointPath);
+        }
+
+        if (!launch)
+            Publish();
+        var launches = 0;
+        using var handler = new ProbeHandler(timeouts);
+        using var http = new HttpClient(handler);
+        var connection = LocalHostStartup.ConnectAsync(http, () =>
+        {
+            launches++;
+            Publish();
+        }, files.EndpointPath);
+        if (succeeds)
+            Assert.NotNull(await connection);
+        else
+            Assert.Equal("LOCAL_HOST_UNHEALTHY",
+                (await Assert.ThrowsAsync<LocalHostDiscoveryException>(() => connection)).Code);
+        Assert.Equal(launch ? 1 : 0, launches);
+        Assert.Equal(expectedProbes, handler.Count);
+    }
+
+    private sealed class ProbeHandler(int timeouts) : HttpMessageHandler
+    {
+        public int Count { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("/health/live", request.RequestUri!.AbsolutePath);
+            if (++Count <= timeouts)
+                throw new TaskCanceledException("Simulated first liveness timeout.");
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = new StringContent(timeouts == 0 ? "{}" : """{"status":"healthy"}"""),
+            });
+        }
+    }
+
+    [Fact]
+    public void GeneratedEndpointMetadataPreservesExistingWebJson()
+    {
+        var endpoint = new LocalHostEndpointV1("http://127.0.0.1:5111/api/v1/", 1234,
+            DateTimeOffset.UnixEpoch, "session-00000000000000000000000000000000.token", "v1");
+        var metadata = LocalHostEndpointJsonContext.Default.LocalHostEndpointV1;
+        var oldJson = JsonSerializer.Serialize(endpoint, new JsonSerializerOptions(JsonOptions) { WriteIndented = true });
+        Assert.Equal(oldJson, JsonSerializer.Serialize(endpoint, metadata));
+        Assert.Equal(endpoint, JsonSerializer.Deserialize(oldJson, metadata));
+    }
+
+    [Fact]
+    public async Task DatabaseInitializationFailureDoesNotPublishEndpoint()
+    {
+        using var files = new TemporaryHostFiles();
+        var options = files.CreateOptions("invalid.db", FirstToken);
+        await File.WriteAllTextAsync(Path.Combine(files.DirectoryPath, "invalid.db"), "invalid SQLite database");
+
+        await Assert.ThrowsAsync<SqliteException>(() => LocalHostApplication.BuildAsync(options));
+        Assert.False(File.Exists(files.EndpointPath));
+    }
+
+    [Fact]
+    public async Task StaleTimestampCannotHideAReplacedEndpoint()
+    {
+        using var files = new TemporaryHostFiles();
+        using var http = new HttpClient();
+        CurrentUserFileAccess.EnsureProtectedDirectory(files.DirectoryPath);
+        var options = files.CreateOptions("same-time.db", FirstToken);
+        await using var host = await StartHostAsync(options);
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        var published = await File.ReadAllTextAsync(files.EndpointPath);
+        var stale = (await ReadEndpointAsync(files.EndpointPath)) with { ProcessId = int.MaxValue };
+        await File.WriteAllTextAsync(files.EndpointPath, JsonSerializer.Serialize(stale, JsonOptions));
+        var stamp = File.GetLastWriteTimeUtc(files.EndpointPath);
+        var launches = 0;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var client = await LocalHostStartup.ConnectAsync(http, () =>
+        {
+            launches++;
+            File.WriteAllText(files.EndpointPath, published);
+            File.SetLastWriteTimeUtc(files.EndpointPath, stamp);
+        }, files.EndpointPath, stop.Token);
+
+        Assert.NotNull(client);
+        Assert.Equal(1, launches);
+    }
+
+    [Fact]
+    public async Task StartupWithUnprotectedLogFailsBeforeDatabaseOrEndpointCreation()
+    {
+        using var files = new TemporaryHostFiles();
+        var logs = Path.Combine(files.DirectoryPath, "logs");
+        CurrentUserFileAccess.EnsureProtectedDirectory(logs);
+        await File.WriteAllTextAsync(Path.Combine(logs, "host-20270101.jsonl"), "{}");
+        var database = Path.Combine(files.DirectoryPath, "blocked.db");
+        var options = new LocalHostOptions(SqliteSchema.CreateConnectionString(database), FirstToken,
+            endpointFilePath: files.EndpointPath, logDirectoryPath: logs);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => LocalHostApplication.BuildAsync(options));
+        Assert.False(File.Exists(database));
+        Assert.False(File.Exists(files.EndpointPath));
+    }
+
+    [Fact]
+    public async Task DesktopStartsDiscoveryBeforeWindowAndConsumesItOnlyOnce()
+    {
+        using var files = new TemporaryHostFiles();
+        using var http = new HttpClient();
+        using var lifetime = new CancellationTokenSource();
+        var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launches = 0;
+        var connect = LocalHostStartup.PrepareConnection(http, () =>
+        {
+            Interlocked.Increment(ref launches);
+            launched.TrySetResult();
+        }, lifetime.Token, files.EndpointPath);
+
+        // Delay the window's first connection command until the Host has already been requested.
+        await launched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var initial = connect(lifetime.Token);
+        var options = files.CreateOptions("overlap.db", FirstToken);
+        await using var host = await StartHostAsync(options);
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        var client = await initial;
+        await client.CreateProjectAsync(new CreateProjectRequestV1("Parallel"), "parallel-create");
+        var retry = await connect(lifetime.Token);
+        Assert.NotSame(client, retry);
+        Assert.Equal(1, launches);
+    }
+
+    [Fact]
+    public async Task EarlyDiscoveryFailureIsReportedAndManualRetryRevalidates()
+    {
+        using var files = new TemporaryHostFiles();
+        using var http = new HttpClient();
+        CurrentUserFileAccess.EnsureProtectedDirectory(files.DirectoryPath);
+        await File.WriteAllTextAsync(files.EndpointPath, "invalid");
+        CurrentUserFileAccess.ProtectFile(files.EndpointPath);
+        var connect = LocalHostStartup.PrepareConnection(http,
+            () => Assert.Fail("Unexpected launch"), CancellationToken.None, files.EndpointPath);
+        var failure = await Assert.ThrowsAsync<LocalHostDiscoveryException>(() => connect(default));
+        Assert.Equal("LOCAL_ENDPOINT_INVALID", failure.Code);
+        var options = files.CreateOptions("retry.db", FirstToken);
+        await using var host = await StartHostAsync(options);
+        await using var registration = await LocalHostEndpointPublisher.PublishAsync(host, options);
+        Assert.NotNull(await connect(default));
+    }
+
+    [Fact]
+    public async Task ClosingDuringEarlyStartupCancelsWaitingAndPreventsRelaunch()
+    {
+        using var files = new TemporaryHostFiles();
+        using var http = new HttpClient();
+        using var lifetime = new CancellationTokenSource();
+        var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launches = 0;
+        var connect = LocalHostStartup.PrepareConnection(http, () =>
+        {
+            Interlocked.Increment(ref launches);
+            launched.TrySetResult();
+        }, lifetime.Token, files.EndpointPath);
+        await launched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var waiting = connect(default);
+        lifetime.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect(default));
+        Assert.Equal(1, launches);
+    }
+
     [Fact]
     public void OnlyOneHostCanOwnTheWriterUntilItExits()
     {
@@ -250,6 +438,64 @@ public sealed class LocalHostEndpointDiscoveryTests
 
         Assert.DoesNotContain(FirstToken, formatted, StringComparison.Ordinal);
         Assert.DoesNotContain(options.ConnectionString, formatted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StartupTimingRequiresOptInAndNeverOverwritesAnExistingReport()
+    {
+        var key = Guid.NewGuid().ToString("N");
+        Assert.Null(HostStartupTiming.Create(null, key));
+        Assert.Null(HostStartupTiming.Create("1", "../invalid"));
+        Assert.Null(HostStartupTiming.Create("0", key));
+        var timing = Assert.IsType<HostStartupTiming>(HostStartupTiming.Create("1", key));
+        var path = Path.Combine(Path.GetTempPath(), $"ao-host-start-{key}.txt");
+        timing.Mark("published");
+        Assert.False(File.Exists(path));
+        timing.Report();
+        try
+        {
+            var original = File.ReadAllLines(path);
+            Assert.Collection(original,
+                line => Assert.Matches(@"^runtime=[0-9]+$", line),
+                line => Assert.Matches(@"^published=[0-9]+$", line));
+            timing.Mark("second");
+            timing.Report();
+            Assert.Equal(original, File.ReadAllLines(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task BundledHostServesHealthAndRequiresAuthenticationForHistory()
+    {
+        using var files = new TemporaryHostFiles();
+        var options = files.CreateOptions("bundled.db", FirstToken);
+        await using var app = await LocalHostApplication.BuildCoreAsync(options, [],
+            Task.FromResult(LocalHostApplication.CreateBundledBuilder()));
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(Assert.Single(app.Urls)) };
+        Assert.Equal("""{"status":"healthy"}""", await client.GetStringAsync("/health/live"));
+        using var denied = await client.GetAsync("/api/v1/chats");
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, denied.StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", FirstToken);
+        using var history = await client.GetAsync("/api/v1/chats");
+        history.EnsureSuccessStatusCode();
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task FailedHttpPreparationCannotCreateDatabaseOrPublish()
+    {
+        using var files = new TemporaryHostFiles();
+        var options = files.CreateOptions("blocked.db", FirstToken);
+        var failed = Task.FromException<WebApplicationBuilder>(new InvalidOperationException("builder failed"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            LocalHostApplication.BuildCoreAsync(options, [], failed));
+        Assert.False(File.Exists(Path.Combine(files.DirectoryPath, "blocked.db")));
+        Assert.False(File.Exists(files.EndpointPath));
     }
 
     private static async Task<WebApplication> StartHostAsync(LocalHostOptions options)

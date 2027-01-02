@@ -8,6 +8,33 @@ namespace AiOrchestration.Desktop.Tests;
 public sealed class RoleModelsViewModelTests
 {
     [Fact]
+    public async Task WebSearchDefaultsOffAndCanBeOverriddenWithoutChangingGlobalSettings()
+    {
+        var client = new Client();
+        using var global = client.Editor();
+        await global.ReloadAsync();
+        global.WebSearch = true;
+        Assert.False(global.WebSearch);
+        client.Settings = client.Settings with { SupportsWebSearch = true };
+        await global.ReloadAsync();
+        global.WebSearch = true;
+        Assert.True(await global.SaveAsync());
+        Assert.True(client.Settings.Models.WebSearch);
+        client.Settings = client.Settings with { SupportsWebSearch = true };
+        using var chat = client.ChatEditor();
+        await chat.ReloadAsync();
+        Assert.True(chat.WebSearch);
+        Assert.False(chat.CanSearchWeb);
+        chat.UseGlobal = false;
+        chat.WebSearch = false;
+        Assert.True(await chat.SaveAsync());
+        Assert.False(client.Chat!.Models.WebSearch);
+        Assert.True(client.Settings.Models.WebSearch);
+        chat.UseGlobal = true;
+        Assert.True(chat.WebSearch);
+    }
+
+    [Fact]
     public async Task UserAgentsCanBeManagedInheritedAndIndependentlyToggled()
     {
         var client = new Client();

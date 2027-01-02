@@ -24,6 +24,13 @@
                           IsEnabled="{x:Bind ViewModel.CanChangeScope, Mode=OneWay}"/>
             </StackPanel>
             <StackPanel Spacing="4">
+                <CheckBox Content="Web検索" AutomationProperties.Name="Web検索"
+                          IsChecked="{x:Bind ViewModel.WebSearch, Mode=TwoWay}"
+                          IsEnabled="{x:Bind ViewModel.CanSearchWeb, Mode=OneWay}"/>
+                <TextBlock TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                           Text="登録不要・無料で、アプリの回数制限はありません。質問を DuckDuckGo に送信します。制限時は Firecrawl、さらに利用上限時は Exa に自動で切り替えます。検索結果のサイトにも接続します。個人情報や機密情報は入力しないでください。"/>
+            </StackPanel>
+            <StackPanel Spacing="4">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Text="役割別モデルを使用" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     <ToggleSwitch Grid.Column="1" AutomationProperties.Name="役割別モデルを使用"

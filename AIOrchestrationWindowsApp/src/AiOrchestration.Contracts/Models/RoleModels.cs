@@ -41,6 +41,9 @@ public sealed record RoleModelsV1(
     [property: JsonPropertyName("critic")] string Critic,
     [property: JsonPropertyName("judge")] string Judge)
 {
+    [JsonPropertyName("webSearch")]
+    public bool WebSearch { get; init; }
+
     // Existing settings and pre-toggle callers omit this field.
     [JsonPropertyName("enabled")]
     public bool Enabled { get; init; } = true;
@@ -79,6 +82,7 @@ public sealed record RoleModelsV1(
 }
 
 public sealed record RoleModelSettingsV1(long Version, RoleModelsV1 Models, bool SupportsToggle = false, bool SupportsAgentSelection = false,
-    bool InheritsGlobal = false, RoleModelsV1? GlobalModels = null, bool SupportsSingleModel = false, bool SupportsUserAgents = false);
+    bool InheritsGlobal = false, RoleModelsV1? GlobalModels = null, bool SupportsSingleModel = false, bool SupportsUserAgents = false,
+    bool SupportsWebSearch = false);
 
 public sealed record ChatRoleModelUpdateV1([property: JsonRequired] bool InheritGlobal, RoleModelsV1? Models = null);

@@ -204,6 +204,8 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
+    public Func<string, bool>? SearchEnabledFor { get; init; }
+
     private readonly Dictionary<string, RagSelectionV1> _knowledge = new();
     public RagSelectionV1? Knowledge => _knowledge.GetValueOrDefault(ChatId);
     public string KnowledgeLabel => Knowledge is { } k ? $"資料 {k.SourceIds.Length}件 · {k.Mode}" : "ナレッジ";
@@ -668,12 +670,14 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
-        await SetBusyAsync(true, "Runを開始しています…");
+        var search = SearchEnabledFor?.Invoke(ChatId) == true;
+        await SetBusyAsync(true, search ? "Web検索中…" : "Runを開始しています…");
         await ClearErrorAsync();
         try
         {
             var request = new AppendMessageRequestV1("user", content, "internal", [])
             {
+                WebSearch = search,
                 Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
@@ -911,6 +915,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        var search = target.Role == "user" && SearchEnabledFor?.Invoke(ChatId) == true;
         await SetBusyAsync(true, "編集メッセージから新しいBranchを作成しています…");
         await ClearErrorAsync();
         try
@@ -919,6 +924,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 TargetBranchId = target.BranchId,
                 ExpectedMessageId = target.Id,
+                WebSearch = search,
                 Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
@@ -986,6 +992,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        var search = SearchEnabledFor?.Invoke(ChatId) == true;
         await SetBusyAsync(true, "選択メッセージから新しいBranchを再生成しています…");
         await ClearErrorAsync();
         try
@@ -994,6 +1001,7 @@ public sealed partial class ChatViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 TargetBranchId = target.BranchId,
                 ExpectedMessageId = target.Id,
+                WebSearch = search,
                 Rag = Knowledge,
                 SystemPromptVersionId = SelectedSystemPromptVersion?.Id,
                 ReasoningMode = ReasoningMode,
@@ -1536,6 +1544,8 @@ public sealed record ChatMessageItemViewModel(
 {
     public bool IsEditable => Role is "user" or "assistant";
     public bool IsAnswer => Role == "assistant";
+    public bool HasWebSearch => IsAnswer && !string.IsNullOrWhiteSpace(Generation?.WebSearchEngine);
+    public string WebSearchLabel => HasWebSearch ? $"Web検索（{Generation!.WebSearchEngine}）" : string.Empty;
     private double? Seconds => Generation?.ElapsedMs is > 0 and < double.PositiveInfinity ? Generation.ElapsedMs / 1000 : null;
     public string Speed => Seconds is > 0 && Generation?.OutputTokens is >= 0
         ? FormattableString.Invariant($"{Generation.OutputTokens.Value / Seconds.Value:F2} トークン/秒") : "— トークン/秒";

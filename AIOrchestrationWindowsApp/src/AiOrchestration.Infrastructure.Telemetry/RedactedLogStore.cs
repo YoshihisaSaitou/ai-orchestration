@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using AiOrchestration.Contracts.Operations;
 using AiOrchestration.Contracts.Security;
@@ -29,13 +30,20 @@ public interface IRedactedLogStore
         CancellationToken cancellationToken = default);
 
     ApplicationLogPageV1 Query(ApplicationLogQueryV1 query);
+
+    Task<ApplicationLogPageV1> QueryAsync(ApplicationLogQueryV1 query, CancellationToken cancellationToken = default);
 }
 
 public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
 {
     public const int DefaultCapacity = 10_000;
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    // Even fully escaped Host records fit within one block. Bound memory for corrupt lines.
+    private const int BlockSize = 64 * 1024;
+
+    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+    [JsonSerializable(typeof(ApplicationLogRecordV1))]
+    private sealed partial class LogJsonContext : JsonSerializerContext;
     private static readonly IReadOnlyDictionary<string, int> LevelRanks =
         new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
@@ -53,7 +61,8 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
     private readonly string? _logDirectoryPath;
     private readonly int _capacity;
     private long _nextSequence;
-    private bool _initialized;
+    private volatile bool _initialized;
+    private volatile bool _historyLoaded;
 
     public RedactedLogStore(string? logDirectoryPath = null, int capacity = DefaultCapacity)
     {
@@ -68,17 +77,20 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
         _capacity = capacity;
     }
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    public Task InitializeAsync(CancellationToken cancellationToken = default) =>
+        LoadAsync(sequenceOnly: true, cancellationToken);
+
+    private async Task LoadAsync(bool sequenceOnly, CancellationToken cancellationToken)
     {
-        if (_initialized)
+        if (sequenceOnly ? _initialized : _historyLoaded)
         {
             return;
         }
 
-        await _appendGate.WaitAsync(cancellationToken);
+        await _appendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_initialized)
+            if (sequenceOnly ? _initialized : _historyLoaded)
             {
                 return;
             }
@@ -87,69 +99,153 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
             {
                 CurrentUserFileAccess.EnsureProtectedDirectory(_logDirectoryPath);
                 var restored = new SortedDictionary<long, ApplicationLogRecordV1>();
-                foreach (var path in Directory.EnumerateFiles(_logDirectoryPath, "host-*.jsonl")
-                             .OrderBy(path => path, StringComparer.Ordinal))
+                // Preserve writes made since startup, even if a daily file has since rotated.
+                if (!sequenceOnly)
                 {
-                    CurrentUserFileAccess.DemandProtectedFileForCurrentUser(path);
-                    await using var stream = new FileStream(
-                        path,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.ReadWrite,
-                        4096,
-                        FileOptions.Asynchronous | FileOptions.SequentialScan);
-                    using var reader = new StreamReader(stream);
-                    while (await reader.ReadLineAsync(cancellationToken) is { } line)
+                    foreach (var record in _records)
                     {
-                        try
-                        {
-                            var record = JsonSerializer.Deserialize<ApplicationLogRecordV1>(line, JsonOptions);
-                            if (record is not null
-                                && record.Sequence > 0
-                                && LevelRanks.ContainsKey(record.Level))
-                            {
-                                restored[record.Sequence] = CreateRecord(
-                                    new RedactedLogWrite(
-                                        record.Timestamp,
-                                        record.Level,
-                                        record.Component,
-                                        record.EventId,
-                                        record.Message,
-                                        record.CorrelationId,
-                                        record.RunId,
-                                        record.TaskId,
-                                        record.ToolCallId,
-                                        record.RoutingDecisionId,
-                                        record.PolicyVersion,
-                                        record.ErrorCode,
-                                        record.DurationMs),
-                                    record.Sequence);
-                                if (restored.Count > _capacity)
-                                {
-                                    restored.Remove(restored.First().Key);
-                                }
-                            }
-                        }
-                        catch (JsonException)
-                        {
-                            // A malformed historical line is excluded instead of being exposed as an unredacted record.
-                        }
+                        restored.Add(record.Sequence, record);
                     }
                 }
 
-                foreach (var record in restored.Values)
+                var buffer = new byte[BlockSize * 2];
+                foreach (var path in Directory.EnumerateFiles(_logDirectoryPath, "host-*.jsonl")
+                             .OrderByDescending(path => path, StringComparer.Ordinal))
                 {
-                    _records.Add(record);
-                    _nextSequence = Math.Max(_nextSequence, record.Sequence);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CurrentUserFileAccess.DemandProtectedFileForCurrentUser(path);
+                    using var stream = new FileStream(
+                        path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+                        bufferSize: 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
+                    await RestoreTailAsync(stream, buffer, restored, sequenceOnly, cancellationToken).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (_gate)
+                {
+                    _records.Clear();
+                    _records.AddRange(restored.Values);
+                    _nextSequence = _records.Count == 0 ? 0 : _records[^1].Sequence;
                 }
             }
 
+            _historyLoaded = !sequenceOnly || _logDirectoryPath is null || _records.Count == 0 || _capacity == 1;
             _initialized = true;
         }
         finally
         {
             _appendGate.Release();
         }
+    }
+
+    private async Task RestoreTailAsync(
+        FileStream stream,
+        byte[] buffer,
+        SortedDictionary<long, ApplicationLogRecordV1> restored,
+        bool sequenceOnly,
+        CancellationToken cancellationToken)
+    {
+        // A clock rollback can put newer sequences in an older day. Probe each day's tail.
+        var position = stream.Length;
+        var carry = 0;
+        var skipOversized = false;
+        var readSize = sequenceOnly || restored.Count == _capacity ? 4096 : BlockSize;
+        while (position > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var count = (int)Math.Min(position, readSize);
+            position -= count;
+            var start = BlockSize - count;
+            stream.Position = position;
+            await stream.ReadExactlyAsync(buffer.AsMemory(start, count), cancellationToken).ConfigureAwait(false);
+            readSize = BlockSize;
+
+            // Split on LF before decoding so UTF-8 code points may straddle blocks.
+            var end = BlockSize + carry;
+            for (var i = BlockSize - 1; i >= start; i--)
+            {
+                if (buffer[i] != (byte)'\n')
+                {
+                    continue;
+                }
+
+                if (!skipOversized && !RestoreLine(buffer.AsSpan(i + 1, end - i - 1), restored, sequenceOnly))
+                {
+                    return;
+                }
+
+                skipOversized = false;
+                end = i;
+            }
+
+            carry = end - start;
+            if (skipOversized || carry > BlockSize)
+            {
+                skipOversized = true;
+                carry = 0;
+            }
+            else if (position == 0)
+            {
+                var offset = buffer.AsSpan(start, carry).StartsWith(System.Text.Encoding.UTF8.Preamble) ? 3 : 0;
+                RestoreLine(buffer.AsSpan(start + offset, carry - offset), restored, sequenceOnly);
+            }
+            else
+            {
+                // Keep the partial line immediately after the next block.
+                Buffer.BlockCopy(buffer, start, buffer, BlockSize, carry);
+            }
+        }
+    }
+
+    private bool RestoreLine(
+        ReadOnlySpan<byte> line,
+        SortedDictionary<long, ApplicationLogRecordV1> restored,
+        bool sequenceOnly)
+    {
+        if (line.IsEmpty || line.Length > BlockSize)
+        {
+            return true;
+        }
+
+        ApplicationLogRecordV1? record;
+        try
+        {
+            record = JsonSerializer.Deserialize(line, LogJsonContext.Default.ApplicationLogRecordV1);
+        }
+        catch (JsonException)
+        {
+            // Never expose malformed historical lines.
+            return true;
+        }
+
+        if (record is null || record.Sequence <= 0 || record.Level is null || !LevelRanks.ContainsKey(record.Level))
+        {
+            return true;
+        }
+
+        // The sole writer appends increasing sequences within each file.
+        var limit = sequenceOnly ? 1 : _capacity;
+        if (restored.Count == limit && record.Sequence <= restored.First().Key)
+        {
+            return false;
+        }
+
+        if (!restored.ContainsKey(record.Sequence))
+        {
+            restored.Add(record.Sequence, CreateRecord(
+                new RedactedLogWrite(
+                    record.Timestamp, record.Level, record.Component, record.EventId, record.Message,
+                    record.CorrelationId, record.RunId, record.TaskId, record.ToolCallId,
+                    record.RoutingDecisionId, record.PolicyVersion, record.ErrorCode, record.DurationMs),
+                record.Sequence));
+            if (restored.Count > limit)
+            {
+                restored.Remove(restored.First().Key);
+            }
+        }
+
+        // On startup the first valid line in each day is enough to allocate the next sequence.
+        return !sequenceOnly;
     }
 
     public async Task<ApplicationLogRecordV1> AppendAsync(
@@ -169,7 +265,7 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
                     $"host-{record.Timestamp.UtcDateTime:yyyyMMdd}.jsonl");
                 await File.AppendAllTextAsync(
                     path,
-                    JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine,
+                    JsonSerializer.Serialize(record, LogJsonContext.Default.ApplicationLogRecordV1) + Environment.NewLine,
                     cancellationToken);
                 CurrentUserFileAccess.ProtectFile(path);
             }
@@ -192,7 +288,11 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
         }
     }
 
-    public ApplicationLogPageV1 Query(ApplicationLogQueryV1 query)
+    public ApplicationLogPageV1 Query(ApplicationLogQueryV1 query) =>
+        QueryAsync(query).GetAwaiter().GetResult();
+
+    public async Task<ApplicationLogPageV1> QueryAsync(
+        ApplicationLogQueryV1 query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
         if (!LevelRanks.TryGetValue(query.Level, out var minimumRank))
@@ -208,6 +308,11 @@ public sealed partial class RedactedLogStore : IRedactedLogStore, IDisposable
         if (query.Limit is < 1 or > 200)
         {
             throw new ArgumentOutOfRangeException(nameof(query));
+        }
+
+        if (_initialized && !_historyLoaded)
+        {
+            await LoadAsync(sequenceOnly: false, cancellationToken).ConfigureAwait(false);
         }
 
         ApplicationLogRecordV1[] snapshot;

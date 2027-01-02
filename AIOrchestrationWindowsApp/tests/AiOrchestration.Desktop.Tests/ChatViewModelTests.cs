@@ -11,6 +11,80 @@ namespace AiOrchestration.Desktop.Tests;
 public sealed class ChatViewModelTests
 {
     [Fact]
+    public async Task ConnectLimitsParallelFolderReadsAndPublishesHistoryAfterTheyFinish()
+    {
+        var fourStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var client = new FakeLocalApiClient
+        {
+            Workspace = null,
+            History = Enumerable.Range(1, 6).Select(i =>
+                new ChatHistoryItemV1($"cht_{i}", $"Chat {i}", "Project", null, $"prj_{i}")).ToArray(),
+            FolderRead = token =>
+            {
+                if (Interlocked.Increment(ref calls) == 4) fourStarted.TrySetResult();
+                return release.Task.WaitAsync(token);
+            }
+        };
+        await using var vm = CreateViewModel(client);
+        var connecting = vm.ConnectCommand.ExecuteAsync();
+        try
+        {
+            await fourStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(4, calls);
+            Assert.False(vm.IsConnected);
+            Assert.Empty(vm.FilteredHistory);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await connecting;
+        Assert.Equal(6, calls);
+        Assert.True(vm.IsConnected);
+        Assert.Equal(client.History, vm.FilteredHistory);
+    }
+
+    [Fact]
+    public async Task OneMissingFolderOutlineDoesNotDiscardOtherProjectsOnConnect()
+    {
+        var calls = 0;
+        var client = new FakeLocalApiClient
+        {
+            Workspace = null,
+            History = [new("cht_a", "A", "A", null, "prj_a"), new("cht_b", "B", "B", null, "prj_b")],
+            FolderRead = _ => Interlocked.Increment(ref calls) == 1
+                ? Task.FromException(new HttpRequestException()) : Task.CompletedTask
+        };
+        await using var vm = CreateViewModel(client);
+        await vm.ConnectCommand.ExecuteAsync();
+        Assert.True(vm.IsConnected);
+        Assert.Equal(2, calls);
+        Assert.Equal(client.History, vm.FilteredHistory);
+        Assert.Equal("FOLDER_LIST_INCOMPLETE", vm.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("DuckDuckGo")]
+    [InlineData("Firecrawl")]
+    [InlineData("Exa")]
+    public void WebSearchLabelBelongsOnlyToTheRecordedAnswer(string engine)
+    {
+        var generation = new MessageGenerationV1(5, 100, "stop") { WebSearchEngine = engine };
+        var answer = new ChatMessageItemViewModel("m", "b", "assistant", "AI", "本文", null, generation);
+        Assert.True(answer.HasWebSearch);
+        Assert.Equal($"Web検索（{engine}）", answer.WebSearchLabel);
+        Assert.Equal("本文", answer.Content);
+        Assert.False((answer with { Role = "user" }).HasWebSearch);
+        Assert.False((answer with { Generation = null, Content = "Web検索（DuckDuckGo）" }).HasWebSearch);
+        var local = generation with { WebSearchEngine = null };
+        Assert.Empty((answer with { Generation = local }).WebSearchLabel);
+        Assert.DoesNotContain("web_search_engine", System.Text.Json.JsonSerializer.Serialize(local));
+    }
+
+    [Fact]
     public void AnswerStatisticsUseOnlyValidAttemptDataAndNeverInferEos()
     {
         var answer = new ChatMessageItemViewModel("m", "b", "assistant", "AI", "本文", null, new(1588, 191800, "eos"));
@@ -338,6 +412,33 @@ public sealed class ChatViewModelTests
 
         Assert.Equal(0, client.CancelCalls);
         Assert.True(client.StreamCancellationObserved);
+    }
+
+    [Theory]
+    [InlineData("send", true)]
+    [InlineData("edit", true)]
+    [InlineData("answer", false)]
+    [InlineData("regenerate", true)]
+    public async Task WebSearchAppliesOnlyToQuestionsInSelectedChat(string operation, bool expected)
+    {
+        var client = new FakeLocalApiClient { ChatResponse = CreateAdvancedChat(), StreamMode = FakeStreamMode.Terminal };
+        await using var vm = new ChatViewModel(_ => Task.FromResult<ILocalApiClient>(client), new ImmediateDispatcher())
+        {
+            SearchEnabledFor = chatId => chatId == "cht_test"
+        };
+        await ConnectAndLoadAsync(vm);
+        vm.Prompt = vm.EditContent = "質問";
+        vm.SelectedMessage = vm.Messages[operation == "answer" ? 1 : 0];
+        var command = operation switch
+        {
+            "send" => vm.SendMessageCommand,
+            "regenerate" => vm.RegenerateMessageCommand,
+            _ => vm.EditMessageCommand
+        };
+        await command.ExecuteAsync();
+        await vm.CurrentStreamTask;
+        Assert.Equal(expected, client.LastAppendRequest?.WebSearch ?? client.LastEditRequest?.WebSearch
+            ?? client.LastRegenerateRequest?.WebSearch);
     }
 
     [Fact]

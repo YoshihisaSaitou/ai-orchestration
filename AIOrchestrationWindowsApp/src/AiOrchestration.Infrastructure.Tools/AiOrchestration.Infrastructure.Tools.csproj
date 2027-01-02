@@ -5,6 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="AngleSharp" />
     <ProjectReference Include="..\AiOrchestration.Application\AiOrchestration.Application.csproj" />
     <ProjectReference Include="..\AiOrchestration.Contracts\AiOrchestration.Contracts.csproj" />
     <ProjectReference Include="..\AiOrchestration.Domain\AiOrchestration.Domain.csproj" />

@@ -1141,3 +1141,7 @@ Migration 021 と 040 の file:vision: 記録を文書でも使用する。本�
 
 Migration 024（user_version 24）で model_training_jobs を追加。単一ユーザーのモデルライブラリ単位。状態遷移は旧状態を条件に短いトランザクションで更新し、途中状態は次回起動時に照合する。大きな教師データや重みはDB外に保存する。
 詳細と受入条件は[モデル作成仕様](fine-tuning.md)に従う。
+
+## Web検索の記録（FR-WEB-001）
+
+Host が app_role_model_settings.models_json の webSearch を既存の版管理下で保存する。単独ではモデル割り当てを変えない。検索成功時のみ app_config_snapshots.config_json の任意の web に、検索方式、質問のハッシュ、経過時間、UTC取得時刻、出典URL・タイトル・本文抜粋とそのハッシュを Run 作成と同一トランザクションで保存する。検索方式には実際に採用した web.duckduckgo.v1、web.firecrawl.fallback.v1 または web.exa.fallback.v1 を保存する。切替前の失敗で別の Run を作らない。旧方式の出典と保存済みの検索設定を維持する。会話読込時は FR-CHT-019 と同じ生成元の照合を通った回答について、該当する Run の config_snapshot_id から web.provider を参照する。分岐や削除で残った未編集の回答も同様。資格情報や生の応答は含めない。公開本文に参照元を残し、ローカル資料の rag_citations とは分離する。既存行の変換・DDL変更は不要。

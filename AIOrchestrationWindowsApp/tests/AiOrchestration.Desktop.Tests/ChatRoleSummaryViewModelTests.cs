@@ -42,6 +42,31 @@ public sealed class ChatRoleSummaryViewModelTests
     }
 
     [Fact]
+    public async Task WebSearchIsTemporaryAndLateSettingsCannotEnableAnotherChat()
+    {
+        var delayed = new TaskCompletionSource<RoleModelSettingsV1>();
+        var on = Settings(RoleModelsV1.Defaults with { WebSearch = true }) with { SupportsWebSearch = true };
+        var api = new Client { Read = (id, _) => id == "slow" ? delayed.Task : Task.FromResult(on) };
+        using var summary = api.Create();
+        await summary.RefreshAsync("a");
+        Assert.True(summary.WebSearch);
+        Assert.True(summary.SearchEnabledFor("a"));
+        Assert.False(summary.SearchEnabledFor("b"));
+        summary.WebSearch = false;
+        Assert.False(summary.WebSearch);
+        await summary.RefreshAsync("a");
+        Assert.True(summary.WebSearch);
+        var pending = summary.RefreshAsync("slow");
+        Assert.False(summary.WebSearch);
+        Assert.False(summary.CanSearchWeb);
+        await summary.RefreshAsync("");
+        delayed.SetResult(on);
+        await pending;
+        Assert.False(summary.WebSearch);
+        Assert.Equal(0, api.Writes);
+    }
+
+    [Fact]
     public async Task InlineDraftDoesNotBreakInheritanceOrSurviveCancelAndNavigation()
     {
         var api = new Client();

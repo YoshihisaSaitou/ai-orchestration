@@ -79,6 +79,9 @@ public sealed record ChatMessage(
     public MessageGeneration? Generation { get; init; }
 }
 
-public sealed record MessageGeneration(int? OutputTokens, double? ElapsedMs, string? FinishReason, string SourceMessageId);
+public sealed record MessageGeneration(int? OutputTokens, double? ElapsedMs, string? FinishReason, string SourceMessageId)
+{
+    public string? WebSearchProvider { get; init; }
+}
 
 public sealed record EditMessageResult(string BranchId, string ReplacementMessageId);

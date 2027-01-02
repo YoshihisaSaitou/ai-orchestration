@@ -1,0 +1,95 @@
+work_item_id: ao-web-search-064
+summary: "Web検索で実際に採用された検索エンジン名を回答ごとにチャット画面に表示する"
+status: awaiting_human
+current_phase: human_verification
+current_role: human
+
+bootstrap:
+  mode: false
+  repository_discovery_complete: true
+  missing_artifacts: []
+  notes: ["Existing WinUI, Host, SQLite role settings and RAG evidence. Baseline e91404d."]
+
+# Empty is valid. Add only profile files that actually exist and are intentionally applied.
+profiles: [".agents/profiles/dotnet-winui.md",".agents/profiles/local-api.md",".agents/profiles/agent-orchestration.md",".agents/profiles/tool-mcp-security.md",".agents/profiles/sqlite-local-storage.md",".agents/profiles/local-model-runtime.md",".agents/profiles/rag-evidence-evaluation.md"]
+
+# Specification establishes these. Planned files may be listed during Bootstrap,
+# but they must exist before handoff to Implementation.
+spec_refs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+requirements: [FR-WEB-001, FR-TOL-002]
+acceptance_criteria: [AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-WEB-04]
+test_ids: [T-WEB-01, T-WEB-02, T-WEB-03, T-WEB-04]
+
+documentation:
+  action: update
+  update_required: true
+  affected_docs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  reason: Settings and Run contracts, external search, evidence and operations change
+  status: complete
+  updated_docs: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+
+decisions_needed: []
+human_decisions: ["User requests identification of the actual Web search engine on the chat screen, including normal search."]
+risks: ["Historical and branched answers must show the recorded provider without inferring from text or current settings. Older hosts may omit it."]
+
+phase_tasks:
+  specification:
+    - id: SPEC-001
+      status: complete
+      description: "Discover repository context, define behavior, assess documentation, and write acceptance criteria"
+  implementation: [{id: WEB-01, status: complete, description: "Wire opt-in UI, search and publication, add tests"}]
+  review: [{id: WEB-02, status: complete, description: "Inspect consent, evidence and compatibility"}]
+  test: [{id: WEB-03, status: complete, description: "Run solution tests and check changes"}]
+  human_verification: [{id: WEB-04, status: pending, description: "Check T-WEB-04 and decide release"}]
+
+findings: []
+defects: []
+
+loop_control:
+  phase_return_count: 5
+  same_cause_failure_count: 2
+  max_phase_returns_before_human_review: 6
+  max_same_cause_failures_before_human_review: 3
+  last_root_cause: human_rejection
+
+previous_candidate: "Three providers ed99b65aae6eb0fa passed focused 54. User requests an explicit engine label in chat."
+
+implementation_evidence:
+  changed_files: [".agents/work-items/ao-web-search-064/state.yaml","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Conversations/ConversationService.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/RagEvidence.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Application/Rag/WebSearch.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Conversations/ConversationContracts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Models/RoleModels.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Contracts/Rag/RagContracts.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/MainWindow.xaml.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Desktop/RoleModelsDialog.xaml","AIOrchestrationWindowsApp/src/AiOrchestration.Host/LocalHostApplication.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Host/ModelCatalogEndpoints.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.Rag.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Tools/DuckDuckGoSearch.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Orchestrator.Worker/TaskGenerationExecutor.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatRoleSummaryViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/ChatViewModel.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Presentation/RoleModelsViewModel.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatRoleSummaryViewModelTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/ChatViewModelTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Desktop.Tests/RoleModelsViewModelTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/InstalledModelSwitchTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/OrchestrationWorkerGenerationTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/TaskGenerationExecutorTests.cs","AIOrchestrationWindowsApp/tests/AiOrchestration.Integration.Tests/WebSearchTests.cs","AIOrchestrationWindowsApp/tests/WinUI/RoleModels.cs","docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md","AIOrchestrationWindowsApp/Directory.Packages.props","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Tools/AiOrchestration.Infrastructure.Tools.csproj","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Tools/ExaSearchSession.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Domain/Conversations/ConversationModels.cs","AIOrchestrationWindowsApp/src/AiOrchestration.Infrastructure.Persistence/SqliteConversationRepository.cs","AIOrchestrationWindowsApp/tests/WinUI/FolderTitles.cs"]
+  commands: ["dotnet build --no-restore -p:Platform=x64 -m:2 -v:minimal -p:BaseOutputPath=bin/Engine/","dotnet build tests/AiOrchestration.Desktop.Tests --no-restore -m:1 -v:minimal -p:BaseOutputPath=bin/Engine/ \"-p:DefaultItemExcludesInProjectFolder=bin/**\" -p:BuildProjectReferences=false","dotnet vstest tests/AiOrchestration.Desktop.Tests/bin/Engine/Debug/net10.0/AiOrchestration.Desktop.Tests.dll","dotnet build src/AiOrchestration.Desktop --no-restore -m:1 -p:BuildProjectReferences=false -p:BaseOutputPath=bin/Engine/ \"-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/WinUI/FolderTitles.targets\" -v:minimal \"-p:DefaultItemExcludesInProjectFolder=bin/**\"","& ./src/AiOrchestration.Desktop/bin/Engine/Debug/net10.0-windows10.0.26100.0/win-x64/AiOrchestration.Desktop.exe | Tee-Object -FilePath artifacts/web064-label-fixture.log; $rc=$LASTEXITCODE; \"Native test exit $rc\"; exit $rc","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Engine/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~WebSearchFreezes|FullyQualifiedName~RetainedRepliesKeepGeneration|FullyQualifiedName~AnswerStatistics\"","dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Engine/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~WebSearchFreezes|FullyQualifiedName~RetainedRepliesKeepGeneration|FullyQualifiedName~AnswerStatistics\"","$env:DOTNET_PROCESSOR_COUNT='8'; $env:DOTNET_ThreadPool_ForceMinWorkerThreads='10'; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Engine/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~WebSearchFreezes|FullyQualifiedName~RetainedRepliesKeepGeneration|FullyQualifiedName~AnswerStatistics\"","$env:DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS='1'; $env:DOTNET_PROCESSOR_COUNT='8'; $env:DOTNET_ThreadPool_ForceMinWorkerThreads='10'; dotnet vstest tests/AiOrchestration.Integration.Tests/bin/Engine/Debug/net10.0-windows10.0.26100.0/AiOrchestration.Integration.Tests.dll \"--TestCaseFilter:FullyQualifiedName~RetainedRepliesKeepGeneration\"","git -c core.whitespace=cr-at-eol -c core.safecrlf=false diff --check","$env:DOTNET_PROCESSOR_COUNT='4'; $env:DOTNET_ThreadPool_ForceMinWorkerThreads='10'; $env:DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS='1'; $suites=Get-ChildItem -Path 'tests/AiOrchestration.*.Tests/bin/Engine/Debug/net*/AiOrchestration.*.Tests.dll' -File | ForEach-Object { $_.FullName }; dotnet vstest $suites \"--TestCaseFilter:FullyQualifiedName!~Integration.Tests|(FullyQualifiedName~WebSearch&FullyQualifiedName!~WebSearchFreezes)\""]
+  test_results: ["First isolated solution build produced the x64 desktop, Host and integration tests. Desktop.Tests alone failed by including historical bin/FolderUxFixture generated files. Rebuilt that project with bin/** excluded, 0 errors and 125/125 pass. git diff check clean.","WinUI fixture run PASS engine visible on reply, selection and metrics preserved. CS0252 test-only reference comparison since made explicit with ReferenceEquals.","Local Host health timeout on initial 3/8, 7 health failures and a cleanup file lock on retry. With test-only worker settings 7/8 including all 6 Web cases PASS. Both retained-reply cases then PASS in isolation with inline socket completions. Repeated environment failure count 2, no production timeout changes."]
+  transition_matrix_refs: ["docs/detailed-design.md FR-WEB-001"]
+  known_limitations: ["High machine load makes 2-second integration test startup checks intermittent. Old Host process has no engine metadata, use rebuilt Desktop and Host after restart."]
+
+review_evidence:
+  reviewed_revision: "e91404d + 12251392a1b5aae74cce29934ea984a545ead7b8fb091f43a4b678055ad3c8a3"
+  documentation_checked: ["docs/api-and-external-integration-specification.md","docs/basic-design.md","docs/database-design.md","docs/detailed-design.md","docs/operations-and-maintenance-guide.md","docs/requirements-specification.md"]
+  findings: []
+  recommendation: "Pass to Test. Reviewed AC-WEB-03, generation source join limited to original successful same-project replies, optional allowlisted engine field, UI independent of content and current settings, no schema writes. Six specs and targeted results agree. Test-only warning cleanup uses same reference identity."
+
+test_evidence:
+  build_identity: "e91404d + 12251392a1b5aae74cce29934ea984a545ead7b8fb091f43a4b678055ad3c8a3"
+  environment: ["Windows x64 Debug SDK 10.0.400, bin/Engine separate from running previous build","Test agent 2026-12-31T14:48:40.436Z FR-WEB-001, FR-CHT-019, AC-WEB-03"]
+  results: ["PASS T-WEB-01..03 scope, all 6 non-integration suites and remaining web regression cases 235 pass, 3 opt-in live searches skipped. No provider behavior changed. artifacts/web064-label-labelRegression.log. Other unrelated integration cases out of display scope.","PASS AC-WEB-03 actual Host, stored choices with and without judge, legacy and unknown provider cases, retained and edited generation, all 8 pass across isolated runs after initial health timeouts. See artifacts/web064-label-isolated.log and web064-label-retained.log.","PASS real WinUI fixture confirmed engine visible on assistant reply, selection, metrics, keyboard and branching (artifacts/web064-label-fixture.log). The fixture alone received a warning cleanup after compilation without rerunning that compile. Production binaries unchanged. Bundled Host and presentation DLLs match tested outputs. Diff check passed."]
+  mandatory_not_run: ["T-WEB-04 human verification pending on updated Host and Desktop, including real chat readability, zoom and accessibility."]
+
+human_evidence:
+  release_candidate: "e91404d + 12251392a1b5aae74cce29934ea984a545ead7b8fb091f43a4b678055ad3c8a3"
+  environments: []
+  measurements: []
+  decision: null
+  approver: null
+  approved_at: null
+  rationale: null
+
+handoff:
+  from_role: test
+  to_role: human
+  gate_result: automated_pass_human_pending
+  evidence_refs: [docs/detailed-design.md, docs/requirements-specification.md]
+  unresolved: ["Final desktop UX requires human verification"]
+  first_next_action: Start updated Desktop with updated Host and verify answer labels, non-Web replies and history at preferred display settings
+
+progress_reporting:
+  current: Start updated Desktop with updated Host and verify answer labels, non-Web replies and history at preferred display settings

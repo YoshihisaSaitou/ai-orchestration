@@ -67,6 +67,9 @@ public sealed record AppendMessageRequestV1(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Rag.RagSelectionV1? Rag { get; init; }
 
+    [JsonPropertyName("web_search"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WebSearch { get; init; }
+
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";
 
@@ -96,6 +99,9 @@ public sealed record EditMessageRequestV1(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Rag.RagSelectionV1? Rag { get; init; }
 
+    [JsonPropertyName("web_search"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WebSearch { get; init; }
+
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";
 }
@@ -116,6 +122,9 @@ public sealed record RegenerateMessageRequestV1
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Rag.RagSelectionV1? Rag { get; init; }
+
+    [JsonPropertyName("web_search"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WebSearch { get; init; }
 
     [JsonPropertyName("execution_profile")]
     public string ExecutionProfile { get; init; } = "balanced";
@@ -154,7 +163,11 @@ public sealed record MessageActionResultV1([property: JsonPropertyName("chat_id"
 public sealed record MessageGenerationV1(
     [property: JsonPropertyName("output_tokens")] int? OutputTokens,
     [property: JsonPropertyName("elapsed_ms")] double? ElapsedMs,
-    [property: JsonPropertyName("finish_reason")] string? FinishReason);
+    [property: JsonPropertyName("finish_reason")] string? FinishReason)
+{
+    [JsonPropertyName("web_search_engine"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WebSearchEngine { get; init; }
+}
 
 public sealed record ChatMessageResponseV1(
     string Id,

@@ -100,7 +100,7 @@ public partial class App : Application
                     request.RequestUri.Segments.Last(), "prj_a", "共通のタイトル", "branch", null, 1, default, [], [],
                     [new("msg_1", "branch", null, null, "user", "質問です", "public", default, []),
                      new("msg_2", "branch", "msg_1", null, "assistant", "回答です\n次の行", "public", default, [])
-                     { Generation = new(1588, 191800, "eos") }]),
+                     { Generation = new(1588, 191800, "eos") { WebSearchEngine = "DuckDuckGo" } }]),
                 "/api/v1/chats/cht_a/model-role-assignments" => new RoleModelSettingsV1(1,
                     RoleModelsV1.Defaults with { Enabled = false, SingleModel = new('a', 64), UseJudge = false },
                     true, true, false, RoleModelsV1.Defaults, true),
@@ -158,6 +158,10 @@ public sealed partial class MainWindow
             .Single(view => AutomationProperties.GetName(view) == "会話メッセージ");
         var draft = ViewModel.Prompt;
         if (ViewModel.Messages.Count != 2) throw new InvalidOperationException("Missing conversation fixture.");
+        var engine = Descendants(list).OfType<TextBlock>().Single(t => t.Text == "Web検索（DuckDuckGo）");
+        if (engine.ActualWidth <= 0 || engine.ActualHeight <= 0 || !ReferenceEquals(engine.DataContext, ViewModel.Messages.Last()))
+            throw new InvalidOperationException("Web search engine is not visible on the assistant reply.");
+        Console.WriteLine("PASS - search engine visible on the assistant reply");
         var metrics = Descendants(list).OfType<MessageMetricsPanel>().Single(p => p.Visibility == Visibility.Visible);
         var values = Descendants(metrics).OfType<TextBlock>()
             .Where(t => t.Style == (Style)Workspace.Resources["MetricValue"]).Select(t => t.Text).ToArray();

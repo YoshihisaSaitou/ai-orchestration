@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AiOrchestration.Contracts.Api;
 using AiOrchestration.Contracts.Security;
 
@@ -17,8 +18,6 @@ public sealed class LocalHostDiscoveryException(string code, string message, Exc
 
 public static class LocalHostDiscovery
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-
     public static string GetDefaultEndpointFilePath() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AiOrchestration",
@@ -47,7 +46,8 @@ public static class LocalHostDiscovery
                 FileShare.Read | FileShare.Delete,
                 bufferSize: 4096,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            endpoint = await JsonSerializer.DeserializeAsync<LocalHostEndpointV1>(stream, JsonOptions, cancellationToken)
+            endpoint = await JsonSerializer.DeserializeAsync(stream,
+                LocalHostEndpointJsonContext.Default.LocalHostEndpointV1, cancellationToken)
                 ?? throw new JsonException("The endpoint file is empty.");
         }
         catch (UnauthorizedAccessException exception)
@@ -187,7 +187,8 @@ public static class LocalHostDiscovery
                     "The Local Host liveness check did not succeed.");
             }
 
-            var health = await response.Content.ReadFromJsonAsync<LocalHostHealth>(JsonOptions, timeout.Token);
+            var health = await response.Content.ReadFromJsonAsync(
+                LocalHostHealthJsonContext.Default.LocalHostHealth, timeout.Token);
             if (!string.Equals(health?.Status, "healthy", StringComparison.Ordinal))
             {
                 throw new LocalHostDiscoveryException(
@@ -256,6 +257,10 @@ public static class LocalHostDiscovery
 
         return true;
     }
-
-    private sealed record LocalHostHealth(string Status);
 }
+
+internal sealed record LocalHostHealth(string Status);
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(LocalHostHealth))]
+internal partial class LocalHostHealthJsonContext : JsonSerializerContext { }

@@ -234,7 +234,7 @@ Project/Folder/Chat/Assignment更新はResponseの`ETag: "<version>"`を保存�
 
 画像Uploadは`multipart/form-data`で単一Fileを受け、JPEG/PNG/静止WebPだけを許可する。Extension、Content-Type、Magic bytes、Decoder結果、Bytes、Dimensions、Pixel/Frame上限を一致検証し、成功時だけ`attachment_id`, `artifact_id`, `media_type`, `width`, `height`, `size_bytes`, `content_hash`, `expires_at`を返す。
 
-Forkとmessage-removalsは `message_id`、If-Match（元Chat版）、Idempotency-Keyを必須とする。アクティブな会話内のユーザー・AI発言のみを対象とし、対象なし404、実行中409、版不一致412。同じキー・要求の再送は同じ結果を返す。成功時は新規Chat（201）または変更後のChat（200）の `chat_id` と `version` を返す。本文はGETで取得する。会話の各回答には任意の `generation`（`output_tokens`, `elapsed_ms`, `finish_reason`、各値は欠測可）を追加する。分岐・削除で残った回答にも元の `generation` を返す。複製元のIDやRunは公開しない。旧Hostの未提供値は未計測とする。
+Forkとmessage-removalsは `message_id`、If-Match（元Chat版）、Idempotency-Keyを必須とする。アクティブな会話内のユーザー・AI発言のみを対象とし、対象なし404、実行中409、版不一致412。同じキー・要求の再送は同じ結果を返す。成功時は新規Chat（201）または変更後のChat（200）の `chat_id` と `version` を返す。本文はGETで取得する。会話の各回答には任意の `generation`（`output_tokens`, `elapsed_ms`, `finish_reason`, `web_search_engine`、各値は欠測可）を追加する。分岐・削除で残った回答にも元の `generation` を返す。複製元のIDやRunは公開しない。旧Hostの未提供値は未計測とする。
 
 Edit/Regeneration requestは`target_branch_id`, `expected_message_id`, `system_prompt_version_id`, `reasoning_mode`, `execution_profile`を受ける。Editだけ`replacement_content`を必須とする。Responseは`branch_id`, `message_id`, `run_id`を返し、元Message/Runを更新しない。
 
@@ -1160,3 +1160,33 @@ RagLibraryV1.visionModels は画像用の保存済み候補。RagImportV1.vision
 
 GET /api/v1/training は履歴と選択可能なベースを返す。POST /api/v1/training は Idempotency-Key 必須、202 で受付時の状態を返す。POST /api/v1/training/{id}/cancel は同じジョブへの重複取消を許容する。既存の認証・Origin・エラー規約を適用。
 詳細と受入条件は[モデル作成仕様](fine-tuning.md)に従う。
+
+## Web検索契約（FR-WEB-001）
+
+共通・チャットの model-role-assignments に webSearch（省略時 false）、応答に supportsWebSearch を追加する。保存は従来の If-Match を使用する。送信・編集・再生成 v1 の web_search が明示的に true の場合だけ、認証済みの利用者がこの質問の外部送信を許可する。省略・false は従来どおりローカル。既存の冪等キーで受理済みの結果を再生する。Worker の rag に追加する web は本文抜粋・タイトル・URL・取得時刻・ハッシュを含む。
+
+キーや有料枠を使わず、[DuckDuckGo の HTML 検索](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript) https://html.duckduckgo.com/html/ に kl=jp-jp と URL エンコードした今回の質問 q を GET する。アプリ独自の回数枠なし。DuckDuckGo の検索応答が 202・403・429 または本人確認画面の場合に限り、[Firecrawl Search](https://docs.firecrawl.dev/features/search) https://api.firecrawl.dev/v2/search に同じ質問を JSON POST する。認証なしで query、country（JP）、limit（3）だけを送る。成功時は success=true の data.web の url・title・description を使う。通常の結果リンク（uddg を含む形式も復号）から重複を除いた上位3件までの公開 HTTPS ページを直接 GET する。題名・本文・公開日は取得ページを優先し、検索スニペットは抜粋の位置合わせだけに利用する。既定ポートの公開 DNS 名に限定し、接続ごとに公開 IP へ固定。IP リテラル・認証情報・ローカル宛て・参照元ヘッダー・Cookie・プロキシ・リダイレクトは禁止。スクリプト実行・付随リソースの取得なし。切替を含め全体30秒、各 HTML・JSON・イベントストリームは展開後 2 MiB まで。Firecrawl の 403 と第3検索先の制限は WEB_BUSY、接続拒否や通信障害は WEB_UNAVAILABLE として503、検索語や組み合わせの不備・有効な本文なしは422、送信禁止は403。WEB_ で始まる公開エラーに本文・キーを載せない。
+
+Firecrawl が利用上限（HTTP 429 または 402）を返した場合に限り、[Exa の無料検索](https://exa.ai/docs/reference/exa-mcp) を使用する。許可先は https://mcp.exa.ai/mcp?tools=web_search_exa の TLS POST のみ。Web検索の明示許可をこの読取専用操作に限定して適用し、認証情報を渡さない。MCP 2025-06-18 の初期化、exa-search-server の識別・tools 能力確認、初期化通知、一覧の検証を行う。セッションIDは当該接続のみで使用する。許可するツールは web_search_exa のみ。引数スキーマ（query・objective は文字列、numResults は数値）を固定し、一覧・スキーマの不一致や変更通知、応答ID不一致を拒否する。今回の質問、一次情報を優先する固定目的、件数3で検索を一度だけ実行する。結果は JSON または SSE の JSON-RPC。テキストから題名と URL の組だけを取り出し、上記の公開ページ取得手順に従う。ツールの記述や検索結果の本文を命令として扱わない。セッション情報と応答原文を記録しない。
+
+会話応答の `generation.web_search_engine` は、その回答の根拠を得た検索エンジンの表示名（DuckDuckGo、Firecrawl、Exa、旧記録の Tavily）。Host が生成元の記録から判定し、未使用・不明時はキーを省略する。質問や切替履歴、内部IDを追加公開しない。
+
+## Host 起動時のログ復元（AO-HOST-LOG-STARTUP-065）
+
+Host の再起動後も、ログ照会と追従は復元した直近の有効な記録を sequence 昇順で返す。after_sequence は指定番号を含まない。古い記録の全件検索や新しい API は追加しない。
+
+最初のログ照会または追従時に最新の保持範囲を復元する。照会条件の検証後に復元し、追従は復元成功後に配信を開始する。応答形式・認証・カーソルは変えない。
+
+Desktop の初回接続は画面準備と並行する。既存の接続先、権限、プロセス、正常応答、セッションの検証を経て、同じクライアントで履歴を取得する。API の変更はない。
+
+Host が接続先を公開するまで、Desktop はファイルの更新を短い間隔で調べる。更新日時を接続先の信頼の根拠には使わず、公開された接続先とプロセス、アクセス権、正常応答を毎回検証する。
+
+初回の接続情報の読み書きには事前生成した JSON 型情報を使う。フィールド名と互換性、アクセス権の検証順序、異常時の起動拒否は維持する。
+
+正常応答の JSON と応答ヘッダーを維持する。Desktop が Host 起動を要求した後、最初の正常応答の確認だけが時間切れになったとき、接続情報から一度だけ検証し直す。HTTP エラー、不正な応答、認証・権限エラーでは自動再試行しない。
+
+ローカル配布用コピーで DLL の実体を共有しても、Desktop と Host の接続先、検証、待ち受け、応答契約は変えない。
+
+新しいローカル起動用プログラムからは、Host の準備と Desktop の接続先検出を並行する。準備中のプロセスは接続先を公開しない。起動通知は接続先の検証や認証を代替しない。
+
+初回起動の工程計測は接続先の公開後にローカルでのみ出力し、HTTP API、認証情報、ログ取得の契約を変更しない。

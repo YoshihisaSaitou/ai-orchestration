@@ -293,14 +293,17 @@ public sealed partial class SqliteConversationRepository
         string runId, CancellationToken token)
     {
         using var cmd = RagSql(db, tx, """
-            select r.project_id,json_extract(s.config_json,'$.rag') from app_runs r
+            select r.project_id,json_extract(s.config_json,'$.rag'),json_extract(s.config_json,'$.web') from app_runs r
             join app_config_snapshots s on s.id=r.config_snapshot_id where r.id=@id
             """, ("id", runId));
         string project;
         RagSnapshot snapshot;
+        WebEvidenceV1? web;
         using (var row = await cmd.ExecuteReaderAsync(token))
         {
-            if (!await row.ReadAsync(token) || row.IsDBNull(1)) return null;
+            if (!await row.ReadAsync(token)) return null;
+            web = row.IsDBNull(2) ? null : JsonSerializer.Deserialize<WebEvidenceV1>(row.GetString(2), JsonSerializerOptions.Web);
+            if (row.IsDBNull(1)) return web == null ? null : new("WEB", []) { Web = web };
             project = row.GetString(0);
             snapshot = JsonSerializer.Deserialize<RagSnapshot>(row.GetString(1), JsonSerializerOptions.Web)!;
         }
@@ -310,9 +313,9 @@ public sealed partial class SqliteConversationRepository
             using var hit = RagSql(db, tx, HitColumns + " " + Active + " and c.id=@id and p.id=@profile",
                 ("id", id), ("project", project), ("profile", snapshot.ProfileId));
             using var row = await hit.ExecuteReaderAsync(token);
-            if (!await row.ReadAsync(token) || !snapshot.SourceIds.Contains(row.GetString(1))) return new(snapshot.Mode, []);
+            if (!await row.ReadAsync(token) || !snapshot.SourceIds.Contains(row.GetString(1))) return new(snapshot.Mode, []) { Web = web };
             hits.Add(ReadHit(row, snapshot.RetrievedAt));
         }
-        return new(snapshot.Mode, hits.ToArray());
+        return new(snapshot.Mode, hits.ToArray()) { Web = web };
     }
 }
